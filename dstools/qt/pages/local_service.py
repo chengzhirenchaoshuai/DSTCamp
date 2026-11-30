@@ -3486,9 +3486,10 @@ class LocalServicePage(Page):
             self._start_public_fetch(self.get_cluster())
 
     def _on_public_host_changed(self) -> None:
-        """设置里改了公网直连地址：按新地址重新生成公网直连代码。"""
-        self._public_retry_attempt = 0
+        """设置里改了公网直连地址或「穿透连接代码使用节点 IP」：重新生成公网直连代码和穿透连接代码。"""
+        self._public_retry_attempt = self._nat_retry_attempt = 0
         self._start_public_fetch(self.get_cluster())
+        self._start_nat_fetch(self.get_cluster())
 
     def _copy_nat_connect(self) -> None:
         if self._nat_code:

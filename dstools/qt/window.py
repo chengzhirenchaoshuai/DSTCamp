@@ -42,9 +42,9 @@ from dstools.qt.widgets import (
     CheckMenuItem, FrostedMenu, PillTabBar, ThemeMenuItem, TitleButton, resize_border_result,
 )
 from dstools.shared.app_settings import (
-    get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
+    get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
-    set_creation_wizard_size, set_lite_mode_enabled, set_lite_mode_prompted, set_minimize_on_close,
+    set_connect_code_use_ip, set_creation_wizard_size, set_lite_mode_enabled, set_lite_mode_prompted, set_minimize_on_close,
     set_window_ornaments_enabled, set_window_position, set_window_size,
 )
 from dstools.shared.resource_paths import bundled_resource_dir
@@ -252,6 +252,8 @@ class MenuStrip(QWidget):
         self._scenario_action.setText(t("settings.scenario_label"))
         self._klei_root_action.setText(t("settings.klei_root_menu"))
         self._public_host_action.setText(t("settings.public_host_menu"))
+        self._use_ip_action.setText(t("settings.connect_code_use_ip"))
+        self._use_ip_action.setToolTip(t("settings.connect_code_use_ip_hint"))
         self._defender_action.setText(t("settings.defender_label"))
         self._cache_dir_action.setText(t("settings.cache_dir_menu"))
         self._lang_menu.setTitle(t("settings.language_label"))
@@ -349,6 +351,13 @@ class MenuStrip(QWidget):
         public_host.triggered.connect(self._window.show_public_host_dialog)
         menu.addAction(public_host)
         self._public_host_action = public_host
+        use_ip = QAction(t("settings.connect_code_use_ip"), self, checkable=True)
+        use_ip.setToolTip(t("settings.connect_code_use_ip_hint"))
+        use_ip.setChecked(get_connect_code_use_ip())
+        use_ip.triggered.connect(self._set_connect_code_use_ip)
+        menu.addAction(use_ip)
+        menu.setToolTipsVisible(True)  # 这一项要靠悬停说明取舍
+        self._use_ip_action = use_ip
         defender = QAction(t("settings.defender_label"), self)
         defender.triggered.connect(self._window.show_defender_dialog)
         menu.addAction(defender)
@@ -369,6 +378,11 @@ class MenuStrip(QWidget):
         menu.addAction(lite)
         self._lite_action = lite
         return menu
+
+    def _set_connect_code_use_ip(self, checked: bool) -> None:
+        set_connect_code_use_ip(bool(checked))
+        # 本地服务器页据此重新生成穿透连接代码
+        self._window.ctx.public_connect_host_changed.emit()
 
     def sync_lite_mode_check(self) -> None:
         """轻量模式在菜单外（启动提醒）被改时同步勾选状态；setChecked 不触发 triggered。"""

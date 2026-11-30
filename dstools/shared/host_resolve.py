@@ -97,9 +97,14 @@ def resolve_for_frpc(host: str) -> str | None:
 def resolve_for_players(host: str) -> str:
     """发给玩家的连接代码用的地址：尽量给 IP，玩家电脑就不用解析域名。
 
-    系统 DNS 结果是 TUN 假 IP 时不能用，改问公共 DNS；全部失败时退回域名，至少不比原来差。"""
+    系统 DNS 结果是 TUN 假 IP 时不能用，改问公共 DNS；全部失败时退回域名，至少不比原来差。
+    用户在设置里关掉「连接代码使用节点 IP」时原样返回域名。"""
+    from dstools.shared.app_settings import get_connect_code_use_ip
+
     if literal := _ipv4_literal(host):
         return literal
+    if not get_connect_code_use_ip():
+        return host
     for ip in system_resolve(host):
         if ipaddress.ip_address(ip) not in _FAKE_IP_NETWORK:
             return ip

@@ -134,6 +134,13 @@ def test_node_address_falls_back_to_public_dns() -> None:
         assert host_resolve.resolve_for_players("node.example") == "node.example"
         host_resolve.system_resolve = lambda _host: []
         assert host_resolve.resolve_for_frpc("node.example") is None
+        # 设置里关掉「连接代码使用节点 IP」：玩家代码用域名，frpc 一侧不受影响
+        from dstools.shared import app_settings
+
+        host_resolve.doh_resolve = lambda _host: ["1.2.3.4"]
+        app_settings.set_connect_code_use_ip(False)
+        assert host_resolve.resolve_for_players("node.example") == "node.example"
+        assert host_resolve.resolve_for_frpc("node.example") == "1.2.3.4"
     finally:
         host_resolve.system_resolve, host_resolve.doh_resolve = original
 

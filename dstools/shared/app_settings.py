@@ -34,6 +34,7 @@ _KEY_CUSTOM_BG_OPACITY = "custom_bg_opacity"
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_LITE_MODE_PROMPTED = "lite_mode_prompted"
+_KEY_CONNECT_CODE_USE_IP = "connect_code_use_ip"
 _DEFAULT_CUSTOM_BG_OPACITY = 0.35
 _KEY_WINDOW_POS = "window_pos"
 _KEY_WINDOW_SIZE = "window_size"
@@ -651,6 +652,18 @@ def get_lite_mode_enabled() -> bool:
 def set_lite_mode_enabled(value: bool) -> None:
     data = load_settings()
     data[_KEY_LITE_MODE] = value
+    save_settings(data)
+
+
+def get_connect_code_use_ip() -> bool:
+    """Lolia、樱花穿透的连接代码是否把节点域名换成 IP（很多玩家电脑解析不了节点域名），默认开启。
+    关闭后用域名：节点 IP 可能变化，长期公布的代码用域名不会失效。不影响开服电脑 frpc 自动选用域名或 IP。"""
+    return load_settings().get(_KEY_CONNECT_CODE_USE_IP, True)
+
+
+def set_connect_code_use_ip(value: bool) -> None:
+    data = load_settings()
+    data[_KEY_CONNECT_CODE_USE_IP] = value
     save_settings(data)
 
 
