@@ -39,6 +39,12 @@ def uses_selfhost_mapping(cluster) -> bool:
         app_settings.get_selfhost_frp_mapping(cluster.path, shard.name) is not None for shard in cluster.shards)
 
 
+def is_configured() -> bool:
+    """是否已选 Mihomo 并部署 WireGuard。没配好等同没开：开服跳过加速、不报错（防旧版误开的开关拦开服）；
+    配好后文件丢失或被改动属于真实故障，仍由 validate_environment 报出。"""
+    return bool(app_settings.get_lobby_accel_mihomo_path() and app_settings.get_lobby_accel_wireguard())
+
+
 def validate_cluster_mappings(cluster) -> LobbyAccelCheck:
     missing = [
         shard.name

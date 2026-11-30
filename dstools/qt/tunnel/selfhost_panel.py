@@ -23,6 +23,7 @@ from dstools.features.frp_selfhost.lobby_accel import (
     LobbyAccelCoordinator,
     LobbyAccelError,
     LobbyAccelStatus,
+    is_configured,
     uses_selfhost_mapping,
 )
 from dstools.features.frp_selfhost.lobby_diagnostics import ConnectionKind, DiagnosticRoute, LobbyDiagnosticSession
@@ -1435,8 +1436,10 @@ class SelfHostPanel(QWidget):
 
     # ── 大厅加速 ────────────────────────────────────────────────────────
     def ensure_lobby_accel(self, cluster, on_done) -> None:
-        # 没用自建 FRP 的存档（Lolia、樱花或不穿透）与大厅加速无关，照常开服，不因开关误开而拦截
-        if not app_settings.get_lobby_accel_enabled() or not uses_selfhost_mapping(cluster):
+        # 没用自建 FRP 的存档（Lolia、樱花或不穿透）与大厅加速无关；加速还没配置好（没选 Mihomo 或没部署
+        # WireGuard）也视同没开。两者都照常开服、不加速，状态行有说明，不因开关误开而拦截
+        if (not app_settings.get_lobby_accel_enabled() or not uses_selfhost_mapping(cluster)
+                or not is_configured()):
             on_done(True, "")
             return
         if self._lobby_accel_busy:

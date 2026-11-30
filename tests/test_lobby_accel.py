@@ -122,7 +122,14 @@ def test_unmapped_cluster_starts_without_accel_even_if_enabled() -> None:
         patch.object(app_settings, "get_selfhost_frp_mapping", return_value=None),
     ):
         SelfHostPanel.ensure_lobby_accel(panel, cluster, lambda ok, detail: results.append((ok, detail)))
-    assert results == [(True, "")]
+    # 开了映射但加速没配置好（旧版误开的开关）也照常开服
+    with (
+        patch.object(app_settings, "get_lobby_accel_enabled", return_value=True),
+        patch.object(app_settings, "get_selfhost_frp_mapping", return_value=10999),
+        patch.object(app_settings, "get_lobby_accel_mihomo_path", return_value=None),
+    ):
+        SelfHostPanel.ensure_lobby_accel(panel, cluster, lambda ok, detail: results.append((ok, detail)))
+    assert results == [(True, ""), (True, "")]
 
 
 def test_coordinator_passes_wireguard_config_and_rolls_back() -> None:
