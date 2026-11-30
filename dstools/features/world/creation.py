@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import time
 
 from dstools.features.world.location_profiles import (
     get_verified_creation_level_data,
@@ -315,8 +316,28 @@ def create_world(plan: WorldCreationPlan, destination_root: Path) -> Path:
                 or default_shard_config(False, shard_name, shard_index),
                 plan.client_mods_disabled,
             )
-        os.replace(temp_dir, destination)
+        _replace_dir_with_retry(temp_dir, destination)
         return destination
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
+
+
+# 目录改名重试间隔（秒），合计约 3 秒
+_RENAME_RETRY_DELAYS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.9)
+
+
+def _replace_dir_with_retry(source: Path, destination: Path) -> None:
+    """把临时目录改名为正式存档目录。
+
+    坑：目录里只要有文件被别的程序开着（杀软扫描刚写出的文件、OneDrive 同步、搜索索引），
+    Windows 就拒绝给目录改名，报 WinError 5；这种占用通常很快结束，稍等重试。
+    目标已存在时也会是 PermissionError，提前判断，不白等。"""
+    for delay in (*_RENAME_RETRY_DELAYS, None):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError:
+            if delay is None or destination.exists():
+                raise
+            time.sleep(delay)
