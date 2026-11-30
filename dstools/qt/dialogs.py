@@ -452,12 +452,19 @@ def _open_in_explorer_foreground(path: Path) -> None:
     QTimer.singleShot(300, poll)
 
 
-def show_file_location(parent, title: str, path, location_label: str, copied_message: str) -> None:
-    """显示文件位置，点链接在资源管理器里选中该文件（并把资源管理器窗口提到最前）。"""
+def show_file_location(parent, title: str, path, location_label: str, copied_message: str,
+                       emphasize_message: bool = False) -> None:
+    """显示文件位置，点链接在资源管理器里选中该文件（并把资源管理器窗口提到最前）。
+
+    emphasize_message：提示文案加大加粗（如"日志已复制到剪贴板"，用户下一步就是去粘贴）。"""
     path = Path(path).resolve()
     link = f'<a href="open" style="color:{theme.hex("PRIMARY")}">点我打开</a>'
+    message_lines = [line for line in copied_message.splitlines() if line.strip()]
+    if emphasize_message:
+        size = f"{theme.font('FONT_SIZE_LG').pointSizeF():g}pt"  # 跟随"字体大小"设置缩放
+        message_lines = [f'<span style="font-size:{size}; font-weight:bold;">{line}</span>' for line in message_lines]
     # 每行单独一段、段间留白，比 <br> 硬换行的行距更舒展；文案里的空行跳过。
-    lines = [location_label, link, *(line for line in copied_message.splitlines() if line.strip())]
+    lines = [location_label, link, *message_lines]
     text = "".join(f'<p style="margin: 0 0 10px 0;">{line}</p>' for line in lines)
     # "打包存档"和"获取日志文件"共用这个弹窗、正文行数不同：同一档宽度 + 正文最小高度，
     # 两处弹出来大小一致。

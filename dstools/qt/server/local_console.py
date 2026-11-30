@@ -575,7 +575,7 @@ class ConsolePane(QWidget):
             self.save_btn = QPushButton(t("local.console_save_btn"))
             self.save_btn.clicked.connect(lambda: self.proc.send_command("c_save()"))
             quick.addWidget(self.save_btn)
-        self.copy_log_btn = QPushButton(t("local.console_copy_log_btn"))
+        self.copy_log_btn = QPushButton(t("local.console_copy_log_btn", shard=self.proc.shard_name))
         self.copy_log_btn.clicked.connect(self._copy_world_log)
         quick.addWidget(self.copy_log_btn)
         quick.addStretch()
@@ -787,7 +787,7 @@ class ConsolePane(QWidget):
         log_path = Path(self.proc.cluster_path) / self.proc.shard_name / "server_log.txt"
         if not log_path.is_file():
             dialogs.show_warning(
-                self.window(), t("local.console_copy_log_btn"),
+                self.window(), t("local.console_copy_log_btn", shard=self.proc.shard_name),
                 t("local.console_log_not_found", path=str(log_path)))
             return
         copied = copy_file_to_clipboard(log_path)
