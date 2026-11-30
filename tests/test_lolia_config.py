@@ -129,9 +129,11 @@ def test_node_address_falls_back_to_public_dns() -> None:
         host_resolve.system_resolve = lambda _host: ["198.18.0.5"]
         assert host_resolve.resolve_for_frpc("node.example") == "node.example"
         assert host_resolve.resolve_for_players("node.example") == "1.2.3.4"
-        # 全都查不到时原样返回域名
+        # 全都查不到时：玩家代码退回域名，frpc 一侧返回 None（运行中重新解析据此不重启）
         host_resolve.doh_resolve = lambda _host: []
         assert host_resolve.resolve_for_players("node.example") == "node.example"
+        host_resolve.system_resolve = lambda _host: []
+        assert host_resolve.resolve_for_frpc("node.example") is None
     finally:
         host_resolve.system_resolve, host_resolve.doh_resolve = original
 

@@ -65,6 +65,10 @@ class FrpcOutputLog:
         stamp = _dt.datetime.now().isoformat(sep=" ", timespec="seconds")
         self._append(f"{stamp} ==== [{self.source}] {message}\n")
 
+    def note(self, message: str) -> None:
+        """记一条 DSTCamp 自己的说明（如因节点换 IP 重启 frpc），日志包里能看到原因。"""
+        self._mark(message)
+
     def started(self) -> None:
         with _lock:
             _trim(self.path)

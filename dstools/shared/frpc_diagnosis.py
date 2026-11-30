@@ -13,6 +13,8 @@ from typing import Iterable
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _LOGIN_OK = re.compile(r"login to server success")
+# frpc 每次连节点失败都打这一行（启动时和运行中断线重连都是），原文见 frp v0.70.0 client/service.go loopLoginUntilSuccess
+_CONNECT_ERROR = re.compile(r"connect to server error: ")
 _RULES = (
     ("token_mismatch", re.compile(r"token in \w+ doesn't match token from configuration")),
     ("proxy_exists", re.compile(r"\[(?P<proxy>[^\]]+)\] start error: proxy \[[^\]]+\] already exists")),
@@ -100,3 +102,15 @@ def diagnose(lines: Iterable[str]) -> FrpcProblem | None:
             if m := pattern.search(line):
                 return FrpcProblem(kind, m.groupdict().get("proxy") or "", line)
     return None
+
+
+def connect_failures(lines: Iterable[str], count: int = 0) -> int:
+    """按输出顺序累计 frpc 连节点连续失败的次数：每次连接失败加一，登录成功清零。
+    运行中据此发现"一直重连不上"，再去重新解析节点地址（节点可能换了 IP）。"""
+    for raw in lines:
+        line = _ANSI.sub("", raw)
+        if _LOGIN_OK.search(line):
+            count = 0
+        elif _CONNECT_ERROR.search(line):
+            count += 1
+    return count

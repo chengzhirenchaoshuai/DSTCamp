@@ -85,13 +85,13 @@ def system_can_resolve(host: str) -> bool:
     return bool(_ipv4_literal(host) or system_resolve(host))
 
 
-def resolve_for_frpc(host: str) -> str:
+def resolve_for_frpc(host: str) -> str | None:
     """frpc 连接节点用的地址：系统 DNS 能解析就保留域名（节点 IP 变了 frpc 重连时能跟上），
-    否则换成公共 DNS 查到的 IP；都查不到原样返回，让 frpc 报出原本的解析错误。"""
+    否则换成公共 DNS 查到的 IP；都查不到返回 None（启动时照用原地址，让 frpc 报出原本的解析错误）。"""
     if system_can_resolve(host):
         return host
     ips = doh_resolve(host)
-    return ips[0] if ips else host
+    return ips[0] if ips else None
 
 
 def resolve_for_players(host: str) -> str:

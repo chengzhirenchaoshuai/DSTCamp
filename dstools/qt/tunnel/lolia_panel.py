@@ -9,6 +9,7 @@ frp_selfhost/client.py 的 FrpcManager。
 """
 
 import threading
+import time
 import webbrowser
 from collections import deque
 
@@ -43,6 +44,10 @@ from dstools.shared.resource_paths import data_dir
 from dstools.shared.server_ports import stable_path_key
 
 _FRPC_DATA_NAME = "lolia_frpc_config"
+# frpc 运行中连续这么多次连不上节点就重新解析地址（重连间隔按 1、2、4… 秒退避到 20 秒，约半分钟），
+# 同一世界两次重新解析至少间隔这么久
+_RECHECK_FAILURES = 3
+_RECHECK_COOLDOWN_S = 120.0
 
 
 def _frpc_exe_path():
@@ -97,6 +102,11 @@ class LoliaPanel(QWidget):
         self._scanned: set[str] = set()
         self._scanning = False
         self._resolving: set[str] = set()  # 正在后台解析节点地址、稍后启动 frpc 的世界，防止连点重复启动
+        # 运行中重新解析节点地址：本面板启动的 frpc 对应的世界、连续连不上的次数、正在解析的、下次允许解析的时刻
+        self._frpc_targets: dict[str, tuple] = {}
+        self._connect_failures: dict[str, int] = {}
+        self._rechecking: set[str] = set()
+        self._recheck_after: dict[str, float] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 10, 0, 0)
@@ -520,7 +530,7 @@ class LoliaPanel(QWidget):
             if not mapping or not mapping.get("host"):
                 return
             host = mapping["host"]
-            addr = host_resolve.resolve_for_frpc(host)
+            addr = host_resolve.resolve_for_frpc(host) or host
             if (app_settings.get_lolia_mapping(cluster.path, shard.name) or {}).get("host") != host:
                 return
             text = config_path.read_text(encoding="utf-8")
@@ -532,6 +542,8 @@ class LoliaPanel(QWidget):
             self._resolving.discard(str(key))
             if self.has_active_mapping(cluster, shard) and self._frpc_startable(key, config_path):
                 self.frpc.start(key, exe, config_path, log=FrpcOutputLog(cluster.path, f"Lolia {shard.name}"))
+                self._frpc_targets[str(key)] = (cluster, shard)
+                self._connect_failures.pop(str(key), None)
                 if self._current_cluster is cluster:
                     self._refresh_frpc_row()
 
@@ -595,7 +607,9 @@ class LoliaPanel(QWidget):
             # 持续收走输出、只留最后几行：退出时据此给出 frpc 自己报的原因
             # （真机：Lolia 拒绝登录时只看退出码 1 看不出是"可用流量已耗尽"）
             tail = self._frpc_logs.setdefault(str(proc.cluster_path), deque(maxlen=30))
-            tail.extend(proc.read_available_lines())
+            lines = proc.read_available_lines()
+            tail.extend(lines)
+            self._watch_node_address(proc, lines)
             if proc.proc is not None and proc.status == FrpcStatus.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
                 proc.status = FrpcStatus.CRASHED
@@ -623,6 +637,45 @@ class LoliaPanel(QWidget):
         running = bool(mapped) and all(self._shard_running(cluster, s, scan=False) for s in mapped)
         if exited or running != self._frpc_shown_running:
             self._refresh_frpc_row()
+
+    def _watch_node_address(self, proc, lines: list[str]) -> None:
+        """frpc 一直连不上节点时重新解析节点地址，和配置里的不一样就重启 frpc。
+
+        节点域名像家宽 DDNS（TTL 5 分钟）：frpc 用着公共 DNS 查到的 IP 时，节点换了 IP 只会无限重连；
+        用着域名时本机 DNS 中途坏了也一样。解析不出结果（如整个断网）时不重启。"""
+        key = str(proc.cluster_path)
+        target = self._frpc_targets.get(key)
+        if target is None or proc.status in (FrpcStatus.CRASHED, FrpcStatus.STOPPED):
+            return
+        count = frpc_diagnosis.connect_failures(lines, self._connect_failures.get(key, 0))
+        self._connect_failures[key] = count
+        now = time.monotonic()
+        if count < _RECHECK_FAILURES or key in self._rechecking or now < self._recheck_after.get(key, 0.0):
+            return
+        self._rechecking.add(key)
+        self._recheck_after[key] = now + _RECHECK_COOLDOWN_S
+        cluster, shard = target
+
+        def work() -> str | None:
+            mapping = app_settings.get_lolia_mapping(cluster.path, shard.name)
+            if not mapping or not mapping.get("host"):
+                return None
+            current = lolia_config.parse_toml(proc.config_path.read_text(encoding="utf-8")).get("serverAddr")
+            addr = host_resolve.resolve_for_frpc(mapping["host"])
+            return addr if addr and addr != current else None
+
+        def done(addr: str | None) -> None:
+            self._rechecking.discard(key)
+            if not addr or self.frpc.get(proc.cluster_path) is not proc \
+                    or proc.status in (FrpcStatus.CRASHED, FrpcStatus.STOPPED):
+                return
+            self._connect_failures.pop(key, None)
+            FrpcOutputLog(cluster.path, f"Lolia {shard.name}").note(f"一直连不上节点，节点地址重新解析为 {addr}，重启 frpc")
+            # maybe_start_frpc 会再解析一次并改写配置
+            self.frpc.stop(proc.cluster_path, on_done=lambda _p: post_to_ui(
+                lambda _a: self.maybe_start_frpc(cluster, shard)))
+
+        run_async(work, done, lambda _exc: self._rechecking.discard(key))
 
     def _frpc_failed_error(self, cluster) -> str | None:
         for shard in self._mapped_shards(cluster):
