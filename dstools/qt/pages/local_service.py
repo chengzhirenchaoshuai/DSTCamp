@@ -3505,14 +3505,20 @@ class LocalServicePage(Page):
 
     def _nat_connect_info(self, cluster, owner: str | None) -> tuple[str | None, str | None]:
         """按实际映射方式取穿透地址（工作线程调用，owner 由界面线程预先算好）。
-        Lolia/自建的地址就在本地设置里，不联网；只有樱花映射才调樱花 API，避免网络差时拖慢其它方式的显示。
+        Lolia/自建的地址就在本地设置里，不调接口（Lolia 只把节点域名解析成 IP，最坏约 14 秒）；
+        只有樱花映射才调樱花 API，避免网络差时拖慢其它方式的显示。
         樱花 API 出错时异常向上抛，界面显示"获取失败"并自动重试，而不是误显示"未映射"。"""
         master = self._master_shard(cluster) if cluster else None
         if not master:
             return None, None
         if owner == "lolia":
             lolia = get_lolia_mapping(cluster.path, master.name)
-            return (lolia["host"], lolia["remote_port"]) if lolia else (None, None)
+            if not lolia:
+                return None, None
+            # 给玩家的代码直接写节点 IP：很多玩家电脑解析不了 Lolia 节点域名；查不到 IP 时退回域名
+            from dstools.shared.host_resolve import resolve_for_players
+
+            return resolve_for_players(lolia["host"]), lolia["remote_port"]
         if owner == "sakura":
             token = get_sakura_token()
             if not token:

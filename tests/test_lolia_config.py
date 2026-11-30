@@ -115,5 +115,31 @@ def test_node_grouping_and_stable_order() -> None:
     assert lolia_api.node_sort_key(nodes[3], True) < lolia_api.node_sort_key(nodes[3], False)
 
 
+def test_node_address_falls_back_to_public_dns() -> None:
+    from dstools.shared import host_resolve
+
+    original = host_resolve.system_resolve, host_resolve.doh_resolve
+    try:
+        host_resolve.doh_resolve = lambda _host: ["1.2.3.4"]
+        # 本机 DNS 解析不了：frpc 和玩家代码都改用公共 DNS 查到的 IP
+        host_resolve.system_resolve = lambda _host: []
+        assert host_resolve.resolve_for_frpc("node.example") == "1.2.3.4"
+        assert host_resolve.resolve_for_players("node.example") == "1.2.3.4"
+        # 本机能解析但得到的是 TUN 假 IP：frpc 照用域名，玩家代码不能写假 IP
+        host_resolve.system_resolve = lambda _host: ["198.18.0.5"]
+        assert host_resolve.resolve_for_frpc("node.example") == "node.example"
+        assert host_resolve.resolve_for_players("node.example") == "1.2.3.4"
+        # 全都查不到时原样返回域名
+        host_resolve.doh_resolve = lambda _host: []
+        assert host_resolve.resolve_for_players("node.example") == "node.example"
+    finally:
+        host_resolve.system_resolve, host_resolve.doh_resolve = original
+
+    text = lolia_config.dump_toml(lolia_config.parse_toml(_SERVER_TOML))
+    swapped = lolia_config.with_server_addr(text, "1.2.3.4")
+    assert tomllib.loads(swapped) == {**tomllib.loads(text), "serverAddr": "1.2.3.4"}
+    assert lolia_config.with_server_addr(swapped, "1.2.3.4") == swapped
+
+
 if __name__ == "__main__":
     run(globals())

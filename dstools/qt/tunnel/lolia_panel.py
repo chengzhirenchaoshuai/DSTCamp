@@ -37,7 +37,7 @@ from dstools.qt.tunnel.switch_notice import show_switch_done
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.widgets import AutoHideLabel, clear_layout, section_card
-from dstools.shared import app_settings, frpc_diagnosis
+from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 from dstools.shared.resource_paths import data_dir
 from dstools.shared.server_ports import stable_path_key
@@ -96,6 +96,7 @@ class LoliaPanel(QWidget):
         # 放到后台做；每个世界每次运行只扫一次，之后靠自己启动/认领的跟踪记录
         self._scanned: set[str] = set()
         self._scanning = False
+        self._resolving: set[str] = set()  # 正在后台解析节点地址、稍后启动 frpc 的世界，防止连点重复启动
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 10, 0, 0)
@@ -471,10 +472,16 @@ class LoliaPanel(QWidget):
     def _copy_connect_string(self, mapping: dict) -> None:
         cluster = self._current_cluster
         password = get_cluster_option(load_cluster_config(cluster.path), "NETWORK", "cluster_password") if cluster else None
-        host, port = mapping["host"], mapping["remote_port"]
-        text = f'c_connect("{host}", {port}, "{password}")' if password else f'c_connect("{host}", {port})'
-        QGuiApplication.clipboard().setText(text)
-        dialogs.show_toast(self.window(), t("sakura.connect_copied"))
+        port = mapping["remote_port"]
+
+        def copy(host: str) -> None:
+            text = f'c_connect("{host}", {port}, "{password}")' if password else f'c_connect("{host}", {port})'
+            QGuiApplication.clipboard().setText(text)
+            dialogs.show_toast(self.window(), t("sakura.connect_copied"))
+
+        # 代码里直接给节点 IP：很多玩家电脑解析不了节点域名；查不到 IP 时退回域名
+        run_async(lambda: host_resolve.resolve_for_players(mapping["host"]), copy,
+                  lambda _exc: copy(mapping["host"]))
 
     # ── frpc 本地进程（每个世界一份配置、一个进程：不同世界的隧道可能在不同节点）──
     @staticmethod
@@ -502,10 +509,39 @@ class LoliaPanel(QWidget):
         if not frpc_tool.ensure(exe, lambda: self.maybe_start_frpc(cluster, shard)):
             return  # 发布版不打包 frpc：后台下载完成后再拉起
         key = self._proc_key(cluster, shard)
+        if str(key) in self._resolving or not self._frpc_startable(key, config_path):
+            return
+        self._resolving.add(str(key))
+
+        def work():
+            # 本机 DNS 解析不了节点域名时改填公共 DNS 查到的 IP；能解析就写回域名，节点换 IP 后 frpc 重连能跟上。
+            # 映射里记的始终是节点域名；解析前后各读一次，期间切换了节点就不覆盖新配置
+            mapping = app_settings.get_lolia_mapping(cluster.path, shard.name)
+            if not mapping or not mapping.get("host"):
+                return
+            host = mapping["host"]
+            addr = host_resolve.resolve_for_frpc(host)
+            if (app_settings.get_lolia_mapping(cluster.path, shard.name) or {}).get("host") != host:
+                return
+            text = config_path.read_text(encoding="utf-8")
+            updated = lolia_config.with_server_addr(text, addr)
+            if updated != text:
+                config_path.write_text(updated, encoding="utf-8")
+
+        def start(_result=None) -> None:
+            self._resolving.discard(str(key))
+            if self.has_active_mapping(cluster, shard) and self._frpc_startable(key, config_path):
+                self.frpc.start(key, exe, config_path, log=FrpcOutputLog(cluster.path, f"Lolia {shard.name}"))
+                if self._current_cluster is cluster:
+                    self._refresh_frpc_row()
+
+        # 改写失败也照常启动，frpc 会报出原本的错误
+        run_async(work, start, start)
+
+    def _frpc_startable(self, key, config_path) -> bool:
         existing = self._reconcile_once(key, config_path)
-        if existing is not None and existing.status not in (FrpcStatus.CRASHED, FrpcStatus.STOPPED):
-            return  # 已在运行/启停中；崩溃或已停止的才重新拉起
-        self.frpc.start(key, exe, config_path, log=FrpcOutputLog(cluster.path, f"Lolia {shard.name}"))
+        # 已在运行/启停中的不动；崩溃或已停止的才重新拉起
+        return existing is None or existing.status in (FrpcStatus.CRASHED, FrpcStatus.STOPPED)
 
     def stop_frpc_for_shard(self, cluster, shard, on_done=None) -> None:
         # 单个世界停服时不停 frpc（同自建节点），下次开服直接可用
@@ -878,22 +914,26 @@ class LoliaPanel(QWidget):
         def prepare(created: list[str], replaced: list[str]) -> dict:
             return self._prepare_with_oauth(cluster, shards, node_id, log, None, created, replaced)
 
-        def work() -> list[str]:
-            return self._apply_mapping(cluster, shards, prepare, log)
+        master = next((s for s in shards if self._is_master_shard(s)), None)
 
-        def done(changed: list[str]) -> None:
-            self._restart_frpc(cluster, on_done=lambda: finish(changed))
+        def work() -> tuple[list[str], str | None]:
+            changed = self._apply_mapping(cluster, shards, prepare, log)
+            # 新代码直接给 IP，玩家电脑不用解析节点域名
+            mapping = app_settings.get_lolia_mapping(cluster.path, master.name) if master else None
+            return changed, host_resolve.resolve_for_players(mapping["host"]) if mapping else None
 
-        def finish(changed: list[str]) -> None:
+        def done(result) -> None:
+            self._restart_frpc(cluster, on_done=lambda: finish(*result))
+
+        def finish(changed: list[str], player_host: str | None) -> None:
             progress.finish()
             self._render_shard_rows()
             self._reload_async()
             self.ctx.cluster_config_saved.emit(cluster)
             running = [name for name in self._running_shard_names(cluster) if name in changed]
-            master = next((s for s in shards if self._is_master_shard(s)), None)
             mapping = app_settings.get_lolia_mapping(cluster.path, master.name) if master else None
             if mapping is not None:
-                show_switch_done(self.window(), cluster, mapping["host"], mapping["remote_port"], running)
+                show_switch_done(self.window(), cluster, player_host or mapping["host"], mapping["remote_port"], running)
             elif running:
                 dialogs.show_info(self.window(), t("sakura.setup_done_title"),
                                    t("sakura.setup_done_msg_restart", shards="、".join(running)))

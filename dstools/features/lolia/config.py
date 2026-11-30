@@ -158,6 +158,15 @@ def local_config_from(config: dict) -> tuple[str, int, str]:
     return dump_toml(local), ports["_"], local["serverAddr"]
 
 
+def with_server_addr(toml_text: str, server_addr: str) -> str:
+    """把本地配置的节点地址换成 server_addr（启动 frpc 前按本机 DNS 情况在域名和 IP 之间切换）。"""
+    config = parse_toml(toml_text)
+    if config.get("serverAddr") == server_addr:
+        return toml_text
+    config["serverAddr"] = server_addr
+    return dump_toml(config)
+
+
 def frpc_failure_reason(lines: list[str]) -> str:
     """从 frpc 输出里提取最后一条失败原因；实现已移到 shared/frpc_diagnosis，三种穿透共用。"""
     return frpc_diagnosis.failure_reason(lines)
