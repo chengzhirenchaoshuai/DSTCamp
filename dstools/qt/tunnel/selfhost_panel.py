@@ -19,7 +19,12 @@ from dstools.features.cluster_config.config_manager import (
 )
 from dstools.features.frp_selfhost import connectivity, deploy, host_firewall, probe, remote_deploy, wireguard_deploy
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus, build_frpc_toml
-from dstools.features.frp_selfhost.lobby_accel import LobbyAccelCoordinator, LobbyAccelError, LobbyAccelStatus
+from dstools.features.frp_selfhost.lobby_accel import (
+    LobbyAccelCoordinator,
+    LobbyAccelError,
+    LobbyAccelStatus,
+    uses_selfhost_mapping,
+)
 from dstools.features.frp_selfhost.lobby_diagnostics import ConnectionKind, DiagnosticRoute, LobbyDiagnosticSession
 from dstools.features.frp_selfhost.mihomo import MihomoError, sha256_file
 from dstools.features.frp_selfhost.wireguard import DEFAULT_WIREGUARD_PORT, ensure_client_keypair
@@ -612,6 +617,10 @@ class SelfHostPanel(QWidget):
         layout.addWidget(route)
         page_layout.addWidget(card)
         page_layout.addStretch()
+        # 还没选存档时先按"未开映射"处理，选中存档后由 _refresh_lobby_row 更新
+        for widget in (self._lobby_switch, self._lobby_settings_btn):
+            widget.setEnabled(False)
+            widget.setToolTip(t("selfhost.lobby_accel_needs_mapping_hint"))
 
     # ── 服务器连接信息 ───────────────────────────────────────────────────
     def _load_server_display(self) -> None:
@@ -1387,6 +1396,7 @@ class SelfHostPanel(QWidget):
             dialogs.show_info(self.window(), t("selfhost.setup_done_title"),
                                t("sakura.setup_done_msg_restart", shards="、".join(running)))
         self._render_shard_rows()
+        self._refresh_lobby_row()
         self.ctx.cluster_config_saved.emit(cluster)
         if cluster:
             self._check_host_firewall_async(cluster)
@@ -1402,6 +1412,7 @@ class SelfHostPanel(QWidget):
         self._frpc_config_path(cluster.path).unlink(missing_ok=True)
         self.frpc.stop(cluster.path)
         self._render_shard_rows()
+        self._refresh_lobby_row()
         self.ctx.cluster_config_saved.emit(cluster)
 
     def release_cluster(self, cluster):
@@ -1424,7 +1435,8 @@ class SelfHostPanel(QWidget):
 
     # ── 大厅加速 ────────────────────────────────────────────────────────
     def ensure_lobby_accel(self, cluster, on_done) -> None:
-        if not app_settings.get_lobby_accel_enabled():
+        # 没用自建 FRP 的存档（Lolia、樱花或不穿透）与大厅加速无关，照常开服，不因开关误开而拦截
+        if not app_settings.get_lobby_accel_enabled() or not uses_selfhost_mapping(cluster):
             on_done(True, "")
             return
         if self._lobby_accel_busy:
@@ -1480,12 +1492,20 @@ class SelfHostPanel(QWidget):
     def _refresh_lobby_row(self) -> None:
         diagnostic_ready = not self._diagnostic_busy and self._current_cluster is not None and self.lobby_accel.is_healthy()
         self._diag_btn.setEnabled(diagnostic_ready)
+        # 当前存档没开自建 FRP 映射时只显示状态，开了映射才能开关和配置加速
+        editable = uses_selfhost_mapping(self._current_cluster)
+        hint = "" if editable else t("selfhost.lobby_accel_needs_mapping_hint")
+        for widget in (self._lobby_switch, self._lobby_settings_btn):
+            widget.setEnabled(editable)
+            widget.setToolTip(hint)
         if self._lobby_accel_busy:
             text, color = t("selfhost.lobby_accel_status_starting"), theme.hex("TEXT_MUTED")
         elif self.lobby_accel.is_healthy():
             text, color = t("selfhost.lobby_accel_status_running"), theme.hex("SUCCESS")
         elif self.lobby_accel.status == LobbyAccelStatus.CRASHED:
             text, color = t("selfhost.lobby_accel_status_failed"), theme.hex("ERROR")
+        elif not editable:
+            text, color = t("selfhost.lobby_accel_status_no_mapping"), theme.hex("TEXT_MUTED")
         elif not app_settings.get_lobby_accel_enabled():
             text, color = t("selfhost.lobby_accel_status_stopped"), theme.hex("TEXT_MUTED")
         elif not app_settings.get_lobby_accel_mihomo_path():

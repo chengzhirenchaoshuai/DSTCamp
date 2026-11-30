@@ -110,6 +110,21 @@ def test_all_shards_must_be_mapped() -> None:
     assert "Caves" in result.detail
 
 
+def test_unmapped_cluster_starts_without_accel_even_if_enabled() -> None:
+    # 误开大厅加速时，没用自建 FRP 的存档照常开服，不去启动 Mihomo
+    from dstools.qt.tunnel.selfhost_panel import SelfHostPanel
+
+    cluster = SimpleNamespace(path=Path("Cluster_1"), shards=[SimpleNamespace(name="Master")])
+    results = []
+    panel = SimpleNamespace(lobby_accel=SimpleNamespace(start=lambda _c: results.append("started")))
+    with (
+        patch.object(app_settings, "get_lobby_accel_enabled", return_value=True),
+        patch.object(app_settings, "get_selfhost_frp_mapping", return_value=None),
+    ):
+        SelfHostPanel.ensure_lobby_accel(panel, cluster, lambda ok, detail: results.append((ok, detail)))
+    assert results == [(True, "")]
+
+
 def test_coordinator_passes_wireguard_config_and_rolls_back() -> None:
     events = []
 

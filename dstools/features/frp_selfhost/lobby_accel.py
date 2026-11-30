@@ -33,6 +33,12 @@ class LobbyAccelCheck:
     detail: str = ""
 
 
+def uses_selfhost_mapping(cluster) -> bool:
+    """存档是否用了自建 FRP（任一世界有映射）；没用的存档开服时不参与大厅加速。"""
+    return cluster is not None and any(
+        app_settings.get_selfhost_frp_mapping(cluster.path, shard.name) is not None for shard in cluster.shards)
+
+
 def validate_cluster_mappings(cluster) -> LobbyAccelCheck:
     missing = [
         shard.name
