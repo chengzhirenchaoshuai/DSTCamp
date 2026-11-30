@@ -107,6 +107,7 @@ class LoliaPanel(QWidget):
         self._connect_failures: dict[str, int] = {}
         self._rechecking: set[str] = set()
         self._recheck_after: dict[str, float] = {}
+        self._taking_over: set[str] = set()  # 正在停掉、准备重新启动的认领进程
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 10, 0, 0)
@@ -519,7 +520,7 @@ class LoliaPanel(QWidget):
         if not frpc_tool.ensure(exe, lambda: self.maybe_start_frpc(cluster, shard)):
             return  # 发布版不打包 frpc：后台下载完成后再拉起
         key = self._proc_key(cluster, shard)
-        if str(key) in self._resolving or not self._frpc_startable(key, config_path):
+        if str(key) in self._resolving or not self._frpc_startable(cluster, shard):
             return
         self._resolving.add(str(key))
 
@@ -540,7 +541,7 @@ class LoliaPanel(QWidget):
 
         def start(_result=None) -> None:
             self._resolving.discard(str(key))
-            if self.has_active_mapping(cluster, shard) and self._frpc_startable(key, config_path):
+            if self.has_active_mapping(cluster, shard) and self._frpc_startable(cluster, shard):
                 self.frpc.start(key, exe, config_path, log=FrpcOutputLog(cluster.path, f"Lolia {shard.name}"))
                 self._frpc_targets[str(key)] = (cluster, shard)
                 self._connect_failures.pop(str(key), None)
@@ -550,35 +551,52 @@ class LoliaPanel(QWidget):
         # 改写失败也照常启动，frpc 会报出原本的错误
         run_async(work, start, start)
 
-    def _frpc_startable(self, key, config_path) -> bool:
-        existing = self._reconcile_once(key, config_path)
+    def _frpc_startable(self, cluster, shard) -> bool:
+        existing = self._reconcile_once(cluster, shard)
         # 已在运行/启停中的不动；崩溃或已停止的才重新拉起
         return existing is None or existing.status in (FrpcStatus.CRASHED, FrpcStatus.STOPPED)
+
+    def _take_over_adopted(self, cluster, shard) -> None:
+        """认领到上次遗留的 frpc 时停掉、由本面板重新启动：认领的进程拿不到输出，
+        运行中连不上节点时没法重新解析地址；重新启动时也会按本机 DNS 情况重新选域名或 IP。"""
+        key = self._proc_key(cluster, shard)
+        proc = self.frpc.get(key)
+        if proc is None or not proc.adopted or proc.status != FrpcStatus.RUNNING or str(key) in self._taking_over:
+            return
+        self._taking_over.add(str(key))
+        FrpcOutputLog(cluster.path, f"Lolia {shard.name}").note("接管上次遗留的 frpc，重新启动")
+
+        def restart(_a=None) -> None:
+            self._taking_over.discard(str(key))
+            self.maybe_start_frpc(cluster, shard)
+
+        self.frpc.stop(key, on_done=lambda _p: post_to_ui(restart))
 
     def stop_frpc_for_shard(self, cluster, shard, on_done=None) -> None:
         # 单个世界停服时不停 frpc（同自建节点），下次开服直接可用
         if on_done:
             on_done()
 
-    def _reconcile_once(self, key, config_path):
+    def _reconcile_once(self, cluster, shard):
+        key = self._proc_key(cluster, shard)
         if str(key) in self._scanned:
             return self.frpc.get(key)
-        proc = self.frpc.reconcile(key, _frpc_exe_path(), config_path)
+        proc = self.frpc.reconcile(key, _frpc_exe_path(), self._frpc_config_path(cluster, shard))
         self._scanned.add(str(key))
+        self._take_over_adopted(cluster, shard)
         return proc
 
     def _shard_running(self, cluster, shard, *, scan: bool) -> bool:
         key = self._proc_key(cluster, shard)
         if scan:
-            self._reconcile_once(key, self._frpc_config_path(cluster, shard))
+            self._reconcile_once(cluster, shard)
         proc = self.frpc.get(key)
         return proc is not None and proc.status == FrpcStatus.RUNNING
 
     def _reconcile_async(self, cluster) -> None:
         """后台认领上次遗留的 frpc 进程，完成后刷新状态行；扫描期间状态显示检测中。"""
-        pending = [(self._proc_key(cluster, s), self._frpc_config_path(cluster, s))
-                   for s in self._mapped_shards(cluster)
-                   if str(self._proc_key(cluster, s)) not in self._scanned]
+        shards = [s for s in self._mapped_shards(cluster) if str(self._proc_key(cluster, s)) not in self._scanned]
+        pending = [(self._proc_key(cluster, s), self._frpc_config_path(cluster, s)) for s in shards]
         if not pending or self._scanning:
             return
         self._scanning = True
@@ -591,6 +609,8 @@ class LoliaPanel(QWidget):
         def finish(_result=None) -> None:
             self._scanning = False
             self._scanned.update(str(key) for key, _cfg in pending)
+            for shard in shards:
+                self._take_over_adopted(cluster, shard)
             if self._current_cluster is cluster:
                 self._refresh_frpc_row()
 

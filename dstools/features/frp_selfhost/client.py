@@ -135,6 +135,11 @@ class FrpcProcess:
         self._log = log
         self._out_queue: "queue.Queue[str]" = queue.Queue()
 
+    @property
+    def adopted(self) -> bool:
+        """认领来的孤儿进程（拿不到输出）。"""
+        return self._adopted_pid is not None
+
     def start(self) -> None:
         # 被杀软隔离/删除时 Popen 抛 FileNotFoundError，提前检查并记录可读的失败原因
         if not self.frpc_exe.exists():
