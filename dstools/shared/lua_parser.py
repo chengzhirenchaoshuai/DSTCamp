@@ -578,19 +578,19 @@ def serialize_lua_table(data: dict, indent: int = 4, _level: int = 0) -> str:
             # 嵌套表要去掉 "return " 前缀
             if serialized_val.startswith("return "):
                 serialized_val = serialized_val[7:]
-            lines.append(f"{inner_pad}[{_lua_key(key)}] = {serialized_val},")
+            lines.append(f"{inner_pad}{_lua_key_entry(key)} = {serialized_val},")
         elif isinstance(value, list):
             # Python list -> Lua 数组表
             items = []
             for item in value:
                 items.append(_lua_value(item))
             inner = ", ".join(items)
-            lines.append(f"{inner_pad}[{_lua_key(key)}] = {{ {inner} }},")
+            lines.append(f"{inner_pad}{_lua_key_entry(key)} = {{ {inner} }},")
         elif is_array:
             # 数组风格条目（不带 key）
             lines.append(f"{inner_pad}{_lua_value(value)},")
         else:
-            lines.append(f"{inner_pad}[{_lua_key(key)}] = {_lua_value(value)},")
+            lines.append(f"{inner_pad}{_lua_key_entry(key)} = {_lua_value(value)},")
 
     # 去掉最后一行末尾多余的逗号
     if lines:
@@ -605,11 +605,25 @@ def serialize_lua_table(data: dict, indent: int = 4, _level: int = 0) -> str:
     return result
 
 
-def _lua_key(key: Any) -> str:
-    """把 key 格式化成 Lua 表语法。"""
+_LUA_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LUA_KEYWORDS = frozenset(
+    "and break do else elseif end false for function goto if in local nil not or repeat return then true until while"
+    .split()
+)
+
+
+def _lua_key_entry(key: Any) -> str:
+    """把 key 格式化成表条目的键部分（含 ``=`` 前的全部内容）。
+
+    合法标识符写成游戏自己的 ``key``，其余（``workshop-123``、中文、关键字、带引号的数字串）写成 ``["key"]``，
+    纯数字键写成 ``[1]``。两种写法 Lua 读到的表相同，但部分第三方工具只认前一种。
+    """
     if isinstance(key, str) and key.isdigit() and not isinstance(key, LuaStringKey):
+        return f"[{key}]"
+    if (isinstance(key, str) and not isinstance(key, LuaStringKey)
+            and _LUA_IDENTIFIER_RE.fullmatch(key) and key not in _LUA_KEYWORDS):
         return key
-    return f'"{key}"'
+    return f"[{_lua_value(str(key))}]"
 
 
 def _lua_value(value: Any) -> str:

@@ -922,7 +922,7 @@ def test_manage_existing_shards() -> None:
         originals = {name: (output / name / "modoverrides.lua").read_bytes() for name in ("Master", "Caves", "Forest2")}
         for name in originals:  # 用户在 Mod 页关掉万界之门
             path = output / name / "modoverrides.lua"
-            path.write_text(path.read_text(encoding="utf-8").replace('["enabled"] = true', '["enabled"] = false'),
+            path.write_text(path.read_text(encoding="utf-8").replace('enabled = true', 'enabled = false'),
                             encoding="utf-8")
         assert unreachable_shards(cluster) == ["Forest2"]
         # 岛屿冒险核心按世界类型连接，海洋之椅能到 Forest2，不拦
