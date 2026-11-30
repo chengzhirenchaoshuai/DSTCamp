@@ -3931,7 +3931,7 @@ class LocalServicePage(Page):
             self._update_logs_btn_state(self.get_cluster())
             if copied:
                 dialogs.show_file_location(self.window(), t("local.logs_bundle_title"), zip_path,
-                                            t("local.logs_bundle_title"), t("local.console_log_copied"),
+                                            t("local.logs_bundle_title"), t("local.logs_bundle_copied"),
                                             emphasize_message=True)
             else:
                 self._copy_to_clipboard(str(zip_path))
