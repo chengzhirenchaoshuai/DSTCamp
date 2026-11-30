@@ -37,7 +37,7 @@ from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tool_download import download_tool_with_dialog
 from dstools.qt.widgets import AutoHideLabel, Card, PillTabBar, VScrollArea, clear_layout, section_card
-from dstools.shared import app_settings, frpc_diagnosis, tool_store
+from dstools.shared import app_settings, frpc_diagnosis, host_resolve, tool_store
 from dstools.qt.tunnel.lan_mapping_guard import ensure_lan_free_for_mapping, ensure_no_other_mapping, remote_failure_item
 from dstools.shared.server_ports import stable_path_key
 from dstools.shared.token_manager import mask_token
@@ -717,14 +717,20 @@ class _SakuraMappingPanel(QWidget):
         """复制直连代码；世界挂着多条隧道（多个节点）时每个节点一行、前面标节点名，发给玩家任选一个。"""
         cluster = self._current_cluster
         password = get_cluster_option(load_cluster_config(cluster.path), "NETWORK", "cluster_password") if cluster else None
-        lines = []
-        for tunnel in tunnels:
-            host = self._nodes.get(str(tunnel.get("node")), {}).get("host", "")
-            remote = tunnel.get("remote", "")
-            code = f'c_connect("{host}", {remote}, "{password}")' if password else f'c_connect("{host}", {remote})'
-            lines.append(f"{self._node_name(tunnel)}: {code}" if len(tunnels) > 1 else code)
-        QGuiApplication.clipboard().setText("\n".join(lines))
-        dialogs.show_toast(self.window(), t("sakura.connect_copied"))
+        hosts = [self._nodes.get(str(tunnel.get("node")), {}).get("host", "") for tunnel in tunnels]
+
+        def copy(resolved: list[str]) -> None:
+            lines = []
+            for tunnel, host in zip(tunnels, resolved):
+                remote = tunnel.get("remote", "")
+                code = f'c_connect("{host}", {remote}, "{password}")' if password else f'c_connect("{host}", {remote})'
+                lines.append(f"{self._node_name(tunnel)}: {code}" if len(tunnels) > 1 else code)
+            QGuiApplication.clipboard().setText("\n".join(lines))
+            dialogs.show_toast(self.window(), t("sakura.connect_copied"))
+
+        # 代码里直接给节点 IP：很多玩家电脑解析不了节点域名；查不到 IP 时退回域名
+        run_async(lambda: [host_resolve.resolve_for_players(h) if h else h for h in hosts], copy,
+                  lambda _exc: copy(hosts))
 
     # ── frpc 本地进程 ───────────────────────────────────────────────────
     def _mapped_shards(self, cluster):
@@ -953,8 +959,12 @@ class _SakuraMappingPanel(QWidget):
         migrated: list = []  # 已迁到新节点的世界
         changed: list[str] = []  # 远程端口有变化的世界名
         ports: dict[str, int] = {}  # 已迁世界的远程端口
+        node_host = self._nodes.get(str(node_id), {}).get("host", "")
+        player_host = [node_host]  # 提示框里给玩家的地址，工作线程里换成 IP（玩家电脑不用解析节点域名）
 
         def work() -> None:
+            if node_host:
+                player_host[0] = host_resolve.resolve_for_players(node_host)
             failure = None
             for shard, tunnel in targets:
                 log(t("sakura.switch_step_migrating", shard=shard.name))
@@ -997,8 +1007,7 @@ class _SakuraMappingPanel(QWidget):
             running = [name for name in self._running_shard_names(cluster) if name in changed]
             master = next((s for s in migrated if s.name in ports and self._is_master_shard(s)), None)
             if master is not None:
-                host = self._nodes.get(str(node_id), {}).get("host", "")
-                show_switch_done(self.window(), cluster, host, ports[master.name], running)
+                show_switch_done(self.window(), cluster, player_host[0], ports[master.name], running)
             elif running:
                 dialogs.show_info(self.window(), t("sakura.setup_done_title"),
                                    t("sakura.setup_done_msg_restart", shards="、".join(running)))
