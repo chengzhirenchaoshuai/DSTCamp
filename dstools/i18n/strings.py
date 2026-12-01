@@ -1882,9 +1882,7 @@ STRINGS = {
         "netcheck.report_round_ok": "第 {index} 轮：解析 {dns}，连接 {conn}",
         "netcheck.report_round_fail": "第 {index} 轮：失败，{error}",
         "local.get_logs_btn": "获取日志文件",
-        "local.get_logs_tip": "把当前存档的下列内容打包成一个文件并复制到剪贴板，可直接粘贴到群里发给别人排查：\n"
-                              "所有世界的服务器日志、Mod 列表、穿透和 SteamCMD 日志、本机客户端日志、最近的网络体检结果。\n"
-                              "令牌、管理员列表、账号等敏感信息不会打包进去。",
+        "local.get_logs_tip": "打包所有世界的日志并复制到剪贴板，可直接发群排查。\n不含令牌、账号等敏感信息。",
         "local.logs_bundle_title": "日志文件",
         "local.logs_bundle_copied": "日志文件已复制到剪贴板",
         "local.logs_bundle_path_copied": "日志位置：\n{path}\n文件路径已复制到剪贴板，请手动粘贴。",
@@ -4050,11 +4048,8 @@ STRINGS = {
         "netcheck.report_round_ok": "Round {index}: DNS {dns}, connect {conn}",
         "netcheck.report_round_fail": "Round {index}: failed, {error}",
         "local.get_logs_btn": "Collect logs",
-        "local.get_logs_tip": "Packs the following into one file and copies it to the clipboard, "
-                              "ready to paste into a chat for troubleshooting:\n"
-                              "server logs for every world in this save, the mod list, tunnel and SteamCMD logs, "
-                              "this PC's client log and the latest network check.\n"
-                              "Tokens, admin lists, account names and other sensitive data are left out.",
+        "local.get_logs_tip": "Packs logs for every world and copies them to the clipboard, ready to share.\n"
+                              "Tokens and account info are left out.",
         "local.logs_bundle_title": "Server logs",
         "local.logs_bundle_copied": "The log files were copied to the clipboard",
         "local.logs_bundle_path_copied": "Log location:\n{path}\nThe file path was copied to the clipboard; paste it manually.",
