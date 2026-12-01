@@ -800,12 +800,19 @@ STRINGS = {
                                               "不删的话下次开启映射会自动沿用它。确定继续吗？",
         "sakura.disable_remote_failed": "本机映射已关闭，但樱花后台的隧道 {ids} 没能删除（{error}）。"
                                         "它会留在账号里占名额：可以等樱花恢复后在管理面板删除，下次开启映射也会自动沿用。",
+        "sakura.disable_no_token_confirm_msg": "未填写樱花 API Token，这次不会删除樱花后台的隧道。关闭只在本机停掉 frpc、"
+                                               "清除这个存档的映射记录，世界端口保持不变（{ports}）。\n\n"
+                                               "留下的隧道可以到樱花管理面板删除；不删的话，下次填回 Token 开启映射会自动沿用。确定继续吗？",
+        "sakura.disable_no_token_adopted": "\n\n其中选用的已有隧道改不回原来的本地地址，请到樱花后台手动改回：{items}",
+        "sakura.disable_no_token_remote_left": "本机映射已关闭。未填写 Token，樱花后台的隧道 {ids} 没有删除："
+                                               "可以到管理面板删除，下次填回 Token 开启映射也会自动沿用。",
+        "sakura.no_token_reason": "未填写 Token",
         "sakura.adopted_tunnel_label": "{name}（#{id}，{node}，远程端口 {remote}）",
         "sakura.adopted_tunnel_gone": "{shard}: 选用的隧道 #{id} 已不存在或已在使用中，请刷新后重新选择",
         "sakura.adopted_remote_mismatch": "{shard}: 选用的隧道远程端口不同（{ports}），同一世界的各条隧道远程端口必须相同",
         "sakura.multi_tunnel_suffix": "（{count} 条隧道）",
         "sakura.multi_tunnel_tip": "这个世界挂着多条隧道，节点：{nodes}。复制直连代码会每个节点一行，玩家任选一个；改选节点不会迁移这些隧道。",
-        "sakura.restore_adopted_failed": "隧道 #{id} 的本地地址没能改回原样（{error}），可以到樱花后台手动修改",
+        "sakura.restore_adopted_failed": "隧道 #{id} 的本地地址没能改回原样（{error}），可以到樱花后台手动改回 {address}",
         "dlg.mapping_rollback_done": "已撤销这次新建的隧道，各世界的端口和映射保持原样",
         "dlg.switch_done_title": "节点已切换",
         "dlg.switch_done_msg": "节点地址已经变了，原来的直连代码已失效。把新的直连代码发给朋友：\n\n{code}",
@@ -2969,12 +2976,23 @@ STRINGS = {
         "sakura.disable_remote_failed": "Mapping is disabled on this PC, but tunnels {ids} couldn't be deleted on SakuraFrp's side ({error}). "
                                         "They stay in your account and count toward the limit: delete them in the dashboard once "
                                         "SakuraFrp recovers, or they'll be reused next time you enable mapping.",
+        "sakura.disable_no_token_confirm_msg": "No SakuraFrp API Token is set, so the tunnels on SakuraFrp's side won't be deleted this time. "
+                                               "Disabling only stops frpc on this PC and clears this save's mapping records; "
+                                               "shard ports stay as they are ({ports}).\n\n"
+                                               "Delete the remaining tunnels in the SakuraFrp dashboard, or they'll be reused "
+                                               "automatically once you enter the token again and enable mapping. Continue?",
+        "sakura.disable_no_token_adopted": "\n\nExisting tunnels you chose to use can't have their local address changed back; "
+                                           "change them back in the SakuraFrp dashboard: {items}",
+        "sakura.disable_no_token_remote_left": "Mapping is disabled on this PC. No token is set, so tunnels {ids} were not deleted "
+                                               "on SakuraFrp's side: delete them in the dashboard, or they'll be reused once you "
+                                               "enter the token again and enable mapping.",
+        "sakura.no_token_reason": "no token set",
         "sakura.adopted_tunnel_label": "{name} (#{id}, {node}, remote port {remote})",
         "sakura.adopted_tunnel_gone": "{shard}: the chosen tunnel #{id} no longer exists or is in use; refresh and choose again",
         "sakura.adopted_remote_mismatch": "{shard}: the chosen tunnels have different remote ports ({ports}); all tunnels of one shard must share the same remote port",
         "sakura.multi_tunnel_suffix": " ({count} tunnels)",
         "sakura.multi_tunnel_tip": "This shard has several tunnels, on nodes: {nodes}. Copying the direct-connect code gives one line per node for players to pick from; switching nodes won't migrate these tunnels.",
-        "sakura.restore_adopted_failed": "Couldn't change tunnel #{id}'s local address back ({error}); you can edit it in the SakuraFrp dashboard",
+        "sakura.restore_adopted_failed": "Couldn't change tunnel #{id}'s local address back ({error}); you can change it back to {address} in the SakuraFrp dashboard",
         "dlg.mapping_rollback_done": "The tunnels created this time were removed; every shard keeps its original port and mapping",
         "dlg.switch_done_title": "Node Switched",
         "dlg.switch_done_msg": "The node address has changed and the old direct-connect code no longer works. Send your friends the new code:\n\n{code}",

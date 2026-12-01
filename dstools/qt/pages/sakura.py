@@ -136,6 +136,12 @@ def _restore_adopted(token: str, original: dict) -> None:
         sakura_frp.edit_tunnel(token, int(original["id"]), **fields)
 
 
+def _restore_failed_text(original: dict, error) -> str:
+    """改不回原本地地址时的说明，写出原地址：失败后选用记录照样删掉，用户只能照这条提示手动改回。"""
+    address = f"{original.get('local_ip') or '?'}:{original.get('local_port') or '?'}"
+    return t("sakura.restore_adopted_failed", id=original["id"], error=error, address=address)
+
+
 def candidate_tunnel(tunnel: dict) -> bool:
     """开启窗口里列出的已有隧道：UDP、未被封禁。在线的也列出但不能勾，让用户知道它为什么用不了。"""
     return tunnel.get("type") == "udp" and tunnel.get("status") != 2
@@ -928,6 +934,10 @@ class _SakuraMappingPanel(QWidget):
             for s in shards:
                 self.stop_frpc_for_shard(cluster, s, on_done=lambda: post_to_ui(lambda _a: one_done()))
         else:
+            if not app_settings.get_sakura_token():
+                # Token 已清除时 maybe_start_frpc 会静默跳过，按钮点了没反应，这里先说明原因
+                dialogs.show_warning(self.window(), t("sakura.frpc_start_btn"), t("sakura.token_missing"))
+                return
             health = self._ensure_frpc_available(retry=self._on_frpc_toggle)
             if health is None:
                 return
@@ -1172,7 +1182,7 @@ class _SakuraMappingPanel(QWidget):
                     _restore_adopted(token, original)
                 except sakura_frp.SakuraApiError as exc:
                     ok = False
-                    log(t("sakura.restore_adopted_failed", id=original["id"], error=exc))
+                    log(_restore_failed_text(original, exc))
             for shard in shards:
                 if shard.name not in originals:
                     continue
@@ -1294,15 +1304,24 @@ class _SakuraMappingPanel(QWidget):
         adopted = [original for shard in cluster.shards
                    for original in _read_adopted(_frpc_pointer_path(cluster.path, shard.name, self.ctx.env))]
         adopted_ids = {int(original["id"]) for original in adopted}
+        token = app_settings.get_sakura_token()
         if self._offline:
             # 樱花接口读不出来：按本机指针里的隧道 ID 删除，端口取各世界 server.ini（开启时已改成远程端口）
             shards = self._mapped_shards(cluster)
             ports = "、".join(f"{s.name} {self._local_server_port(s)}" for s in shards)
             ids = [i for s in shards for i in _pointer_ids(_frpc_pointer_path(cluster.path, s.name, self.ctx.env))
                    if i not in adopted_ids]
-            message = t("sakura.disable_offline_confirm_msg", ports=ports)
-            if adopted:
-                message += t("sakura.disable_confirm_adopted", names="、".join(f"#{i}" for i in sorted(adopted_ids)))
+            if not token:
+                # Token 已清除：不调樱花接口，后台隧道不删、选用的隧道也改不回去，确认框里如实说明
+                message = t("sakura.disable_no_token_confirm_msg", ports=ports)
+                if adopted:
+                    message += t("sakura.disable_no_token_adopted", items="、".join(
+                        f"#{x['id']} → {x.get('local_ip') or '?'}:{x.get('local_port') or '?'}" for x in adopted))
+            else:
+                message = t("sakura.disable_offline_confirm_msg", ports=ports)
+                if adopted:
+                    message += t("sakura.disable_confirm_adopted",
+                                 names="、".join(f"#{i}" for i in sorted(adopted_ids)))
         else:
             mapped = [(name, tunnel) for (path, name), tunnel in self._tunnels_by_key.items()
                       if path == str(cluster.path)]
@@ -1317,32 +1336,30 @@ class _SakuraMappingPanel(QWidget):
             ids = [tunnel["id"] for _name, tunnel in mapped if int(tunnel["id"]) not in adopted_ids]
         if not dialogs.ask_yes_no(self.window(), t("sakura.disable_confirm_title"), message):
             return
-        token = app_settings.get_sakura_token()
 
         def work() -> list[str]:
             failures = []
             # 先停掉这个存档各世界的 frpc 并等它退出：原来不停，DSTCamp 自建的隧道被删后 frpc 自己会断，
             # 但选用的已有隧道不删，frpc 一直挂着、隧道保持在线，再开启时它就因"在线"不在可选列表里
             self._stop_frpc_and_wait(cluster)
-            try:
-                if ids and not token:
-                    # Token 已清除：调不了樱花接口，只关本机映射
-                    raise sakura_frp.SakuraApiError(t("sakura.token_missing"))
-                if ids:
+            ids_text = "、".join(f"#{i}" for i in ids)
+            if ids and not token:
+                # Token 已清除：调不了樱花接口，只关本机映射
+                failures.append(t("sakura.disable_no_token_remote_left", ids=ids_text))
+            elif ids:
+                try:
                     sakura_frp.delete_tunnel(token, ids)
-            except sakura_frp.SakuraApiError as exc:
-                # 本机映射照样关掉；没删掉的隧道留在账号里，下次开启映射按名字认出来会沿用
-                failures.append(t("sakura.disable_remote_failed", ids="、".join(f"#{i}" for i in ids),
-                                  error=_api_error_text(exc)))
+                except sakura_frp.SakuraApiError as exc:
+                    # 本机映射照样关掉；没删掉的隧道留在账号里，下次开启映射按名字认出来会沿用
+                    failures.append(t("sakura.disable_remote_failed", ids=ids_text, error=_api_error_text(exc)))
             for original in adopted:
                 if not token:
-                    failures.append(t("sakura.restore_adopted_failed", id=original["id"],
-                                      error=t("sakura.token_missing")))
+                    failures.append(_restore_failed_text(original, t("sakura.no_token_reason")))
                     continue
                 try:
                     _restore_adopted(token, original)
                 except sakura_frp.SakuraApiError as exc:
-                    failures.append(t("sakura.restore_adopted_failed", id=original["id"], error=exc))
+                    failures.append(_restore_failed_text(original, exc))
             for shard in cluster.shards:
                 pointer_path = _frpc_pointer_path(cluster.path, shard.name, self.ctx.env)
                 pointer_path.unlink(missing_ok=True)
@@ -1405,7 +1422,7 @@ class _SakuraMappingPanel(QWidget):
                         _restore_adopted(token, original)
                     except (sakura_frp.SakuraApiError, OSError) as exc:
                         failures.append(remote_failure_item(
-                            "sakura", [shard_name], t("sakura.restore_adopted_failed", id=original["id"], error=exc)))
+                            "sakura", [shard_name], _restore_failed_text(original, exc)))
             try:
                 tunnels = sakura_frp.list_tunnels(token)
                 ids = set()

@@ -181,6 +181,49 @@ def test_disable_mapping_works_while_sakura_api_is_down() -> None:
         assert len(warnings) == 1 and "#123" in warnings[0]
 
 
+def test_disable_mapping_without_token_skips_api_and_shows_original_address() -> None:
+    """Token 已清除时关闭映射不调樱花接口；选用的隧道改不回去，提示里要写出原本地地址供手动改回。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "Cluster_1" / "Master").mkdir(parents=True)
+        (root / "Cluster_1" / "Master" / "server.ini").write_text("[NETWORK]\nserver_port = 20001\n", encoding="utf-8")
+        shard = SimpleNamespace(name="Master", path=root / "Cluster_1" / "Master")
+        cluster = SimpleNamespace(shards=[shard], path=root / "Cluster_1")
+        pointer = root / "pointers" / "Master.txt"
+        pointer.parent.mkdir()
+        pointer.write_text("123,456", encoding="utf-8")
+        sakura_page._adopted_marker_path(pointer).write_text(
+            '{"tunnels": [{"id": 456, "local_ip": "192.168.1.5", "local_port": 25565}]}', encoding="utf-8")
+        stopped, warnings, messages = [], [], []
+        page = SimpleNamespace(
+            _current_cluster=cluster, _offline=True, _tunnels_by_key={},
+            _mapped_shards=lambda c: [s for s in c.shards if pointer.exists()],
+            _local_server_port=sakura_page._SakuraMappingPanel._local_server_port,
+            _stop_frpc_and_wait=stopped.append,
+            _reload_async=lambda: None,
+            ctx=SimpleNamespace(env=None, cluster_config_saved=SimpleNamespace(emit=lambda _c: None)),
+            window=lambda: None,
+        )
+        with (
+            patch.object(sakura_page.app_settings, "get_sakura_token", return_value=None),
+            patch.object(sakura_page.dialogs, "ask_yes_no",
+                         side_effect=lambda _w, _title, msg: messages.append(msg) or True),
+            patch.object(sakura_page.dialogs, "show_warning", side_effect=lambda _w, _t, msg: warnings.append(msg)),
+            patch.object(sakura_page, "run_async", lambda work, done, _error: done(work())),
+            patch.object(sakura_page, "QTimer", SimpleNamespace(singleShot=lambda *_a: None)),
+            patch.object(sakura_page, "_frpc_pointer_path", lambda _path, name, _env: root / "pointers" / f"{name}.txt"),
+            patch.object(sakura_page.sakura_frp, "delete_tunnel") as delete_tunnel,
+            patch.object(sakura_page.sakura_frp, "edit_tunnel") as edit_tunnel,
+        ):
+            sakura_page._SakuraMappingPanel._disable_mapping(page)
+
+        assert "192.168.1.5:25565" in messages[0]
+        delete_tunnel.assert_not_called()
+        edit_tunnel.assert_not_called()
+        assert stopped == [cluster] and not pointer.exists()
+        assert len(warnings) == 1 and "#123" in warnings[0] and "192.168.1.5:25565" in warnings[0]
+
+
 def test_selfhost_frpc_marks_security_blocks() -> None:
     """文件不见了、或系统以"含病毒"拒绝执行（WinError 225）算被拦截；其它启动错误不算。"""
     from dstools.features.frp_selfhost import client
