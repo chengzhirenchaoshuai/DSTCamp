@@ -346,6 +346,12 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
 
     for path in log_files():
         _add_file(files, path, f"DSTCamp/crash_log/{path.name}")
+    # 最近一次网络体检（本地服务器页「网络体检」），太旧的不收
+    from dstools.features.local_service.network_check import recent_report_path
+
+    network_report = recent_report_path()
+    if network_report is not None:
+        _add_file(files, network_report, "DSTCamp/network_check.txt")
 
     output_dir = Path(output_dir) if output_dir else default_log_output_dir()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -394,6 +400,8 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         if frpc_text is None:
             # 接管上次运行遗留的 frpc 时没有输出管道，这种情况也没有记录
             manifest.append("DSTCamp/frpc.log：没有记录（本存档没由 DSTCamp 启动过 frpc，或只接管过遗留的 frpc 进程）")
+        if network_report is None:
+            manifest.append("DSTCamp/network_check.txt：最近 3 天没做过网络体检")
         if not client_tails:
             manifest.append("Client/：本机没有与服务器日志同一时段的客户端日志")
         manifest += [

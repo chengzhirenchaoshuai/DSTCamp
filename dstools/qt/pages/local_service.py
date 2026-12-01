@@ -33,7 +33,7 @@ from dstools.features.cluster_config.config_manager import (
     get_shard_option, load_cluster_config, load_shard_config, set_server_port,
 )
 from dstools.features.local_service import luajit_injector, luajit_runtime, steam_client_updater, steamcmd_updater
-from dstools.features.local_service import save_integrity
+from dstools.features.local_service import network_check, save_integrity
 from dstools.features.local_service.backup_manager import (
     backup_dir, changed_since_last_backup, create_backup, list_backups,
 )
@@ -1121,12 +1121,16 @@ class LocalServicePage(Page):
         self._stop_all_btn.clicked.connect(self._stop_all)
         self._restart_all_btn.clicked.connect(self._restart_all)
         self._logs_btn.clicked.connect(self._get_logs)
+        self._net_check_btn = QPushButton(t("local.net_check_btn"))
+        self._net_check_btn.setToolTip(t("local.net_check_tip"))
+        self._net_check_btn.clicked.connect(self._run_network_check)
         # 只调小字号（直角边框是全局默认）。QPushButton 默认横向策略会随窗口拉伸，需固定宽度
-        buttons = (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._logs_btn)
+        buttons = (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._logs_btn,
+                   self._net_check_btn)
         for button in buttons:
             button.setFont(theme.font("FONT_SIZE_SM"))
         # 横向 Fixed、宽度取 sizeHint：随字号自适应，不随窗口拉伸（写死宽度在大字号下会溢出）
-        for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn):
+        for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._net_check_btn):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         for button in buttons:
             btn_row.addWidget(button)
@@ -3923,6 +3927,49 @@ class LocalServicePage(Page):
         has_logs = any((Path(shard.path) / "server_log.txt").is_file() for shard in cluster.shards)
         has_logs = has_logs or any(p.cluster_path == cluster.path for p in self.manager.running())
         self._logs_btn.setEnabled(has_logs)
+
+    def _run_network_check(self) -> None:
+        """网络体检：后台测 Klei 服务和当前存档的穿透节点，结果显示在日志窗口并保存给日志包。"""
+        cluster = self.get_cluster()
+        nodes = self.ctx.tunnel_check_targets(cluster) if cluster and _can_launch(cluster) else []
+        self._net_check_btn.setEnabled(False)
+        dialog = dialogs.LogDialog(self.window(), t("local.net_check_title"))
+        dialogs.fit_to_screen(dialog, dialogs.DIALOG_WIDTHS["lg"], 620)
+        dialog.append(t("local.net_check_running"), "note")
+        dialog.show()
+
+        def work():
+            results = network_check.run_check(nodes)
+            report = network_check.format_report(results)
+            network_check.save_report(report)
+            return report, bool(network_check.problems(results))
+
+        def done(result) -> None:
+            report, has_problem = result
+            self._net_check_btn.setEnabled(True)
+            dialog.clear()
+            conclusion_tag = "result_warning" if has_problem else "result_success"
+            # 日志窗口按 HTML 显示会吞掉行首空格，层级改用样式区分：标题、结论、目标、各轮明细（浅色）
+            for line in report.rstrip("\n").split("\n"):
+                if line and not line.startswith(" "):
+                    dialog.append(line, "section")
+                elif line.startswith("  - "):
+                    dialog.append(line.strip(), conclusion_tag)
+                elif line.startswith("    "):
+                    dialog.append("· " + line.strip(), "note")
+                else:
+                    dialog.append(line.strip(), "detail")
+            dialog.append("")
+            dialog.append(t("local.net_check_saved"), "note")
+            dialog.scroll_to_start()
+            dialog.finish()
+
+        def error(exc: Exception) -> None:
+            self._net_check_btn.setEnabled(True)
+            dialog.append(t("local.net_check_failed", error=str(exc)), "result_error")
+            dialog.finish()
+
+        run_async(work, done, error)
 
     def _log_bundle_status_lines(self, cluster) -> list[str]:
         """打包时主页上的状态：各世界运行状态和三行连接代码，群里排查时不用再要截图。"""

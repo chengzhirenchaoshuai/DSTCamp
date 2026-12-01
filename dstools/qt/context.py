@@ -52,6 +52,8 @@ class AppContext(QObject):
         self.stop_frpc_for_shard = lambda cluster, shard, on_done: on_done()
         self.maybe_start_frpc = lambda cluster, shard: None
         self.frpc_ready = lambda cluster: False
+        # 内网穿透页接管：网络体检要测的穿透节点 [(说明, 节点地址, frp 服务端口)]，在界面线程调用
+        self.tunnel_check_targets = lambda cluster: []
         # 内网穿透页接管：删除存档（remote=True）或新存档撞上残留记录（remote=False）时关闭这个存档的全部映射，
         # 本地记录立即清掉，返回在后台停 frpc、删远程隧道的函数（结果是未能删除的隧道说明列表）
         self.release_cluster_mappings = lambda cluster, remote: (lambda: [])
