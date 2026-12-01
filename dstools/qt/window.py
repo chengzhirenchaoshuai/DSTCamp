@@ -347,6 +347,14 @@ class MenuStrip(QWidget):
         klei_root.triggered.connect(self._window.show_klei_root_dialog)
         menu.addAction(klei_root)
         self._klei_root_action = klei_root
+        defender = QAction(t("settings.defender_label"), self)
+        defender.triggered.connect(self._window.show_defender_dialog)
+        menu.addAction(defender)
+        self._defender_action = defender
+        cache_dir = QAction(t("settings.cache_dir_menu"), self)
+        cache_dir.triggered.connect(self._window.show_cache_dir_dialog)
+        menu.addAction(cache_dir)
+        self._cache_dir_action = cache_dir
         public_host = QAction(t("settings.public_host_menu"), self)
         public_host.triggered.connect(self._window.show_public_host_dialog)
         menu.addAction(public_host)
@@ -358,14 +366,6 @@ class MenuStrip(QWidget):
         menu.addAction(use_ip)
         menu.setToolTipsVisible(True)  # 这一项要靠悬停说明取舍
         self._use_ip_action = use_ip
-        defender = QAction(t("settings.defender_label"), self)
-        defender.triggered.connect(self._window.show_defender_dialog)
-        menu.addAction(defender)
-        self._defender_action = defender
-        cache_dir = QAction(t("settings.cache_dir_menu"), self)
-        cache_dir.triggered.connect(self._window.show_cache_dir_dialog)
-        menu.addAction(cache_dir)
-        self._cache_dir_action = cache_dir
         menu.addSeparator()
         minimize = QAction(t("settings.minimize_on_close_label"), self, checkable=True)
         minimize.setChecked(get_minimize_on_close())
