@@ -116,6 +116,8 @@ _LABEL_PIXMAP_PROP = "dstPixmap"
 _POPUP_SHOW_FILTER = None
 _POPUP_BG_LABEL_NAME = "dstcamp_combo_popup_bg_snapshot"
 _POPUP_FILTER_PROPERTY = "dstcamp_popup_show_filter"
+# 下拉框的 Qt 动态属性（逻辑像素）：设了就让展开列表至少这么宽，用于收起时固定宽度、长选项被截断的下拉框
+POPUP_MIN_WIDTH_PROP = "dstPopupMinWidth"
 
 
 def _patch_combo_popup_width() -> None:
@@ -257,9 +259,20 @@ class _PopupShowFilter(QObject):
 
 def _adjust_combo_popup(combo, popup) -> None:
     width = max(10, combo.width() - 6)
+    combo_left = combo.mapToGlobal(QPoint(0, 0)).x()
+    wanted = combo.property(POPUP_MIN_WIDTH_PROP)
+    screen = combo.screen()
+    if isinstance(wanted, int) and wanted > width:
+        # 下拉框收起时宽度固定、长选项被截断：展开列表按要求加宽显示全文，左边缘对齐下拉框，不超出屏幕
+        area = screen.availableGeometry() if screen is not None else None
+        width = min(wanted, area.width()) if area is not None else wanted
+        left = combo_left
+        if area is not None:
+            left = max(area.left(), min(left, area.left() + area.width() - width))
+    else:
+        # 默认左对齐在下拉框左边缘，稍微收窄后会明显偏左——按下拉框居中重新摆放。
+        left = combo_left + (combo.width() - width) // 2
     popup.setFixedWidth(width)
-    # 默认左对齐在下拉框左边缘，稍微收窄后会明显偏左——按下拉框居中重新摆放。
-    left = combo.mapToGlobal(QPoint(0, 0)).x() + (combo.width() - width) // 2
     popup.move(left, popup.y())
     _apply_fake_transparent_popup_bg(combo, popup)
 

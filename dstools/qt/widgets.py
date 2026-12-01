@@ -4,13 +4,13 @@ import ctypes
 from ctypes import wintypes
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QFrame, QLabel, QMenu, QScrollArea, QToolTip,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QFrame, QLabel, QMenu, QScrollArea, QSizePolicy,
+                               QStyle, QStyleOptionComboBox, QStylePainter, QToolTip, QVBoxLayout, QWidget)
 
 from dstools.i18n import t
 from dstools.qt.text_halo import draw_adaptive_text
-from dstools.qt.theme import theme
+from dstools.qt.theme import POPUP_MIN_WIDTH_PROP, theme
 
 
 def settle_vertical_scrollbar(area: QAbstractScrollArea, content_height) -> None:
@@ -78,6 +78,42 @@ class ShardCombo(QComboBox):
         index = self.findData(name)
         if index >= 0:
             self.setCurrentIndex(index)
+
+
+class ElidedCombo(QComboBox):
+    """收起时固定宽度的下拉框：当前项放不下时末尾显示省略号（Qt 默认直接截掉），悬停提示显示全文；
+    展开列表按最长一项加宽（经 theme.POPUP_MIN_WIDTH_PROP 交给全局 showPopup 补丁），能看到完整选项。
+
+    宽度由调用方用 setMinimumContentsLength 等设定；用于选项文字可能很长、又不能挤压同排控件的地方。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.currentIndexChanged.connect(lambda _i: self.setToolTip(self.currentText()))
+
+    def showPopup(self) -> None:
+        # 展开时按当前字体量最长一项：文字加列表项左右内边距与滚动条余量
+        metrics = self.view().fontMetrics()
+        widest = max((metrics.horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        self.setProperty(POPUP_MIN_WIDTH_PROP, widest + 48)
+        # 必须经 super()：子类不重写时点击展开走不到 theme 打在 QComboBox 上的补丁（见 ShardCombo）
+        super().showPopup()
+
+    def paintEvent(self, event) -> None:
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        edit = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                           QStyle.SubControl.SC_ComboBoxEditField, self)
+        room = edit.width() - 4  # 给样式表内边距和字形外伸留几像素
+        if self.isEditable() or self.fontMetrics().horizontalAdvance(opt.currentText) <= room:
+            super().paintEvent(event)  # 放得下时走原逻辑（含 theme 的 paintEvent 补丁）
+            return
+        opt.currentText = self.fontMetrics().elidedText(opt.currentText, Qt.TextElideMode.ElideRight, room)
+        painter = QStylePainter(self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
 
 
 class ToggleSwitch(QWidget):

@@ -10,8 +10,8 @@ import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QTextEdit,
-    QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from dstools.features.mod.list_model import localize_mod_name, version_display
@@ -27,7 +27,7 @@ from dstools.qt import dialogs
 from dstools.qt.imaging import pil_to_pixmap
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async, run_async_with_log
-from dstools.qt.widgets import CachedRowList, Card, PillTabBar, mod_format_tag_colors
+from dstools.qt.widgets import CachedRowList, Card, ElidedCombo, PillTabBar, mod_format_tag_colors
 
 _LATEST_LABELS = {
     WorkshopModState.CURRENT: "mod.update_latest_up_to_date",
@@ -160,10 +160,14 @@ class WorkshopUpdateDialog(QDialog):
             height=32, pill_height=24, font_size_key="FONT_SIZE_SM", gap=3, pad=18,
             uniform_width=True)  # "全部"两个字太窄，跟"待更新"等统一宽度
         self._status_filter.current_changed.connect(lambda _i: self._render_rows())
+        # 工具栏放不下时不许压缩页签条（原来长账号名会把它挤得只剩"全"字）
+        self._status_filter.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         toolbar.addWidget(self._status_filter)
-        # 按订阅账号筛选：Steam 当前登录账号的订阅，或 Steam 清单记录的其他账号的订阅
-        self._account_filter = QComboBox()
-        self._account_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        # 按订阅账号筛选：Steam 当前登录账号的订阅，或 Steam 清单记录的其他账号的订阅。
+        # 收起时固定宽度（约 12 个汉字）：原来按内容撑开，Steam 昵称很长时会挤压左边的页签条；
+        # 放不下显示省略号，展开列表按最长一项加宽，悬停提示显示完整名称
+        self._account_filter = ElidedCombo()
+        self._account_filter.setMinimumContentsLength(24)  # 按字母 x 的宽度计，约合 12 个汉字
         self._account_filter.activated.connect(lambda _i: self._render_rows())
         toolbar.addWidget(self._account_filter)
         self._refresh_account_filter()
@@ -272,6 +276,7 @@ class WorkshopUpdateDialog(QDialog):
             self._account_filter.addItem(self._subscriber_text(account), account)
         index = self._account_filter.findData(selected) if selected else 0
         self._account_filter.setCurrentIndex(max(index, 0))
+        self._account_filter.setToolTip(self._account_filter.currentText())
 
     def _pending_count(self) -> int:
         return sum(1 for wid in self._ids if wid in self._states and self._states[wid].needs_action)
