@@ -31,7 +31,11 @@ class RecommendModsDialog(dialogs.Dialog):
     SteamCMD 通道没有订阅：按钮改为直接用 SteamCMD 下载，标记为"已下载"。"""
 
     def __init__(self, page):
-        super().__init__(page.window(), t("mod.recommend_title"), width="lg")
+        # Steam 通道只管 Steam 平台；WeGame 平台仍按原方式打开 WeGame 页面
+        steamcmd = page.ctx.platform == Platform.STEAM and get_backend() is SteamBackend.STEAMCMD
+        super().__init__(page.window(), t("mod.recommend_title_steamcmd" if steamcmd else "mod.recommend_title"),
+                         width="lg")
+        self._steamcmd = steamcmd
         self.page = page
         inner = QWidget()
         inner.setObjectName("recommendInner")
@@ -86,8 +90,7 @@ class RecommendModsDialog(dialogs.Dialog):
         text.addWidget(desc_label)
         row.addLayout(text, 1)
 
-        # Steam 通道只管 Steam 平台；WeGame 平台仍按原方式打开 WeGame 页面
-        steamcmd = self.page.ctx.platform == Platform.STEAM and get_backend() is SteamBackend.STEAMCMD
+        steamcmd = self._steamcmd
         done_label = QLabel("✓ " + t("mod.recommend_downloaded" if steamcmd else "mod.recommend_subscribed"))
         done_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
         done_label.setStyleSheet(f"color: {theme.hex('SUCCESS')};")

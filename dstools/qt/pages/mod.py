@@ -1818,6 +1818,8 @@ class ModPage(Page):
         self._steamcmd_cleanup_btn.setVisible(steamcmd)
         # Steam 客户端通道在工坊网页订阅即可，只有 SteamCMD 通道需要按 ID 下载
         self._download_by_id_btn.setVisible(steamcmd)
+        # SteamCMD 通道没有订阅，推荐 Mod 弹窗里是直接下载
+        self._recommend_btn.setText(t("mod.recommend_btn_steamcmd" if steamcmd else "mod.recommend_btn"))
         # 这两个按钮操作的是游戏客户端的 mods 目录，SteamCMD 通道一般没有客户端，专服直接读 SteamCMD 工坊目录
         self._location_change_btn.setVisible(not steamcmd)
         # 游戏专服直接读游戏本体的 mods，用不到联接，按钮隐藏；只有独立专服和 WeGame 需要
