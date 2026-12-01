@@ -1,4 +1,4 @@
-"""frpc 缺失/被安全软件拦截的诊断（樱花、自建与 Lolia）和配置前预检。"""
+"""frpc 缺失/被安全软件拦截的诊断（樱花、自建与 Lolia）、配置前预检，以及樱花映射开启/关闭的异常处理。"""
 
 import tempfile
 from pathlib import Path
@@ -140,6 +140,45 @@ def test_enable_mapping_rolls_back_when_a_later_shard_fails() -> None:
         delete_tunnel.assert_called_once_with("token", [1])
         assert {s.name: (s.path / "server.ini").read_bytes() for s in shards} == originals
         assert not (root / "pointers").exists() or not any((root / "pointers").iterdir())
+
+
+def test_disable_mapping_works_while_sakura_api_is_down() -> None:
+    """樱花接口报 500 读不到隧道时也能关闭：按本机指针删隧道，删不掉照样清本机记录并告知用户。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "Cluster_1" / "Master").mkdir(parents=True)
+        (root / "Cluster_1" / "Master" / "server.ini").write_text("[NETWORK]\nserver_port = 20001\n", encoding="utf-8")
+        shard = SimpleNamespace(name="Master", path=root / "Cluster_1" / "Master")
+        cluster = SimpleNamespace(shards=[shard], path=root / "Cluster_1")
+        pointer = root / "pointers" / "Master.txt"
+        pointer.parent.mkdir()
+        pointer.write_text("123", encoding="utf-8")
+        stopped, warnings, messages = [], [], []
+        page = SimpleNamespace(
+            _current_cluster=cluster, _offline=True, _tunnels_by_key={},
+            _mapped_shards=lambda c: [s for s in c.shards if pointer.exists()],
+            _local_server_port=sakura_page._SakuraMappingPanel._local_server_port,
+            _stop_frpc_and_wait=stopped.append,
+            _reload_async=lambda: None,
+            ctx=SimpleNamespace(env=None, cluster_config_saved=SimpleNamespace(emit=lambda _c: None)),
+            window=lambda: None,
+        )
+        failure = sakura_page.sakura_frp.SakuraApiError("HTTP 500")
+        with (
+            patch.object(sakura_page.app_settings, "get_sakura_token", return_value="token"),
+            patch.object(sakura_page.dialogs, "ask_yes_no",
+                         side_effect=lambda _w, _title, msg: messages.append(msg) or True),
+            patch.object(sakura_page.dialogs, "show_warning", side_effect=lambda _w, _t, msg: warnings.append(msg)),
+            patch.object(sakura_page, "run_async", lambda work, done, _error: done(work())),
+            patch.object(sakura_page, "_frpc_pointer_path", lambda _path, name, _env: root / "pointers" / f"{name}.txt"),
+            patch.object(sakura_page.sakura_frp, "delete_tunnel", side_effect=failure) as delete_tunnel,
+        ):
+            sakura_page._SakuraMappingPanel._disable_mapping(page)
+
+        assert "20001" in messages[0]
+        delete_tunnel.assert_called_once_with("token", [123])
+        assert stopped == [cluster] and not pointer.exists()
+        assert len(warnings) == 1 and "#123" in warnings[0]
 
 
 def test_selfhost_frpc_marks_security_blocks() -> None:

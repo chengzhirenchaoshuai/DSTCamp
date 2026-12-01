@@ -789,6 +789,13 @@ STRINGS = {
                                       "当前远程端口：{ports}\n想沿用这些端口，重新开启时把它们填回去即可（期间被别人占用就用不了）。\n\n"
                                       "只是停服不需要关闭映射。确定继续吗？",
         "sakura.disable_confirm_adopted": "\n\n其中选用的已有隧道不会删除，只把本地地址改回原样：{names}",
+        "sakura.shard_mapped_offline": "已映射（樱花接口连不上，隧道信息未读取）",
+        "sakura.disable_offline_confirm_msg": "樱花接口现在连不上。关闭会先在本机停掉 frpc、清除这个存档的映射记录，"
+                                              "世界端口保持不变（{ports}）。\n\n"
+                                              "樱花后台的隧道会顺带尝试删除，删不掉就留在账号里：可以等樱花恢复后在管理面板删除，"
+                                              "不删的话下次开启映射会自动沿用它。确定继续吗？",
+        "sakura.disable_remote_failed": "本机映射已关闭，但樱花后台的隧道 {ids} 没能删除（{error}）。"
+                                        "它会留在账号里占名额：可以等樱花恢复后在管理面板删除，下次开启映射也会自动沿用。",
         "sakura.adopted_tunnel_label": "{name}（#{id}，{node}，远程端口 {remote}）",
         "sakura.adopted_tunnel_gone": "{shard}: 选用的隧道 #{id} 已不存在或已在使用中，请刷新后重新选择",
         "sakura.adopted_remote_mismatch": "{shard}: 选用的隧道远程端口不同（{ports}），同一世界的各条隧道远程端口必须相同",
@@ -2944,6 +2951,15 @@ STRINGS = {
                                       "Current remote ports: {ports}\nTo keep them, enter them again when you re-enable mapping (unless someone else takes them in the meantime).\n\n"
                                       "Stopping the server does not require disabling mapping. Continue?",
         "sakura.disable_confirm_adopted": "\n\nExisting tunnels you chose to use won't be deleted; only their local address is changed back: {names}",
+        "sakura.shard_mapped_offline": "Mapped (SakuraFrp API unreachable, tunnel info not loaded)",
+        "sakura.disable_offline_confirm_msg": "The SakuraFrp API can't be reached right now. Disabling stops frpc on this PC and clears "
+                                              "this save's mapping records; shard ports stay as they are ({ports}).\n\n"
+                                              "Deleting the tunnels on SakuraFrp's side will also be attempted; if that fails they stay in "
+                                              "your account -- delete them in the dashboard once SakuraFrp recovers, or they'll be reused "
+                                              "automatically next time you enable mapping. Continue?",
+        "sakura.disable_remote_failed": "Mapping is disabled on this PC, but tunnels {ids} couldn't be deleted on SakuraFrp's side ({error}). "
+                                        "They stay in your account and count toward the limit: delete them in the dashboard once "
+                                        "SakuraFrp recovers, or they'll be reused next time you enable mapping.",
         "sakura.adopted_tunnel_label": "{name} (#{id}, {node}, remote port {remote})",
         "sakura.adopted_tunnel_gone": "{shard}: the chosen tunnel #{id} no longer exists or is in use; refresh and choose again",
         "sakura.adopted_remote_mismatch": "{shard}: the chosen tunnels have different remote ports ({ports}); all tunnels of one shard must share the same remote port",

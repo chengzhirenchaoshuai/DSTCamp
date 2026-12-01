@@ -284,6 +284,7 @@ class _SakuraMappingPanel(QWidget):
         self._adoptable_tunnels: list[dict] = []  # 最近一次加载时列给用户选的已有隧道（含在线、不能勾的）
         self._extra_tunnels_by_key: dict[tuple[str, str], list[dict]] = {}  # 世界挂着的非主隧道
         self._any_mapped = False
+        self._offline = False  # 最近一次加载樱花接口失败，分片行按本机映射记录显示
         self._frpc_health: SakuraFrpcHealth | None = None
 
         root = QVBoxLayout(self)
@@ -557,11 +558,50 @@ class _SakuraMappingPanel(QWidget):
         self._render_account_info("--", "--", "--", "--")
         self._recent_traffic_label.setText("")
         self._status_label.setText(_api_error_text(exc))
+        self._render_offline_rows()
+
+    def _render_offline_rows(self) -> None:
+        """樱花接口读不出来（如长时间 HTTP 500）时按本机的映射记录显示各世界，并保留「关闭映射」：
+        原来分片行一直停在"加载中"、关闭按钮沿用旧状态，接口不恢复用户就关不掉映射。"""
+        self._offline = True
+        # 上次读到的隧道信息可能已过期，不再沿用
+        self._tunnels_by_key = {}
+        self._extra_tunnels_by_key = {}
+        cluster = self._current_cluster
+        mapped = self._mapped_shards(cluster) if cluster and cluster.shards else []
+        if not mapped:
+            self._any_mapped = False
+            self._frpc_row.setVisible(False)
+            self._render_shard_placeholders("--")
+            if cluster:
+                self._action_btn.setText(t("sakura.enable_btn"))
+                self._action_btn.setEnabled(True)
+                self._action_btn.setToolTip("")
+            return
+        clear_layout(self._shards_grid)
+        for row, shard in enumerate(cluster.shards):
+            self._shards_grid.addWidget(QLabel(shard.name), row, 0)
+            if shard in mapped:
+                label = QLabel(t("sakura.shard_mapped_offline"))
+                label.setStyleSheet(f"color: {theme.hex('ACCENT')};")
+            else:
+                label = QLabel(t("sakura.shard_unmapped"))
+                label.setProperty("muted", True)
+            self._shards_grid.addWidget(label, row, 1)
+        self._any_mapped = True
+        self._action_btn.setVisible(True)
+        self._action_btn.setText(t("sakura.disable_btn"))
+        self._action_btn.setEnabled(True)
+        self._action_btn.setToolTip("")
+        self._frpc_health = inspect_sakura_frpc()
+        self._frpc_row.setVisible(True)
+        self._refresh_frpc_row()
 
     def _apply_loaded(self, user_info, nodes, node_loads, by_key, extras, recent_bytes, tunnel_count, occupants,
                       adoptable, gen, cluster_key, token) -> None:
         if not self._reload_is_current(gen, cluster_key, token):
             return
+        self._offline = False
         self._adoptable_tunnels = list(adoptable)
         self._extra_tunnels_by_key = extras
         self._nodes = nodes
@@ -1242,23 +1282,34 @@ class _SakuraMappingPanel(QWidget):
         cluster = self._current_cluster
         if not cluster:
             return
-        mapped = [(name, tunnel) for (path, name), tunnel in self._tunnels_by_key.items() if path == str(cluster.path)]
-        # 删除后远程端口找不回来，确认框里列出当前端口，方便重新开启时填回去
-        ports = "、".join(f"{name} {tunnel.get('remote', '?')}" for name, tunnel in mapped)
         # 选用的已有隧道不删除，只把本地地址改回去
         adopted = [original for shard in cluster.shards
                    for original in _read_adopted(_frpc_pointer_path(cluster.path, shard.name, self.ctx.env))]
         adopted_ids = {int(original["id"]) for original in adopted}
-        all_mapped = [x for name, tunnel in mapped
-                      for x in (tunnel, *self._extra_tunnels_by_key.get((str(cluster.path), name), []))]
-        message = t("sakura.disable_confirm_msg", ports=ports)
-        if adopted:
-            message += t("sakura.disable_confirm_adopted", names="、".join(
-                str(x.get("name") or x["id"]) for x in all_mapped if int(x["id"]) in adopted_ids))
+        if self._offline:
+            # 樱花接口读不出来：按本机指针里的隧道 ID 删除，端口取各世界 server.ini（开启时已改成远程端口）
+            shards = self._mapped_shards(cluster)
+            ports = "、".join(f"{s.name} {self._local_server_port(s)}" for s in shards)
+            ids = [i for s in shards for i in _pointer_ids(_frpc_pointer_path(cluster.path, s.name, self.ctx.env))
+                   if i not in adopted_ids]
+            message = t("sakura.disable_offline_confirm_msg", ports=ports)
+            if adopted:
+                message += t("sakura.disable_confirm_adopted", names="、".join(f"#{i}" for i in sorted(adopted_ids)))
+        else:
+            mapped = [(name, tunnel) for (path, name), tunnel in self._tunnels_by_key.items()
+                      if path == str(cluster.path)]
+            # 删除后远程端口找不回来，确认框里列出当前端口，方便重新开启时填回去
+            ports = "、".join(f"{name} {tunnel.get('remote', '?')}" for name, tunnel in mapped)
+            all_mapped = [x for name, tunnel in mapped
+                          for x in (tunnel, *self._extra_tunnels_by_key.get((str(cluster.path), name), []))]
+            message = t("sakura.disable_confirm_msg", ports=ports)
+            if adopted:
+                message += t("sakura.disable_confirm_adopted", names="、".join(
+                    str(x.get("name") or x["id"]) for x in all_mapped if int(x["id"]) in adopted_ids))
+            ids = [tunnel["id"] for _name, tunnel in mapped if int(tunnel["id"]) not in adopted_ids]
         if not dialogs.ask_yes_no(self.window(), t("sakura.disable_confirm_title"), message):
             return
         token = app_settings.get_sakura_token()
-        ids = [tunnel["id"] for _name, tunnel in mapped if int(tunnel["id"]) not in adopted_ids]
 
         def work() -> list[str]:
             failures = []
@@ -1268,8 +1319,10 @@ class _SakuraMappingPanel(QWidget):
             try:
                 if ids:
                     sakura_frp.delete_tunnel(token, ids)
-            except sakura_frp.SakuraApiError:
-                pass
+            except sakura_frp.SakuraApiError as exc:
+                # 本机映射照样关掉；没删掉的隧道留在账号里，下次开启映射按名字认出来会沿用
+                failures.append(t("sakura.disable_remote_failed", ids="、".join(f"#{i}" for i in ids),
+                                  error=_api_error_text(exc)))
             for original in adopted:
                 try:
                     _restore_adopted(token, original)
@@ -1291,6 +1344,13 @@ class _SakuraMappingPanel(QWidget):
             self.ctx.cluster_config_saved.emit(cluster)
 
         run_async(work, done, lambda _exc: done(None))
+
+    @staticmethod
+    def _local_server_port(shard) -> str:
+        try:
+            return str(get_shard_option(load_shard_config(shard.path), "NETWORK", "server_port") or "?")
+        except (OSError, ServerIniDamagedError):
+            return "?"
 
     def release_cluster(self, cluster, remote: bool):
         """存档被删除（或新存档撞上旧存档残留的记录）时关闭樱花映射：本地指针与 frpc 立即清掉；
