@@ -3960,6 +3960,7 @@ class LocalServicePage(Page):
         nodes = self.ctx.tunnel_check_targets(cluster) if cluster and _can_launch(cluster) else []
         self._net_check_btn.setEnabled(False)
         dialog = dialogs.LogDialog(self.window(), t("local.net_check_title"))
+        dialog.enable_copy_image()  # 测完可以复制成图片直接发群里
         dialogs.fit_to_screen(dialog, dialogs.DIALOG_WIDTHS["lg"], 620)
         dialog.append(t("local.net_check_running"), "note")
         dialog.show()

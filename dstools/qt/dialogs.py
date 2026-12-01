@@ -13,8 +13,8 @@ from PySide6.QtCore import (
     QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QSequentialAnimationGroup, Qt, QTimer,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QIntValidator, QKeySequence, QPainter, QPainterPath,
-    QPen, QTextCursor,
+    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QImage, QIntValidator, QKeySequence, QPainter,
+    QPainterPath, QPen, QTextCursor,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -901,6 +901,40 @@ class LogDialog(Dialog):
         self._close.clicked.connect(self.accept)
         row.addWidget(self._close)
         self.body.addLayout(row)
+        self._button_row = row
+        self._copy_image_btn: QPushButton | None = None
+
+    def enable_copy_image(self) -> None:
+        """加「复制图片」按钮：把全部日志（不只可见部分）画成图片放进剪贴板，方便发到群里。完成后才能点。"""
+        button = style_button(QPushButton(t("dlg.copy_image_btn")), "secondary")
+        button.setEnabled(self._finished)
+        button.clicked.connect(self._copy_image)
+        self._button_row.insertWidget(self._button_row.indexOf(self._close), button)
+        self._copy_image_btn = button
+
+    def render_image(self) -> QImage:
+        """按日志框当前宽度排版全部内容，按屏幕缩放比画到物理像素；背景与日志框一致（底色上叠半透明白）。"""
+        doc = self._view.document().clone()
+        doc.setDefaultFont(self._view.font())
+        width = max(self._view.viewport().width(), 360)
+        doc.setTextWidth(width)
+        margin = 12
+        logical_w = width + 2 * margin
+        logical_h = int(doc.size().height()) + 2 * margin
+        dpr = self.devicePixelRatioF()
+        image = QImage(round(logical_w * dpr), round(logical_h * dpr), QImage.Format.Format_ARGB32)
+        image.setDevicePixelRatio(dpr)
+        image.fill(theme.color("BG_SOFT"))
+        painter = QPainter(image)
+        painter.fillRect(QRectF(0, 0, logical_w, logical_h), QColor(255, 255, 255, 200))
+        painter.translate(margin, margin)
+        doc.drawContents(painter)
+        painter.end()
+        return image
+
+    def _copy_image(self) -> None:
+        QGuiApplication.clipboard().setImage(self.render_image())
+        show_toast(self, t("dlg.image_copied"))
 
     def _on_cancel_clicked(self) -> None:
         self._cancel_btn.setEnabled(False)  # 防止手滑连点多次重复触发 on_cancel
@@ -924,6 +958,8 @@ class LogDialog(Dialog):
         self._finished = True
         if self._on_cancel is not None:
             self._cancel_btn.setEnabled(False)
+        if self._copy_image_btn is not None:
+            self._copy_image_btn.setEnabled(True)
         self._close.setEnabled(True)
         self._close.setDefault(True)
         self._close.setFocus()
