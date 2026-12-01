@@ -897,6 +897,17 @@ class _ConnectRow(QWidget):
         self._status.setStyleSheet(f"color: {color};")
         self._status.setToolTip(reason)
 
+    def bundle_line(self, include_value: bool = True) -> str:
+        """日志包里的一行：标题、界面上显示的代码（密码已打码）、状态和原因。
+        公网那行传 include_value=False：那是房主家宽 IP，日志包会发到群里。"""
+        parts = [self._title.text()]
+        if include_value and self._display:
+            parts.append(self._display)
+        parts.append(self._status.text().lstrip("● ").strip() or "未知")
+        reason = self._status.toolTip().replace("\n", " ").strip()
+        line = " ".join(parts)
+        return f"{line}（{reason}）" if reason else line
+
     def update_widths(self, title_width: int, status_width: int) -> None:
         """切字号后重设标题/状态列宽；值列按 _VALUE_SAMPLE 用当前字号重算。"""
         self._title.setFixedWidth(title_width)
@@ -3913,6 +3924,20 @@ class LocalServicePage(Page):
         has_logs = has_logs or any(p.cluster_path == cluster.path for p in self.manager.running())
         self._logs_btn.setEnabled(has_logs)
 
+    def _log_bundle_status_lines(self, cluster) -> list[str]:
+        """打包时主页上的状态：各世界运行状态和三行连接代码，群里排查时不用再要截图。"""
+        states = []
+        for shard in cluster.shards:
+            proc = self.manager.get(cluster.path, shard.name)
+            states.append(f"{shard.name}={proc.status.value if proc is not None else 'stopped'}")
+        lines = [f"世界状态：{'、'.join(states) or '无'}"]
+        if not self._connect_row.isHidden():
+            lines += ["主页连接代码（打包时界面显示，密码已打码，公网地址不写出）：",
+                      "  " + self._lan_row.bundle_line(),
+                      "  " + self._public_row.bundle_line(include_value=False),
+                      "  " + self._nat_row.bundle_line()]
+        return lines
+
     def _get_logs(self) -> None:
         cluster = self.get_cluster()
         if not cluster or not _can_launch(cluster):
@@ -3921,9 +3946,11 @@ class LocalServicePage(Page):
         shard_names = [s.name for s in cluster.shards]
         # 映射归属要问穿透页的控件状态，在界面线程算好
         nat_owners = {s.name: self.ctx.mapping_owner(cluster, s) for s in cluster.shards}
+        status_lines = self._log_bundle_status_lines(cluster)
 
         def work():
-            zip_path = create_log_bundle(cluster.path, shard_names, nat_owners=nat_owners)
+            zip_path = create_log_bundle(cluster.path, shard_names, nat_owners=nat_owners,
+                                         status_lines=status_lines)
             return zip_path, copy_file_to_clipboard(zip_path)
 
         def done(result) -> None:

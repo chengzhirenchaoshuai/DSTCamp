@@ -319,8 +319,10 @@ def _luajit_summary() -> str:
 
 
 def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | None = None,
-                      nat_owners: dict[str, str | None] | None = None) -> Path:
-    """打包一个服务器存档的当前日志、近期错误日志、frpc 输出和安全配置文件。"""
+                      nat_owners: dict[str, str | None] | None = None,
+                      status_lines: list[str] | None = None) -> Path:
+    """打包一个服务器存档的当前日志、近期错误日志、frpc 输出和安全配置文件。
+    status_lines 是界面上的状态（世界运行状态、连接代码），原样写进 manifest。"""
     cluster_path = Path(cluster_path)
     if not cluster_path.is_dir():
         raise FileNotFoundError(f"服务器存档不存在：{cluster_path}")
@@ -353,13 +355,17 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     while zip_path.exists():
         zip_path = output_dir / f"DSTCamp_日志_{cluster_path.name}_{stamp}_{suffix}.zip"
         suffix += 1
+    from dstools import __version__
+
     manifest = [
         "DSTCamp 本地服务器日志包",
+        f"DSTCamp 版本：{__version__}",
         f"生成时间：{_dt.datetime.now().isoformat(timespec='seconds')}",
         f"存档目录：{cluster_path}",
         f"世界：{'、'.join(shard_names) or '未识别'}",
         *_nat_summary(shard_names, nat_owners),
         _luajit_summary(),
+        *(status_lines or []),
         "说明：已跳过 cluster_token、管理员列表等敏感文件；SteamCMD 日志已去掉账号与 SteamID，不含登录凭据；"
         "frpc 日志已去掉樱花 Token；客户端日志不含聊天记录。",
         "",
