@@ -23,6 +23,7 @@ _DOWNLOAD_ROUNDS = 2
 _STATE_KEYS = {
     SteamcmdModState.MISSING: "steamcmd_mods.state_missing",
     SteamcmdModState.OUTDATED: "steamcmd_mods.state_outdated",
+    SteamcmdModState.UNVERIFIED: "steamcmd_mods.state_unverified",
 }
 
 
@@ -53,12 +54,9 @@ def run_steamcmd_mod_update(parent, workshop_ids, *, on_finished=None) -> None:
             emit(t("steamcmd_mods.check_failed", detail=str(exc)))
             return None
         titles = {wid: status.title for wid, status in statuses.items()}
-        targets = [wid for wid, status in statuses.items() if status.needs_download]
-        unavailable = [wid for wid, status in statuses.items() if status.state is SteamcmdModState.UNAVAILABLE]
+        targets = [wid for wid, status in statuses.items() if status.can_download]
         for wid in targets:
             emit(f"· {_label(wid, titles[wid])}：{t(_STATE_KEYS[statuses[wid].state])}")
-        if unavailable:
-            emit(t("steamcmd_mods.unavailable", mods="、".join(f"workshop-{wid}" for wid in unavailable)))
         client_only = [wid for wid, status in statuses.items() if status.state is SteamcmdModState.CLIENT_ONLY]
         if client_only:
             emit(t("steamcmd_mods.client_only_skipped", mods="、".join(_label(w, titles[w]) for w in client_only)))
@@ -68,14 +66,18 @@ def run_steamcmd_mod_update(parent, workshop_ids, *, on_finished=None) -> None:
 
         emit(t("steamcmd_mods.downloading", count=len(targets)))
 
+        results: dict[str, str] = {}
+
         def on_line(line: str) -> None:
             match = _RESULT_RE.search(line)
             if match:
                 wid, result = match.groups()
+                results[wid] = result.strip()
                 emit(t("steamcmd_mods.item_result", mod=_label(wid, titles.get(wid, "")), result=result.strip()))
 
         failed = targets
         for round_no in range(_DOWNLOAD_ROUNDS):
+            results.clear()
             if round_no:
                 emit(t("steamcmd_mods.retrying", count=len(failed),
                        mods="、".join(_label(w, titles.get(w, "")) for w in failed)))
@@ -91,7 +93,9 @@ def run_steamcmd_mod_update(parent, workshop_ids, *, on_finished=None) -> None:
             except OSError as exc:
                 emit(t("steamcmd_mods.check_failed", detail=str(exc)))
                 return None
-            failed = [wid for wid in failed if after[wid].state is not SteamcmdModState.CURRENT]
+            # Web API 查不到的没有更新时间可比，以 SteamCMD 本轮的下载结果为准（实测已是最新时也报 OK）
+            failed = [wid for wid in failed if after[wid].state is not SteamcmdModState.CURRENT
+                      and not (after[wid].state is SteamcmdModState.UNVERIFIED and results.get(wid) == "OK")]
             if not failed:
                 break
         if failed:

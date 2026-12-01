@@ -555,10 +555,13 @@ def test_steamcmd_mod_classify() -> None:
     from dstools.features.mod.workshop_webapi import RemoteWorkshopItem
 
     remote = {"1": RemoteWorkshopItem(200, "A"), "2": RemoteWorkshopItem(200), "3": RemoteWorkshopItem(200)}
-    states = classify(["1", "2", "3", "4"], {"1": 100, "2": 200}, remote)
-    assert [states[w].state for w in ("1", "2", "3", "4")] == [
-        SteamcmdModState.OUTDATED, SteamcmdModState.CURRENT, SteamcmdModState.MISSING, SteamcmdModState.UNAVAILABLE]
-    assert [w for w, s in states.items() if s.needs_download] == ["1", "3"]
+    # 4、7 是 Web API 查不到的（如不公开 Mod）：没下载的算缺失，已下载的无法核对，都交给 SteamCMD，但后者不算待更新
+    states = classify(["1", "2", "3", "4", "7"], {"1": 100, "2": 200, "7": 300}, remote)
+    assert [states[w].state for w in ("1", "2", "3", "4", "7")] == [
+        SteamcmdModState.OUTDATED, SteamcmdModState.CURRENT, SteamcmdModState.MISSING, SteamcmdModState.MISSING,
+        SteamcmdModState.UNVERIFIED]
+    assert [w for w, s in states.items() if s.needs_download] == ["1", "3", "4"]
+    assert [w for w, s in states.items() if s.can_download] == ["1", "3", "4", "7"]
     # 仅客户端 Mod 专服不用：不下载不更新；DSTCamp 自己要用的（LuaJIT 配套 Mod）照常
     remote = {"5": RemoteWorkshopItem(200, client_only=True), "6": RemoteWorkshopItem(200, client_only=True)}
     states = classify(["5", "6"], {}, remote, needed_ids={"6"})

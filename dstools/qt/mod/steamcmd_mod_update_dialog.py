@@ -28,18 +28,18 @@ _STATE_KEYS = {
     SteamcmdModState.OUTDATED: "steamcmd_update.state_outdated",
     SteamcmdModState.MISSING: "steamcmd_update.state_missing",
     SteamcmdModState.CURRENT: "steamcmd_update.state_current",
-    SteamcmdModState.UNAVAILABLE: "steamcmd_update.state_unavailable",
+    SteamcmdModState.UNVERIFIED: "steamcmd_update.state_unverified",
     SteamcmdModState.CLIENT_ONLY: "steamcmd_update.state_client_only",
 }
-# 状态文字颜色：有更新用强调色，查不到用错误色，最新用成功色，未下载保持默认
+# 状态文字颜色：有更新用强调色，最新用成功色，无法核对用次要色，未下载保持默认
 _STATE_COLORS = {
     SteamcmdModState.OUTDATED: "ACCENT",
-    SteamcmdModState.UNAVAILABLE: "ERROR",
+    SteamcmdModState.UNVERIFIED: "TEXT_MUTED",
     SteamcmdModState.CURRENT: "SUCCESS",
     SteamcmdModState.CLIENT_ONLY: "TEXT_MUTED",
 }
 _STATE_ORDER = {SteamcmdModState.OUTDATED: 0, SteamcmdModState.MISSING: 1,
-                SteamcmdModState.CURRENT: 2, SteamcmdModState.UNAVAILABLE: 3, SteamcmdModState.CLIENT_ONLY: 4}
+                SteamcmdModState.CURRENT: 2, SteamcmdModState.UNVERIFIED: 3, SteamcmdModState.CLIENT_ONLY: 4}
 _FILTER_ALL, _FILTER_PENDING, _FILTER_CURRENT_SAVE = range(3)
 _ROW_H = 84
 _ICON = 58
@@ -171,7 +171,7 @@ class SteamcmdModUpdateDialog(QDialog):
         self._loading = False
         self._rows = with_statuses(self._rows, statuses)
         self.page.steamcmd_update_rows_snapshot = list(self._rows)
-        self._selected &= {row.workshop_id for row in self._rows if row.needs_download}  # 已更新好的取消勾选
+        self._selected &= {row.workshop_id for row in self._rows if row.can_download}  # 已更新好的取消勾选
         self._render_rows()
 
     def _on_failed(self, exc: Exception) -> None:
@@ -232,7 +232,7 @@ class SteamcmdModUpdateDialog(QDialog):
         return header
 
     def _on_select_all_clicked(self, checked: bool) -> None:
-        selectable = [wid for wid in self._filtered_ids() if self._row_of(wid).needs_download]
+        selectable = [wid for wid in self._filtered_ids() if self._row_of(wid).can_download]
         if checked:
             self._selected.update(selectable)
         else:
@@ -268,7 +268,7 @@ class SteamcmdModUpdateDialog(QDialog):
         self._filter.set_labels([t("mod.show_all"), f"{needs_label}（{pending}）" if pending else needs_label,
                                  t("mod.update_filter_current")])
         visible = self._filtered_ids()
-        selectable = [wid for wid in visible if self._row_of(wid).needs_download]
+        selectable = [wid for wid in visible if self._row_of(wid).can_download]
         self._select_all_box.setEnabled(bool(selectable) and not self._busy)
         self._select_all_box.setChecked(bool(selectable) and all(wid in self._selected for wid in selectable))
         self._row_list.render(visible, signature=self._row_signature,
@@ -300,7 +300,7 @@ class SteamcmdModUpdateDialog(QDialog):
         layout.setContentsMargins(12, 4, 12, 4)
         wid = row.workshop_id
         checkbox = QCheckBox()
-        checkbox.setEnabled(row.needs_download and not self._busy)
+        checkbox.setEnabled(row.can_download and not self._busy)
         checkbox.setChecked(wid in self._selected)
         checkbox.toggled.connect(lambda checked, w=wid: self._on_check(w, checked))
         self._row_checkboxes[wid] = checkbox
@@ -362,7 +362,7 @@ class SteamcmdModUpdateDialog(QDialog):
         action_box.setFixedWidth(_COLUMNS[3][1])
         action_layout = QHBoxLayout(action_box)
         action_layout.setContentsMargins(0, 0, 0, 0)
-        if row.needs_download:
+        if row.can_download:
             missing = row.status.state is SteamcmdModState.MISSING
             action_btn = QPushButton(t("steamcmd_update.download_one_btn" if missing else "mod.update_one_btn"))
             action_btn.setFont(theme.font("FONT_SIZE_SM"))

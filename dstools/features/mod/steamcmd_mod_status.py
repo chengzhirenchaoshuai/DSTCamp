@@ -20,7 +20,9 @@ class SteamcmdModState(str, Enum):
     MISSING = "missing"          # 没下载过（或文件不全），可以下载
     OUTDATED = "outdated"        # 已下载，工坊上有更新
     CURRENT = "current"          # 已下载且与工坊一致
-    UNAVAILABLE = "unavailable"  # 工坊查不到（已删除、私密或 ID 无效）
+    # 已下载，但公开 Web API 查不到（不公开 Mod 匿名查不到，实测 SteamCMD 仍能下），判断不了是否最新，
+    # 手动更新时交给 SteamCMD 核对；不计入"需要更新"，免得常驻提示
+    UNVERIFIED = "unverified"
     CLIENT_ONLY = "client_only"  # 仅客户端 Mod（工坊标签 client_only_mod），专服不加载，不用下载和更新
 
 
@@ -34,16 +36,22 @@ class SteamcmdModStatus:
     def needs_download(self) -> bool:
         return self.state in (SteamcmdModState.MISSING, SteamcmdModState.OUTDATED)
 
+    @property
+    def can_download(self) -> bool:
+        """手动更新时可交给 SteamCMD 的：需要下载的，加上判断不了是否最新的。"""
+        return self.needs_download or self.state is SteamcmdModState.UNVERIFIED
+
 
 def classify(workshop_ids, installed: dict[str, int], remote: dict[str, RemoteWorkshopItem],
              needed_ids=frozenset()) -> dict[str, SteamcmdModStatus]:
-    """installed 为已有完整文件的项目在清单里的更新时间。工坊查不到的一律算不可用，不猜测已下载的是否最新。
+    """installed 为已有完整文件的项目在清单里的更新时间。Web API 查不到的不当成已删除：没下载的照常算缺失、
+    已下载的算无法核对，都交给 SteamCMD 去下（真删除的由 SteamCMD 报下载失败）。
     仅客户端 Mod 专服不加载，不下载也不更新；needed_ids 里的（如 LuaJIT 配套 Mod，DSTCamp 要用它的文件）照常处理。"""
     result = {}
     for wid in dict.fromkeys(str(w) for w in workshop_ids):
         item = remote.get(wid)
         if item is None:
-            state = SteamcmdModState.UNAVAILABLE
+            state = SteamcmdModState.UNVERIFIED if wid in installed else SteamcmdModState.MISSING
         elif item.client_only and wid not in needed_ids:
             state = SteamcmdModState.CLIENT_ONLY
         elif wid not in installed:
@@ -70,6 +78,10 @@ class SteamcmdModRow:
     @property
     def needs_download(self) -> bool:
         return self.status is not None and self.status.needs_download
+
+    @property
+    def can_download(self) -> bool:
+        return self.status is not None and self.status.can_download
 
 
 def collect_steamcmd_mod_rows(clusters, server_mods_root: Path | None) -> list[SteamcmdModRow]:
