@@ -108,21 +108,43 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.0.1 changes
+## 2.1.0 changes
+
+### ✨ New features
+
+- The Local Server page adds "Network check": it tests how this PC reaches Klei's servers and the current tunnel node, and says whether changing nodes would help; results appear as they come in and can be copied as an image to share in one click.
+- Lolia and Sakura tunnel connect codes use the node IP directly, so players whose PCs cannot resolve the node domain can still connect; this can be turned off in Settings to go back to domains.
+- Lolia's frpc reconnects to the new address automatically when the node changes IP or local DNS stops working; after reopening DSTCamp, an frpc left running from last time is taken over.
+- SteamCMD mode supports unlisted (link-only) Workshop Mods.
 
 ### ✨ Improvements
+
+- The three connect code rows are named by who uses them: "For You" and "For Friends" when hosting on your own PC, "Server Only" and "For Everyone" on a cloud server; on a cloud server without mapping, the tunnel row is no longer shown.
+- "Collect logs" has a tooltip, and log bundles record the version, each world's status and the connect code status; the console now copies logs per world (such as "Copy Master Log").
+- Saved world settings and Mod configs go back to the game's own syntax, so other third-party tools can read them.
+- The "Microsoft Defender Exclusion" window explains how to trust DSTCamp in third-party antivirus such as 360, Huorong or Avast.
+- In SteamCMD mode, "Subscribe Recommended Mods" is renamed "Download Recommended Mods".
+
+### 🐞 Fixes
+
+- With lobby acceleration turned on by mistake or not yet configured, launching reported "Lobby acceleration failed to start"; saves that do not use self-hosted tunneling now simply skip acceleration.
+- Creating a save occasionally failed with "Access denied" (usually antivirus or OneDrive reading the freshly written files).
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.0.1)</strong></summary>
+
+### 2.0.1
+
+#### ✨ Improvements
 
 - The frpc used by self-hosted nodes and Lolia, and the self-hosted frps, are upgraded to frp 0.72.0, fixing 100% CPU usage after a session closes, slow reconnection after a disconnect, and more.
 - When frp or other components fail to download automatically, the cloud-drive tools package in your Downloads folder is imported automatically; the download window now offers "Download from Cloud Drive" and "Import Tools Package…" directly and continues once imported, with no need to look for it under About -> Manual Update. Manual Update also gains a download link for the tools package.
 - The Lanzou extraction code in Manual Update is now 6666.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - One-click deployment of a self-hosted frps with a non-root account such as ubuntu always failed to upload the frps binary (No such file), leaving the server to download it from GitHub itself, which often hangs on servers in mainland China.
 - When the server has SSH key login turned off, initial authentication was misreported as "the public key may not have been pushed correctly"; it now explains the cause and gives the commands to turn key login on.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.0.0)</strong></summary>
 
 ### 2.0.0
 
