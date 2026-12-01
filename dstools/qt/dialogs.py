@@ -980,9 +980,10 @@ class TextInputDialog(Dialog):
     """单行文本输入（令牌/管理员 ID）：等宽字体，可选校验函数（返回错误文案则不关闭窗口）。"""
 
     def __init__(self, parent, title: str, prompt: str, initial: str = "", validator=None,
-                 width: int = 500):
+                 width: int = 500, allow_empty: bool = False):
         super().__init__(parent, title, width)
         self._validator = validator
+        self._allow_empty = allow_empty  # 为 True 时留空也能确定，result_text 为 ""（如清除已保存的令牌）
         self.result_text: str | None = None
         self.body.addWidget(self.text_label(prompt, size_key="FONT_SIZE_MD"))
         self._edit = QLineEdit(initial)
@@ -997,6 +998,9 @@ class TextInputDialog(Dialog):
     def accept_if_valid(self) -> None:
         value = self._edit.text().strip()
         if not value:
+            if self._allow_empty:
+                self.result_text = ""
+                self.accept()
             return
         error = self._validator(value) if self._validator else None
         if error:

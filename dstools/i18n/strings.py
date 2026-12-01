@@ -697,7 +697,11 @@ STRINGS = {
         "sakura.section_account": "账号与节点",
         "sakura.section_shards": "世界映射",
         "sakura.token_label": "API Token:",
-        "sakura.token_prompt": "输入樱花内网穿透 API Token:",
+        "sakura.token_prompt": "输入樱花内网穿透 API Token（留空并确定则清除已保存的 Token）:",
+        "sakura.token_clear_title": "清除樱花 API Token",
+        "sakura.token_clear_confirm": "清除后本程序不再访问樱花接口，下次要用樱花映射时重新填写即可。\n\n"
+                                       "正在运行的 frpc 不受影响，但停下后就启动不了；存档的映射仍可在下方「关闭映射」关掉。确定清除吗？",
+        "sakura.shard_mapped_no_token": "已映射（未填写 Token，隧道信息未读取）",
         "sakura.token_invalid_hint": "访问密钥格式不正确（不足 16 位或含空格等字符），请检查是否完整复制。",
         "sakura.open_dashboard_btn": "打开樱花面板",
         "sakura.node_label": "节点:",
@@ -790,7 +794,7 @@ STRINGS = {
                                       "只是停服不需要关闭映射。确定继续吗？",
         "sakura.disable_confirm_adopted": "\n\n其中选用的已有隧道不会删除，只把本地地址改回原样：{names}",
         "sakura.shard_mapped_offline": "已映射（樱花接口连不上，隧道信息未读取）",
-        "sakura.disable_offline_confirm_msg": "樱花接口现在连不上。关闭会先在本机停掉 frpc、清除这个存档的映射记录，"
+        "sakura.disable_offline_confirm_msg": "现在读不到樱花后台的隧道信息。关闭会先在本机停掉 frpc、清除这个存档的映射记录，"
                                               "世界端口保持不变（{ports}）。\n\n"
                                               "樱花后台的隧道会顺带尝试删除，删不掉就留在账号里：可以等樱花恢复后在管理面板删除，"
                                               "不删的话下次开启映射会自动沿用它。确定继续吗？",
@@ -2859,7 +2863,12 @@ STRINGS = {
         "sakura.section_account": "Account & Node",
         "sakura.section_shards": "World Mapping",
         "sakura.token_label": "API Token:",
-        "sakura.token_prompt": "Enter your SakuraFrp API Token:",
+        "sakura.token_prompt": "Enter your SakuraFrp API Token (leave empty and confirm to clear the saved token):",
+        "sakura.token_clear_title": "Clear SakuraFrp API Token",
+        "sakura.token_clear_confirm": "Once cleared, DSTCamp no longer calls the SakuraFrp API; enter it again whenever you want to use SakuraFrp mapping.\n\n"
+                                       "frpc processes already running are not affected, but they can't be started again once "
+                                       "stopped; a save's mapping can still be disabled with \"Disable Mapping\" below. Clear it?",
+        "sakura.shard_mapped_no_token": "Mapped (no token set, tunnel info not loaded)",
         "sakura.token_invalid_hint": "That doesn't look like a valid access key (under 16 characters or contains spaces) -- check you copied the whole thing.",
         "sakura.open_dashboard_btn": "Open SakuraFrp Dashboard",
         "sakura.node_label": "Node:",
@@ -2952,7 +2961,7 @@ STRINGS = {
                                       "Stopping the server does not require disabling mapping. Continue?",
         "sakura.disable_confirm_adopted": "\n\nExisting tunnels you chose to use won't be deleted; only their local address is changed back: {names}",
         "sakura.shard_mapped_offline": "Mapped (SakuraFrp API unreachable, tunnel info not loaded)",
-        "sakura.disable_offline_confirm_msg": "The SakuraFrp API can't be reached right now. Disabling stops frpc on this PC and clears "
+        "sakura.disable_offline_confirm_msg": "Tunnel info can't be read from SakuraFrp right now. Disabling stops frpc on this PC and clears "
                                               "this save's mapping records; shard ports stay as they are ({ports}).\n\n"
                                               "Deleting the tunnels on SakuraFrp's side will also be attempted; if that fails they stay in "
                                               "your account -- delete them in the dashboard once SakuraFrp recovers, or they'll be reused "

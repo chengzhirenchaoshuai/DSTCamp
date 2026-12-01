@@ -419,10 +419,17 @@ class _SakuraMappingPanel(QWidget):
     def _change_token(self) -> None:
         dialog = dialogs.TextInputDialog(
             self.window(), t("token.change"), t("sakura.token_prompt"),
-            validator=lambda v: None if sakura_frp.is_valid_token(v) else t("sakura.token_invalid_hint"))
-        if not dialog.exec() or not dialog.result_text:
+            validator=lambda v: None if sakura_frp.is_valid_token(v) else t("sakura.token_invalid_hint"),
+            allow_empty=True)
+        if not dialog.exec() or dialog.result_text is None:
             return
-        app_settings.set_sakura_token(dialog.result_text)
+        if not dialog.result_text:
+            # 留空确定 = 清除已保存的 Token（换账号、不再用樱花，或樱花接口一直报错时）
+            if not app_settings.get_sakura_token():
+                return
+            if not dialogs.ask_yes_no(self.window(), t("sakura.token_clear_title"), t("sakura.token_clear_confirm")):
+                return
+        app_settings.set_sakura_token(dialog.result_text or None)
         self._load_token_display()
         self._reload_async()
 
@@ -487,7 +494,8 @@ class _SakuraMappingPanel(QWidget):
         if not token:
             self._render_account_info("--", "--", "--", "--")
             self._recent_traffic_label.setText("")
-            self._render_shard_placeholders(t("sakura.token_not_configured"))
+            # Token 清除后本机可能还留着映射，照样列出来并允许关闭
+            self._render_offline_rows(t("sakura.shard_mapped_no_token"), t("sakura.token_not_configured"))
             return
 
         def work():
@@ -560,8 +568,8 @@ class _SakuraMappingPanel(QWidget):
         self._status_label.setText(_api_error_text(exc))
         self._render_offline_rows()
 
-    def _render_offline_rows(self) -> None:
-        """樱花接口读不出来（如长时间 HTTP 500）时按本机的映射记录显示各世界，并保留「关闭映射」：
+    def _render_offline_rows(self, mapped_text: str | None = None, empty_text: str = "--") -> None:
+        """樱花接口读不出来（如长时间 HTTP 500）或 Token 已清除时按本机的映射记录显示各世界，并保留「关闭映射」：
         原来分片行一直停在"加载中"、关闭按钮沿用旧状态，接口不恢复用户就关不掉映射。"""
         self._offline = True
         # 上次读到的隧道信息可能已过期，不再沿用
@@ -572,7 +580,7 @@ class _SakuraMappingPanel(QWidget):
         if not mapped:
             self._any_mapped = False
             self._frpc_row.setVisible(False)
-            self._render_shard_placeholders("--")
+            self._render_shard_placeholders(empty_text)
             if cluster:
                 self._action_btn.setText(t("sakura.enable_btn"))
                 self._action_btn.setEnabled(True)
@@ -582,7 +590,7 @@ class _SakuraMappingPanel(QWidget):
         for row, shard in enumerate(cluster.shards):
             self._shards_grid.addWidget(QLabel(shard.name), row, 0)
             if shard in mapped:
-                label = QLabel(t("sakura.shard_mapped_offline"))
+                label = QLabel(mapped_text or t("sakura.shard_mapped_offline"))
                 label.setStyleSheet(f"color: {theme.hex('ACCENT')};")
             else:
                 label = QLabel(t("sakura.shard_unmapped"))
@@ -1317,6 +1325,9 @@ class _SakuraMappingPanel(QWidget):
             # 但选用的已有隧道不删，frpc 一直挂着、隧道保持在线，再开启时它就因"在线"不在可选列表里
             self._stop_frpc_and_wait(cluster)
             try:
+                if ids and not token:
+                    # Token 已清除：调不了樱花接口，只关本机映射
+                    raise sakura_frp.SakuraApiError(t("sakura.token_missing"))
                 if ids:
                     sakura_frp.delete_tunnel(token, ids)
             except sakura_frp.SakuraApiError as exc:
@@ -1324,6 +1335,10 @@ class _SakuraMappingPanel(QWidget):
                 failures.append(t("sakura.disable_remote_failed", ids="、".join(f"#{i}" for i in ids),
                                   error=_api_error_text(exc)))
             for original in adopted:
+                if not token:
+                    failures.append(t("sakura.restore_adopted_failed", id=original["id"],
+                                      error=t("sakura.token_missing")))
+                    continue
                 try:
                     _restore_adopted(token, original)
                 except sakura_frp.SakuraApiError as exc:
