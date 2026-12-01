@@ -876,6 +876,9 @@ class _ConnectRow(QWidget):
         """换掉值的悬停说明（下次 set_value 时生效）。"""
         self._hint = hint
 
+    def set_title(self, title: str) -> None:
+        self._title.setText(title + ":")
+
     def _show_display(self) -> None:
         # 值列按最长的 IPv4 代码定宽；自定义的长域名放不下时中间省略，完整代码在悬停提示里、点击照常复制
         fm = QFontMetrics(self._value.font())
@@ -1196,7 +1199,7 @@ class LocalServicePage(Page):
         self._connect_row.setVisible(False)
         # 切字号后重算三行列宽，避免大/特大字号下直连代码文字被固定宽度裁剪。
         theme.changed.connect(self._update_connect_widths)
-        self._update_connect_widths()
+        self._apply_connect_titles()  # 按开服场景定名称，内含列宽计算
         return left
 
     def _update_connect_widths(self) -> None:
@@ -1447,6 +1450,10 @@ class LocalServicePage(Page):
         self._on_runtime_changed()
         if changed:
             self.ctx.steam_backend_changed()  # SteamCMD 通道不显示本地存档，存档列表随之变化
+            # 场景变了，连接代码三行的名称和说明跟着换；公网那行的说明在取代码时设置，重新获取一次
+            self._apply_connect_titles()
+            if not self._connect_row.isHidden():
+                self._refresh_connect_labels()
         if backend is SteamBackend.STEAMCMD and previous_workshop is not None:
             self._offer_workshop_transfer(previous_workshop)
 
@@ -3566,6 +3573,21 @@ class LocalServicePage(Page):
         server = get_selfhost_frp_server()
         return bool(server and get_selfhost_frp_mapping(cluster.path, master.name))
 
+    @staticmethod
+    def _connect_text_key(key: str) -> str:
+        """云服务器开服时房主也在自己电脑上玩：局域网代码只有服务器本机能用，公网/穿透代码大家都用。"""
+        return key + "_cloud" if current_scenario() is UsageScenario.CLOUD else key
+
+    def _apply_connect_titles(self) -> None:
+        """按开服场景设置三行的名称和局域网、穿透两行的说明（公网那行的说明在取代码时按自定义地址设置）。"""
+        k = self._connect_text_key
+        self._lan_row.set_title(t(k("local.lan_connect_label")))
+        self._public_row.set_title(t(k("local.public_connect_label")))
+        self._nat_row.set_title(t(k("local.nat_connect_label")))
+        self._lan_row.set_hint(t(k("local.lan_connect_hint")))
+        self._nat_row.set_hint(t(k("local.nat_connect_hint")))
+        self._update_connect_widths()
+
     def _refresh_connect_labels(self) -> None:
         cluster = self.get_cluster()
         self._lan_status_key = self._public_status_key = self._nat_status_key = None
@@ -3593,7 +3615,7 @@ class LocalServicePage(Page):
         self._public_timed_out = False
         custom_host = get_public_connect_host()
         self._public_row.set_hint(t("local.public_custom_hint", host=custom_host) if custom_host
-                                  else t("local.public_connect_hint"))
+                                  else t(self._connect_text_key("local.public_connect_hint")))
 
         def done(result):
             if gen == self._public_gen:
