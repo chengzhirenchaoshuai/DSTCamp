@@ -3634,7 +3634,10 @@ class LocalServicePage(Page):
         gen = self._nat_gen
         self._nat_retry_due = None
         self._nat_code = None
-        if not self._nat_lookup_needed(cluster):
+        mapped = self._nat_lookup_needed(cluster)
+        # 云服务器一般有公网 IP，用不着穿透：没开映射时整行不显示，免得「未映射」让人以为还得去配；开了照常显示
+        self._nat_row.setVisible(mapped or current_scenario() is not UsageScenario.CLOUD)
+        if not mapped:
             self._nat_state = "nomap"
             self._nat_row.set_value(t("local.nat_not_mapped_short"))
             self._nat_status_key = "nomap"
@@ -4004,8 +4007,9 @@ class LocalServicePage(Page):
         if not self._connect_row.isHidden():
             lines += ["主页连接代码（打包时界面显示，密码已打码，公网地址不写出）：",
                       "  " + self._lan_row.bundle_line(),
-                      "  " + self._public_row.bundle_line(include_value=False),
-                      "  " + self._nat_row.bundle_line()]
+                      "  " + self._public_row.bundle_line(include_value=False)]
+            if not self._nat_row.isHidden():  # 云服务器没开映射时这行不显示
+                lines.append("  " + self._nat_row.bundle_line())
         return lines
 
     def _get_logs(self) -> None:

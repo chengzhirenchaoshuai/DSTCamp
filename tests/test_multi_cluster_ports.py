@@ -991,6 +991,7 @@ def test_nat_without_configuration_skips_loading_and_network_thread() -> None:
         service._nat_row = SimpleNamespace(
             set_value=lambda *args: nat_text.append(args),
             set_status=lambda *args: nat_status.append(args),
+            setVisible=lambda *_args: None,
         )
         started = []
 
