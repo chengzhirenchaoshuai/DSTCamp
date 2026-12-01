@@ -1123,6 +1123,7 @@ class LocalServicePage(Page):
         self._start_all_btn.clicked.connect(self._start_all)
         self._stop_all_btn.clicked.connect(self._stop_all)
         self._restart_all_btn.clicked.connect(self._restart_all)
+        self._logs_btn.setToolTip(t("local.get_logs_tip"))
         self._logs_btn.clicked.connect(self._get_logs)
         self._net_check_btn = QPushButton(t("local.net_check_btn"))
         self._net_check_btn.setToolTip(t("local.net_check_tip"))
