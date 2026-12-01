@@ -3964,30 +3964,26 @@ class LocalServicePage(Page):
         dialog.append(t("local.net_check_running"), "note")
         dialog.show()
 
-        def work():
-            results = network_check.run_check(nodes)
-            report = network_check.format_report(results)
-            network_check.save_report(report)
-            return report, bool(network_check.problems(results))
+        def work(emit):
+            # 每个目标测完就打印一行，测完再在末尾给结论；保存给日志包的仍是完整报告
+            results = network_check.run_check(nodes, on_progress=lambda text, ok: emit((text, ok)))
+            network_check.save_report(network_check.format_report(results))
+            return network_check.conclusions(results), bool(network_check.problems(results))
+
+        def on_line(item) -> None:
+            text, ok = item
+            # 轮次是小标题；成功的明细用浅色，失败的标红
+            dialog.append(text, "section" if ok is None else "note" if ok else "result_warning")
 
         def done(result) -> None:
-            report, has_problem = result
+            conclusions, has_problem = result
             self._net_check_btn.setEnabled(True)
-            dialog.clear()
-            conclusion_tag = "result_warning" if has_problem else "result_success"
-            # 日志窗口按 HTML 显示会吞掉行首空格，层级改用样式区分：标题、结论、目标、各轮明细（浅色）
-            for line in report.rstrip("\n").split("\n"):
-                if line and not line.startswith(" "):
-                    dialog.append(line, "section")
-                elif line.startswith("  - "):
-                    dialog.append(line.strip(), conclusion_tag)
-                elif line.startswith("    "):
-                    dialog.append("· " + line.strip(), "note")
-                else:
-                    dialog.append(line.strip(), "detail")
+            dialog.append("")
+            dialog.append(t("netcheck.report_conclusion"), "section")
+            for line in conclusions:
+                dialog.append("- " + line, "result_warning" if has_problem else "result_success")
             dialog.append("")
             dialog.append(t("local.net_check_saved"), "note")
-            dialog.scroll_to_start()
             dialog.finish()
 
         def error(exc: Exception) -> None:
@@ -3995,7 +3991,7 @@ class LocalServicePage(Page):
             dialog.append(t("local.net_check_failed", error=str(exc)), "result_error")
             dialog.finish()
 
-        run_async(work, done, error)
+        run_async_with_log(work, on_line, done, error)
 
     def _log_bundle_status_lines(self, cluster) -> list[str]:
         """打包时主页上的状态：各世界运行状态和三行连接代码，群里排查时不用再要截图。"""

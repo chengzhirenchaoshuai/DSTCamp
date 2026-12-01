@@ -17,7 +17,7 @@ import ipaddress
 import socket
 import ssl
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -141,8 +141,25 @@ def _probe_tcp(host: str, port: int | None) -> Attempt:
     return attempt
 
 
-def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: int = ROUNDS) -> list[TargetResult]:
-    """测 Klei 各服务和穿透节点（nodes 为 (说明, 地址, frp 服务端口或 None)），每轮各目标并发，轮与轮之间稍停。"""
+def _target_text(r: TargetResult) -> str:
+    if r.kind != "node":
+        return r.host
+    return f"{r.host}:{r.port}" if r.port else t("netcheck.report_dns_only", host=r.host)
+
+
+def _progress_text(r: TargetResult, a: Attempt) -> str:
+    if a.ok:
+        return t("netcheck.progress_ok", target=_target_text(r), purpose=r.purpose,
+                 dns=_fmt_ms(a.dns_ms), conn=_fmt_ms(a.connect_ms))
+    return t("netcheck.progress_fail", target=_target_text(r), purpose=r.purpose, error=a.error)
+
+
+def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: int = ROUNDS,
+              on_progress=None) -> list[TargetResult]:
+    """测 Klei 各服务和穿透节点（nodes 为 (说明, 地址, frp 服务端口或 None)），每轮各目标并发，轮与轮之间稍停。
+
+    on_progress(text, ok) 实时报告进度：每轮开始一行（ok 为 None），每个目标测完一行（按完成先后）。
+    在调用 run_check 的线程里回调，不在线程池里。"""
     targets = [TargetResult(host, t(key), "klei") for host, key in KLEI_TARGETS]
     seen = set()
     for label, host, port in nodes or ():
@@ -150,14 +167,22 @@ def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: in
         if host and (host, port) not in seen:
             seen.add((host, port))
             targets.append(TargetResult(host, label, "node", port=port))
+    report = on_progress or (lambda _text, _ok: None)
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         for index in range(rounds):
             if index:
                 time.sleep(_ROUND_GAP)
-            futures = [pool.submit(_probe_https, x.host) if x.kind == "klei" else pool.submit(_probe_tcp, x.host, x.port)
-                       for x in targets]
-            for target, future in zip(targets, futures):
-                target.attempts.append(future.result())
+            report(t("netcheck.progress_round", index=index + 1, total=rounds), None)
+            futures = {pool.submit(_probe_https, x.host) if x.kind == "klei" else pool.submit(_probe_tcp, x.host, x.port): x
+                       for x in targets}
+            done_attempts = {}
+            for future in as_completed(futures):
+                target = futures[future]
+                done_attempts[id(target)] = attempt = future.result()
+                report(_progress_text(target, attempt), attempt.ok)
+            # 结果按目标顺序存，与完成先后无关
+            for target in targets:
+                target.attempts.append(done_attempts[id(target)])
     return targets
 
 
@@ -207,11 +232,7 @@ def format_report(results: list[TargetResult], when: _dt.datetime | None = None)
     rounds = max((len(r.attempts) for r in results), default=0)
     lines += ["", t("netcheck.report_detail", rounds=rounds)]
     for r in results:
-        if r.kind != "node":
-            target = r.host
-        else:
-            target = f"{r.host}:{r.port}" if r.port else t("netcheck.report_dns_only", host=r.host)
-        lines.append("  " + t("netcheck.report_target", target=target, purpose=r.purpose,
+        lines.append("  " + t("netcheck.report_target", target=_target_text(r), purpose=r.purpose,
                               ok=r.ok_count, total=len(r.attempts)))
         for index, a in enumerate(r.attempts, 1):
             if a.ok:
