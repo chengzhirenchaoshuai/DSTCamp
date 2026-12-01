@@ -742,6 +742,16 @@ class _SakuraMappingPanel(QWidget):
     def has_active_mapping(self, cluster, shard) -> bool:
         return self.has_pointer(cluster, shard)
 
+    def check_hosts(self, cluster) -> list[str]:
+        """网络体检用：这个存档已映射世界的节点域名（隧道和节点表要已加载过；没加载过就不测）。"""
+        hosts = []
+        for shard in self._mapped_shards(cluster):
+            tunnel = self._tunnels_by_key.get((str(cluster.path), shard.name)) or {}
+            host = self._nodes.get(str(tunnel.get("node")), {}).get("host", "")
+            if host and host not in hosts:
+                hosts.append(host)
+        return hosts
+
     def mapped_remote_port(self, cluster, shard) -> int | None:
         """最近一次读到的隧道远程端口（本地只存隧道 ID）；没加载过或已不是指针里的隧道时返回 None。"""
         tunnel = self._tunnels_by_key.get((str(cluster.path), shard.name))
@@ -1383,6 +1393,7 @@ class SakuraPage(Page):
         ctx.stop_frpc_for_shard = self._stop_frpc_for_shard
         ctx.maybe_start_frpc = self._maybe_start_frpc
         ctx.frpc_ready = self._frpc_ready
+        ctx.tunnel_check_targets = self._tunnel_check_targets
         ctx.release_cluster_mappings = self._release_cluster_mappings
 
     @staticmethod
@@ -1402,6 +1413,16 @@ class SakuraPage(Page):
         if self._selfhost.has_active_mapping(cluster, shard):
             return "selfhost"
         return None
+
+    def _tunnel_check_targets(self, cluster) -> list[tuple[str, str, int | None]]:
+        """网络体检要测的穿透节点 (说明, 地址, frp 服务端口)；樱花接口不给服务端口，只测解析。"""
+        targets = [(t("netcheck.node_sakura"), host, None)
+                   for host in self._mapping.check_hosts(cluster)]
+        targets += [(t("netcheck.node_lolia"), host, port)
+                    for host, port in self._lolia.check_targets(cluster)]
+        targets += [(t("netcheck.node_selfhost"), host, port)
+                    for host, port in self._selfhost.check_targets(cluster)]
+        return targets
 
     def _mapped_server_port(self, cluster, shard) -> int | None:
         if self._mapping.has_pointer(cluster, shard):

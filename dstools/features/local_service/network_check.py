@@ -53,7 +53,7 @@ class TargetResult:
     host: str
     purpose: str
     kind: str  # "klei" / "node"
-    port: int = 443
+    port: int | None = 443  # 节点为 None 时只测解析（樱花接口不给 frp 服务端口）
     attempts: list[Attempt] = field(default_factory=list)
 
     @property
@@ -121,10 +121,13 @@ def _probe_https(host: str) -> Attempt:
     return attempt
 
 
-def _probe_tcp(host: str, port: int) -> Attempt:
-    """穿透节点只测 frp 服务端口能否建立 TCP 连接。"""
+def _probe_tcp(host: str, port: int | None) -> Attempt:
+    """穿透节点测 frp 服务端口能否建立 TCP 连接；不知道端口时只测解析。"""
     attempt = Attempt()
-    if not _resolve(host, port, attempt):
+    if not _resolve(host, port or 0, attempt):
+        return attempt
+    if port is None:
+        attempt.ok = True
         return attempt
     start = time.perf_counter()
     try:
@@ -138,14 +141,15 @@ def _probe_tcp(host: str, port: int) -> Attempt:
     return attempt
 
 
-def run_check(nodes: list[tuple[str, str, int]] | None = None, rounds: int = ROUNDS) -> list[TargetResult]:
-    """测 Klei 各服务和穿透节点（nodes 为 (说明, 地址, frp 服务端口)），每轮各目标并发，轮与轮之间稍停。"""
+def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: int = ROUNDS) -> list[TargetResult]:
+    """测 Klei 各服务和穿透节点（nodes 为 (说明, 地址, frp 服务端口或 None)），每轮各目标并发，轮与轮之间稍停。"""
     targets = [TargetResult(host, t(key), "klei") for host, key in KLEI_TARGETS]
     seen = set()
     for label, host, port in nodes or ():
-        if host and (host, int(port)) not in seen:
-            seen.add((host, int(port)))
-            targets.append(TargetResult(host, label, "node", port=int(port)))
+        port = int(port) if port else None
+        if host and (host, port) not in seen:
+            seen.add((host, port))
+            targets.append(TargetResult(host, label, "node", port=port))
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         for index in range(rounds):
             if index:
@@ -175,7 +179,9 @@ def problems(results: list[TargetResult]) -> list[str]:
     elif klei_ok < total:
         out.append(t("netcheck.klei_flaky", ok=klei_ok, total=total))
     for node in nodes:
-        # 全部解析失败的节点上面已经说过，这里只看解析成功后连不连得上
+        # 全部解析失败的节点上面已经说过，这里只看解析成功后连不连得上；只测解析的节点没有这一项
+        if node.port is None:
+            continue
         if node.ok_count == 0 and node.dns_fail_count < len(node.attempts):
             out.append(t("netcheck.node_down", host=node.host, port=node.port))
         elif 0 < node.ok_count < len(node.attempts):
@@ -201,7 +207,10 @@ def format_report(results: list[TargetResult], when: _dt.datetime | None = None)
     rounds = max((len(r.attempts) for r in results), default=0)
     lines += ["", t("netcheck.report_detail", rounds=rounds)]
     for r in results:
-        target = f"{r.host}:{r.port}" if r.kind == "node" else r.host
+        if r.kind != "node":
+            target = r.host
+        else:
+            target = f"{r.host}:{r.port}" if r.port else t("netcheck.report_dns_only", host=r.host)
         lines.append("  " + t("netcheck.report_target", target=target, purpose=r.purpose,
                               ok=r.ok_count, total=len(r.attempts)))
         for index, a in enumerate(r.attempts, 1):

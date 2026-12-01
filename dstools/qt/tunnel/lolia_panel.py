@@ -510,6 +510,23 @@ class LoliaPanel(QWidget):
     def _mapped_shards(self, cluster) -> list:
         return [s for s in cluster.shards if self.has_active_mapping(cluster, s)]
 
+    def check_targets(self, cluster) -> list[tuple[str, int | None]]:
+        """网络体检用：已映射世界的 (节点地址, frp 服务端口)。地址用映射记的原始域名（本机配置里
+        可能已换成 IP），端口取本地 frpc 配置；配置读不出时只测解析。"""
+        targets = []
+        for shard in self._mapped_shards(cluster):
+            host = (app_settings.get_lolia_mapping(cluster.path, shard.name) or {}).get("host", "")
+            port = None
+            try:
+                text = self._frpc_config_path(cluster, shard).read_text(encoding="utf-8")
+                value = lolia_config.parse_toml(text).get("serverPort")
+                port = value if isinstance(value, int) and 0 < value < 65536 else None
+            except (OSError, lolia_config.LoliaError):
+                pass
+            if host and (host, port) not in targets:
+                targets.append((host, port))
+        return targets
+
     def maybe_start_frpc(self, cluster, shard) -> None:
         if not self.has_active_mapping(cluster, shard):
             return

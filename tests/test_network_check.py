@@ -29,6 +29,10 @@ def test_node_down_and_all_ok() -> None:
     assert problems(_klei(_OK, _OK, _OK) + [down]) == [t("netcheck.node_down", host="1.2.3.4", port=7000)]
     assert problems(_klei(_TIMEOUT, _TIMEOUT, _TIMEOUT)) == [t("netcheck.klei_none")]
     assert problems(_klei(_OK, _OK, _OK)) == []
+    # 樱花接口不给 frp 服务端口，节点只测解析：解析成功就没问题，不能报连不上
+    dns_only = TargetResult("frp-xxx.natfrp.cloud", "", "node", port=None,
+                            attempts=[Attempt(dns_ms=10, dns_ok=True, ok=True)] * 3)
+    assert problems(_klei(_OK, _OK, _OK) + [dns_only]) == []
 
 
 if __name__ == "__main__":

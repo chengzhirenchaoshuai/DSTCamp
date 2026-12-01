@@ -1111,6 +1111,19 @@ class SelfHostPanel(QWidget):
     def has_active_mapping(self, cluster, shard) -> bool:
         return app_settings.get_selfhost_frp_mapping(cluster.path, shard.name) is not None
 
+    @staticmethod
+    def check_targets(cluster) -> list[tuple[str, int | None]]:
+        """网络体检用：存档有世界开着自建映射时，测全局那台 frps 的 (地址, bind_port)。"""
+        if not any(app_settings.get_selfhost_frp_mapping(cluster.path, s.name) is not None for s in cluster.shards):
+            return []
+        server = app_settings.get_selfhost_frp_server() or {}
+        try:
+            port = int(server.get("bind_port") or 0) or None
+        except (TypeError, ValueError):
+            port = None
+        host = str(server.get("host") or "")
+        return [(host, port)] if host else []
+
     def maybe_start_frpc(self, cluster, shard) -> None:
         if not self.has_active_mapping(cluster, shard):
             return
