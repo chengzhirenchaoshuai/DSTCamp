@@ -53,6 +53,7 @@ from dstools.features.local_service.launch_name_check import (
 from dstools.features.local_service.local_save_launch import (
     can_host as _can_launch, local_storage_args, sync_local_save_for_launch,
 )
+from dstools.features.mod import sound_limit
 from dstools.features.mod.shardindex import LOCAL_SAVE_RUNNING, ShardIndexError, local_save_play_state
 from dstools.shared.lua_parser import LuaParseError
 from dstools.features.local_service.log_bundle import create_log_bundle
@@ -920,6 +921,12 @@ class _ConnectRow(QWidget):
         self._show_display()
 
 
+def _analyze_sounds(ids, content_root, mods_root, install_dir):
+    """后台统计一个存档的 Mod 音效占用。"""
+    folders = sound_limit.resolve_mod_folders(ids, content_root, mods_root)
+    return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders)
+
+
 class LocalServicePage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -934,6 +941,8 @@ class LocalServicePage(Page):
         # 开服程序只从 server_runtime.resolve_runtime() 取；_install_dir 保留给自动重启等旧调用方。
         self._runtime_resolution = None
         self._runtime = None
+        self._sound_check = None  # 后台算好的 Mod 音效统计：(键, SoundReport)
+        self._sound_gen = 0
         self._install_dir: Path | None = None
         # LuaJIT 安装/更新进行中：轮询刷新不能把按钮重新启用。
         self._luajit_busy = False
@@ -976,6 +985,9 @@ class LocalServicePage(Page):
         # 切到其他页签时仍需监督运行中的专服与直连代码，所以直接订阅存档切换，不走懒加载
         ctx.cluster_changed.connect(self.on_cluster_changed)
         ctx.workshop_mods_changed.connect(self._refresh_steamcmd_mod_check)
+        ctx.workshop_mods_changed.connect(self._refresh_sound_check)
+        ctx.server_runtime_changed.connect(self._refresh_sound_check)
+        ctx.cluster_config_saved.connect(lambda _cluster: self._refresh_sound_check())
         ctx.workshop_mods_changed.connect(self._refresh_backend_label)  # 下载 Mod 时可能发现登录失效
         # F5/刷新全部：重新探测专用服务器工具（运行期间才装好的专服也能识别），WeGame 存档顺带重查进程
         ctx.env_changed.connect(self._on_env_refreshed)
@@ -1233,6 +1245,7 @@ class LocalServicePage(Page):
     def on_cluster_changed(self, cluster=None) -> None:
         self.stale = False
         c = cluster if cluster is not None else self.get_cluster()
+        self._refresh_sound_check()
         is_server = bool(c and _can_launch(c))
         is_wegame = bool(c and c.platform == Platform.WEGAME)
         self._start_all_btn.setEnabled(is_server and not is_wegame)
@@ -2421,6 +2434,9 @@ class LocalServicePage(Page):
             self._remind_worldgate_disabled(cluster)
         if not self._confirm_outdated_mods(cluster):
             return False
+        # 修完端口会重新预检一次（allow_repair=False），不再问第二遍
+        if not restarting and allow_repair and not self._confirm_sound_limit(cluster):
+            return False
         self._refresh_client_mod_bridge(cluster)
         if not restarting and not self._prepare_legacy_mods_for_start(cluster):
             return False
@@ -2839,6 +2855,56 @@ class LocalServicePage(Page):
                 self._subscribe_missing_mods(list(missing.workshop_ids) + list(missing.unregistered_ids),
                                              resubscribe_ids=list(missing.unregistered_ids))
             return False
+        return choice == "start"
+
+    # ── Mod 音效上限：超了崩的是玩家的客户端，服务器不报错，所以在开服前提醒 ──────────
+    # 统计要读 Mod 代码（约 1 秒），放后台先算好；启动时只读结果，没算完不拦启动
+
+    def _sound_check_input(self, cluster):
+        """返回 (键, 启用的 Mod, 工坊目录, mods 目录, 开服程序目录)；不适用时为 None。"""
+        if cluster is None or cluster.platform != Platform.STEAM or self._runtime is None:
+            return None
+        from dstools.features.mod.parser import find_shared_ugc_directory
+        from dstools.features.mod.sync import get_enabled_mod_ids
+        try:
+            ids = tuple(get_enabled_mod_ids(cluster))
+        except (OSError, ValueError):  # modoverrides.lua 读不了，交给游戏自己报错
+            return None
+        ugc = find_shared_ugc_directory()
+        content_root = Path(ugc) / "content" / "322330" if ugc else None
+        install_dir = self._runtime.install_dir
+        return (str(cluster.path), ids, str(install_dir)), ids, content_root, self._runtime.mods_dir, install_dir
+
+    def _refresh_sound_check(self) -> None:
+        self._sound_gen += 1
+        gen = self._sound_gen
+        data = self._sound_check_input(self.get_cluster())
+        if data is None:
+            return
+        key, ids, content_root, mods_root, install_dir = data
+
+        def done(report) -> None:
+            if gen == self._sound_gen:
+                self._sound_check = (key, report)
+
+        run_async(lambda: _analyze_sounds(ids, content_root, mods_root, install_dir), done, lambda _exc: None)
+
+    def _confirm_sound_limit(self, cluster) -> bool:
+        """确定会用的音效文件已超过上限：玩家很可能在加载时闪退。只提醒，可以继续启动。"""
+        data = self._sound_check_input(cluster)
+        if data is None:
+            return True
+        if self._sound_check is None or self._sound_check[0] != data[0]:
+            self._refresh_sound_check()  # 没算完不拦这次启动，供下次使用
+            return True
+        report = self._sound_check[1]
+        if report is None or not report.files_over:
+            return True
+        choice = dialogs.ask_choice(
+            self.window(), t("local.sound_limit_title"),
+            t("local.sound_limit_confirm", low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+              over=report.min_files - sound_limit.MAX_FILES),
+            [(t("dlg.cancel_btn"), "cancel"), (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel")
         return choice == "start"
 
     def _confirm_unregistered_mods(self, ids: list[str], steamcmd: bool) -> bool:
@@ -4018,8 +4084,15 @@ class LocalServicePage(Page):
         # 映射归属要问穿透页的控件状态，在界面线程算好
         nat_owners = {s.name: self.ctx.mapping_owner(cluster, s) for s in cluster.shards}
         status_lines = self._log_bundle_status_lines(cluster)
+        sound_data = self._sound_check_input(cluster)
 
         def work():
+            if sound_data is not None:
+                try:
+                    report = _analyze_sounds(*sound_data[1:])
+                    status_lines.extend(sound_limit.log_bundle_lines(report, sound_limit.recent_client_heap_crashes()))
+                except Exception as exc:  # noqa: BLE001 单项信息失败不能让整个日志包生成失败
+                    status_lines.append(f"Mod 音效：统计失败（{type(exc).__name__}）")
             zip_path = create_log_bundle(cluster.path, shard_names, nat_owners=nat_owners,
                                          status_lines=status_lines)
             return zip_path, copy_file_to_clipboard(zip_path)

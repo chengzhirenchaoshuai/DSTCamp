@@ -376,6 +376,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         "frpc 日志已去掉樱花 Token；客户端日志不含聊天记录。",
         "",
     ]
+    from dstools.features.mod.sound_limit import sound_error_lines
     from dstools.shared.frpc_log import frpc_log_path
 
     tails = _steamcmd_log_entries()
@@ -404,6 +405,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
             manifest.append("DSTCamp/network_check.txt：最近 3 天没做过网络体检")
         if not client_tails:
             manifest.append("Client/：本机没有与服务器日志同一时段的客户端日志")
+        manifest += sound_error_lines(client_tails)
         manifest += [
             "",
             "Client/ 只有开服这台电脑的客户端日志（不含聊天记录）。其他玩家的客户端日志在他们自己电脑的"

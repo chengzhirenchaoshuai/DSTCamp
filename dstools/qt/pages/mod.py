@@ -23,6 +23,7 @@ from dstools.features.local_service.dedicated_server import detect_external_shar
 from dstools.features.mod import chs_translation
 from dstools.features.mod.cache import load_cached_result, save_result
 from dstools.features.mod.config_memory import recall, recall_for, remember
+from dstools.features.mod import sound_limit
 from dstools.features.mod.duplicates import find_duplicates, similar_group_name
 from dstools.features.mod.icons import get_cached_mod_icon_path, get_mod_icon_path, load_mod_icon_image
 from dstools.features.mod.legacy_v1 import find_legacy_packages
@@ -109,6 +110,7 @@ class ModPage(Page):
         self._filter_timer.timeout.connect(self._render_list)
         # 已启用 Mod 的重复检测：每次启用集合可能变化时作废旧结果，延迟后在后台重查
         self._duplicate_report = None
+        self._sound_report = None
         self._duplicate_gen = 0
         self._duplicate_timer = QTimer(self, singleShot=True, interval=_DUPLICATE_CHECK_DELAY_MS)
         self._duplicate_timer.timeout.connect(self._check_duplicates)
@@ -241,6 +243,10 @@ class ModPage(Page):
         self._duplicate_banner.set_clickable(True)
         self._duplicate_banner.clicked.connect(self._show_duplicates)
         root.addWidget(self._duplicate_banner)
+        self._sound_banner = Banner()
+        self._sound_banner.set_clickable(True)
+        self._sound_banner.clicked.connect(self._show_sound_usage)
+        root.addWidget(self._sound_banner)
         # 游戏运行中改了默认配置、还没写入游戏时提示（点击打开全局默认设置看是哪些）
         self._config_pending_banner = Banner()
         self._config_pending_banner.set_clickable(True)
@@ -1092,6 +1098,8 @@ class ModPage(Page):
             self._duplicate_timer.stop()
             self._duplicate_report = None
             self._duplicate_banner.set_text("")
+            self._sound_report = None
+            self._sound_banner.set_text("")
             return
         self._duplicate_timer.start()
 
@@ -1111,6 +1119,59 @@ class ModPage(Page):
             self._duplicate_banner.set_text(t("mod.duplicate_banner", count=report.group_count) if report else "")
 
         run_async(lambda: find_duplicates(mods), done, lambda _exc: None)
+
+        runtime = self._runtime()
+        install_dir = runtime.install_dir if runtime else None
+        folders = {wid: folder for wid, (_name, folder) in mods.items()}
+
+        def sounds_done(report) -> None:
+            if gen != self._duplicate_gen:
+                return
+            self._sound_report = report
+            self._sound_banner.set_text(self._sound_banner_text(report) if report else "")
+
+        run_async(lambda: sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders),
+                  sounds_done, lambda _exc: None)
+
+    @staticmethod
+    def _sound_banner_text(report) -> str:
+        if report.files_over:
+            key = "mod.sound_files_over"
+        elif report.files_maybe_over:
+            key = "mod.sound_files_maybe"
+        elif report.events_over:
+            key = "mod.sound_events_over"
+        elif report.files_near:
+            key = "mod.sound_files_near"
+        else:
+            key = "mod.sound_events_near"
+        return t(key, low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+                 events=report.max_events, event_limit=sound_limit.MAX_EVENTS)
+
+    def _show_sound_usage(self) -> None:
+        report = self._sound_report
+        if not report:
+            return
+        log = dialogs.LogDialog(self.window(), t("mod.sound_title"), closable=True)
+        log.append(t("mod.sound_summary", low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+                     base=report.base_files, events=report.max_events, event_limit=sound_limit.MAX_EVENTS,
+                     base_events=report.base_events), "section")
+        log.append(t("mod.sound_intro"), "note")
+        log.append("")
+        for item in report.mods:
+            name = f"{self._resolve_mod_display_name(item.mod_id)} (ID {str(item.mod_id).removeprefix('workshop-')})"
+            unsure = item.total - item.certain
+            log.append("· " + t("mod.sound_mod_line", name=name, count=item.total)
+                       + (t("mod.sound_mod_unsure", count=unsure) if unsure else ""), "detail")
+        if report.uncounted:
+            log.append("")
+            log.append(t("mod.sound_uncounted", count=len(report.uncounted), mods=" / ".join(
+                self._resolve_mod_display_name(wid) for wid in report.uncounted)), "note")
+        if report.unreadable_files:
+            log.append(t("mod.sound_unreadable", count=report.unreadable_files), "note")
+        log.scroll_to_start()
+        log.finish()
+        log.exec()
 
     def _show_duplicates(self) -> None:
         report = self._duplicate_report
