@@ -7,7 +7,8 @@
 专服不加载音效，所以崩的是玩家的客户端，服务器日志里没有报错。
 
 Mod 登记了哪些文件只能看 Lua 文本：文件名出现在 Lua 里的算"确定会用"，找不到的（没登记、名字是拼出来的、
-代码加密）算"不确定"，所以结果是一个范围。玩家自己另开的客户端 Mod 不在统计内。
+代码加密）算"不确定"，所以结果是一个范围；有开服时读到的登记清单（sound_registry）时按清单算，不再估。
+玩家自己另开的客户端 Mod 不在统计内。
 """
 
 from __future__ import annotations
@@ -63,6 +64,13 @@ class SoundReport:
     mods: tuple[ModSounds, ...] = ()  # 按文件数从多到少
     uncounted: tuple[str, ...] = ()  # 没下载或读不到文件的 Mod
     unreadable_files: int = 0  # 读不出音效种数的文件
+    measured: bool = False  # 用了开服时读到的登记清单
+
+    def files_text(self, dash: str) -> str:
+        """数量确定时只写一个数，否则写范围。"""
+        if self.min_files == self.max_files:
+            return str(self.max_files)
+        return f"{self.min_files}{dash}{self.max_files}"
 
     @property
     def files_over(self) -> bool:
@@ -175,8 +183,11 @@ def _scan_mod(folder: Path) -> _ModScan:
     return scan
 
 
-def analyze(base: list[SoundFile], mods: dict[str, Path | None]) -> SoundReport | None:
-    """mods 为 {Mod 键: 目录}，只传同时启用的；游戏自带音效读不到时无从判断，返回 None。"""
+def analyze(base: list[SoundFile], mods: dict[str, Path | None],
+            registered: dict[str, set[str]] | None = None) -> SoundReport | None:
+    """mods 为 {Mod 键: 目录}，只传同时启用的；游戏自带音效读不到时无从判断，返回 None。
+
+    registered 是开服时读到的 {去前缀的 Mod: 登记的文件名}；不在其中的 Mod（没加载成功等）仍按估算。"""
     if not base:
         return None
     digests = {sound.digest for sound in base}
@@ -194,6 +205,9 @@ def analyze(base: list[SoundFile], mods: dict[str, Path | None]) -> SoundReport 
         scan = _scan_mod(Path(folder))
         if not scan.readable:
             uncounted.append(mod_id)
+        known = (registered or {}).get(str(mod_id).removeprefix("workshop-"))
+        if known is not None:  # 没登记的文件不会加载，直接排除
+            scan.sounds = [(sound, True) for sound, _used in scan.sounds if sound.name in known]
         for sound, used in scan.sounds:
             if used:
                 min_names.add(sound.name)
@@ -209,7 +223,7 @@ def analyze(base: list[SoundFile], mods: dict[str, Path | None]) -> SoundReport 
             counted.append(ModSounds(mod_id, sum(used for _s, used in scan.sounds), len(scan.sounds)))
     counted.sort(key=lambda item: (-item.total, item.mod_id))
     return SoundReport(len(base), base_events, min(len(min_names), max_files), max_files, max_events,
-                       tuple(counted), tuple(uncounted), unreadable)
+                       tuple(counted), tuple(uncounted), unreadable, bool(registered))
 
 
 def resolve_mod_folders(mod_ids, content_root: Path | None, mods_root: Path | None) -> dict[str, Path | None]:
@@ -256,9 +270,9 @@ def log_bundle_lines(report: SoundReport | None, heap_crashes: int | None) -> li
     """写进日志包 manifest 的音效统计与判断（日志包固定用中文，与其余各行一致）。"""
     if report is None:
         return ["Mod 音效：没读到游戏自带音效，未统计"]
-    lines = [f"Mod 音效：文件 {report.min_files}～{report.max_files} 个（上限 {MAX_FILES}，含游戏自带 "
+    lines = [f"Mod 音效：文件 {report.files_text('～')} 个（上限 {MAX_FILES}，含游戏自带 "
              f"{report.base_files}），种数最多 {report.max_events}（上限 {MAX_EVENTS}，含自带 {report.base_events}）；"
-             "不含玩家自己另开的客户端 Mod"]
+             "不含玩家自己另开的客户端 Mod；" + ("按上次开服读到的登记清单" if report.measured else "按文件估算")]
     if report.mods:
         lines.append("  各 Mod 音效文件数：" + "、".join(f"{m.mod_id}={m.total}" for m in report.mods))
     if report.uncounted:

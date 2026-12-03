@@ -23,7 +23,7 @@ from dstools.features.local_service.dedicated_server import detect_external_shar
 from dstools.features.mod import chs_translation
 from dstools.features.mod.cache import load_cached_result, save_result
 from dstools.features.mod.config_memory import recall, recall_for, remember
-from dstools.features.mod import sound_limit
+from dstools.features.mod import sound_limit, sound_registry
 from dstools.features.mod.duplicates import find_duplicates, similar_group_name
 from dstools.features.mod.icons import get_cached_mod_icon_path, get_mod_icon_path, load_mod_icon_image
 from dstools.features.mod.legacy_v1 import find_legacy_packages
@@ -38,7 +38,7 @@ from dstools.features.mod.manager import (
 )
 from dstools.features.mod.modinfo_cache import parse_modinfo_cached
 from dstools.features.mod.parser import (
-    engine_folder_name, find_game_mods_dir, find_wegame_client_dir, find_wegame_server_dir,
+    engine_folder_name, find_game_mods_dir, find_shared_ugc_directory, find_wegame_client_dir, find_wegame_server_dir,
     is_dedicated_server_mods_dir, list_installed_mod_ids, resolve_full_modinfo,
     resolve_wegame_client_mods_dir,
 )
@@ -316,6 +316,7 @@ class ModPage(Page):
         ctx.pending_enabled_mod_ids = self.get_pending_enabled_mod_ids
         ctx.workshop_mods_changed.connect(self._on_workshop_mods_changed)
         ctx.server_runtime_changed.connect(self._on_server_runtime_changed)
+        ctx.mod_sounds_read.connect(self._schedule_duplicate_check)
 
     def _on_workshop_mods_changed(self) -> None:
         """别处（如启动前一键订阅）下载了 Mod：作废更新状态缓存，并在切回本页时重新扫描。
@@ -1130,8 +1131,29 @@ class ModPage(Page):
             self._sound_report = report
             self._sound_banner.set_text(self._sound_banner_text(report) if report else "")
 
-        run_async(lambda: sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders),
-                  sounds_done, lambda _exc: None)
+        cluster = self.get_cluster()
+        # 有未保存的改动时与开服时的状态不同，只能估算
+        saved = cluster is not None and runtime is not None and cluster.platform == Platform.STEAM and not self._dirty
+
+        def count_sounds():
+            registered = self._registered_sounds(cluster, runtime.mods_dir, folders) if saved else None
+            return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders, registered)
+
+        run_async(count_sounds, sounds_done, lambda _exc: None)
+
+    @staticmethod
+    def _registered_sounds(cluster, mods_root, shown):
+        """上次开服读到的登记清单；Mod 列表、版本、设置对不上，或本页显示的启用项与存档不一致时为 None。"""
+        try:
+            ids = get_enabled_mod_ids(cluster)
+        except (OSError, ValueError):
+            return None
+        if set(ids) != {sound_registry.plain_id(wid) for wid in shown}:
+            return None
+        ugc = find_shared_ugc_directory()
+        content_root = Path(ugc) / "content" / "322330" if ugc else None
+        saved_folders = sound_limit.resolve_mod_folders(ids, content_root, mods_root)
+        return sound_registry.load(cluster.path, sound_registry.fingerprint(cluster.path, saved_folders))
 
     @staticmethod
     def _sound_banner_text(report) -> str:
@@ -1145,7 +1167,7 @@ class ModPage(Page):
             key = "mod.sound_files_near"
         else:
             key = "mod.sound_events_near"
-        return t(key, low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+        return t(key, count=report.files_text(t("mod.sound_range_dash")), high=report.max_files, limit=sound_limit.MAX_FILES,
                  events=report.max_events, event_limit=sound_limit.MAX_EVENTS)
 
     def _show_sound_usage(self) -> None:
@@ -1153,9 +1175,10 @@ class ModPage(Page):
         if not report:
             return
         log = dialogs.LogDialog(self.window(), t("mod.sound_title"), closable=True)
-        log.append(t("mod.sound_summary", low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+        log.append(t("mod.sound_summary", count=report.files_text(t("mod.sound_range_dash")), high=report.max_files, limit=sound_limit.MAX_FILES,
                      base=report.base_files, events=report.max_events, event_limit=sound_limit.MAX_EVENTS,
                      base_events=report.base_events), "section")
+        log.append(t("mod.sound_measured" if report.measured else "mod.sound_estimated"), "note")
         log.append(t("mod.sound_intro"), "note")
         log.append("")
         for item in report.mods:

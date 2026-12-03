@@ -26,6 +26,7 @@ from dstools.features.local_service.shard_helpers import (
 )
 from dstools.features.mod.icons import get_cached_mod_icon_path
 from dstools.features.mod.locations import resolve_mod_open_location
+from dstools.features.mod import sound_registry
 from dstools.features.mod.parser import parse_modinfo
 from dstools.i18n import t
 from dstools.models import Platform
@@ -422,7 +423,7 @@ class ConsolePane(QWidget):
 
     def __init__(self, proc, on_close, on_rollback, on_failure=None, on_registered=None, on_export_mods=None,
                  token_conflict_actions=None, cluster_procs=None, unregistered_mods=None,
-                 on_fix_unregistered=None, parent=None):
+                 on_fix_unregistered=None, on_sounds_read=None, parent=None):
         super().__init__(parent)
         self._on_export_mods = on_export_mods
         # 加载失败列表里"Steam 清单没登记"的 Mod：(proc, ids) -> 其中未登记的 ID；修复回调收纯数字 ID
@@ -454,6 +455,9 @@ class ConsolePane(QWidget):
         self._on_failure = on_failure
         self._on_registered = on_registered
 
+        # 主世界就绪后读一次各 Mod 登记的音效：读完回调 (proc, 清单)
+        self._on_sounds_read = on_sounds_read
+        self._sound_reader: sound_registry.RegistryReader | None = None
         self._mod_check_reported = False
         self._mod_check_real_start_seen = False
         self._mod_check_ready_seen = False
@@ -864,6 +868,7 @@ class ConsolePane(QWidget):
     def rebind(self, proc) -> None:
         """同一个世界停止后重新启动时复用这个标签页，而不是每次都开一个新的。"""
         self.proc = proc
+        self._sound_reader = None
         self._server_paused = False  # 重新开服后游戏不是暂停状态
         self._pause_expected = None
         self._pause_confirm_timer.stop()
@@ -902,6 +907,11 @@ class ConsolePane(QWidget):
                     self._server_paused = paused
                 if self.pause_btn is not None and player_commands.is_player_presence_line(line):
                     self._admin_query_timer.start()  # 重启计时：一串进出只查一次
+            if self._sound_reader is not None and not self._sound_reader.done:
+                for line in lines:
+                    self._sound_reader.feed(line)
+                if self._sound_reader.done:
+                    self._on_sounds_read(self.proc, self._sound_reader.mods)
             if self.pause_btn is not None and self._admin_query_nonce:
                 counts = player_commands.parse_admin_line(lines, self._admin_query_nonce)
                 if counts is not None:
@@ -982,6 +992,11 @@ class ConsolePane(QWidget):
             self.pause_btn.setText(t("local.console_resume_btn" if self._server_paused else "local.console_pause_btn"))
             self.pause_btn.setToolTip(hint or t("local.console_pause_no_admin" if no_admin
                                                 else "local.console_pause_hover"))
+        if (world_ready and self._sound_reader is None and self._on_sounds_read is not None
+                and getattr(self.proc, "sound_fingerprint", None)):
+            nonce = secrets.token_hex(4)
+            self._sound_reader = sound_registry.RegistryReader(nonce)  # 先记下再发，发送失败也不反复重发
+            self.proc.send_command(sound_registry.query_command(nonce))
         if self.rollback_btn is not None:
             self.rollback_btn.setEnabled(world_ready)
         has_log = (Path(self.proc.cluster_path) / self.proc.shard_name / "server_log.txt").is_file()

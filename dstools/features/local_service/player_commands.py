@@ -27,6 +27,7 @@ _PAUSE_LINE_RE = re.compile(r"\bServer (Paused|Unpaused|Autopaused)\b")
 # 专服回显命令时也不会被误当成结果行
 _MARK_PREFIX = "DSTCampP:"
 _ADMIN_MARK_PREFIX = "DSTCampA:"
+_SOUND_MARK_PREFIX = "DSTCampS:"  # features/mod/sound_registry.py 的音效登记查询
 # 专服把执行的命令记成 RemoteCommandInput: "..."，DSTCamp 自动发的查询都含这段拼接
 _QUERY_ECHO_MARK = '"DSTCamp".."'
 # 主世界日志里玩家进服、离开的行：出现时重新查询管理员是否在线
@@ -140,7 +141,8 @@ def is_player_presence_line(line: str) -> bool:
 
 def is_query_output(line: str) -> bool:
     """是不是 DSTCamp 自动查询的结果行或命令回显（控制台不显示它们）。"""
-    return _MARK_PREFIX in line or _ADMIN_MARK_PREFIX in line or _QUERY_ECHO_MARK in line
+    return (_MARK_PREFIX in line or _ADMIN_MARK_PREFIX in line or _SOUND_MARK_PREFIX in line
+            or _QUERY_ECHO_MARK in line)
 
 
 def revive_command(userid: str) -> str:

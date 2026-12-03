@@ -10,6 +10,7 @@
     cache/          可随时清空、按需重建（可在设置中改位置，须为纯 ASCII 路径）
         mod_full_resolve、modinfo_static、mod_versions、mod_chs_translation  Mod 解析结果
         mod_icons/<平台>、world_mod_icons、character_icons                  转换好的图标
+        mod_sounds                                                          开服后读到的各存档 Mod 音效登记清单
         controller_glyphs                                                   游戏字体里的手柄按键字形
         legacy_v1_read                                                      V1 Mod 包临时解压
         connection_log                                                      专服日志连接记录
@@ -201,7 +202,7 @@ def validate_cache_root(path: str | Path) -> str | None:
 CACHE_SUBDIRS = frozenset({
     "character_icons", "connection_log", "console_log", "controller_glyphs", "frpc_log",
     "legacy_v1_read", "lobby_accel_mihomo", "mod_chs_translation", "mod_full_resolve",
-    "mod_icons", "mod_versions", "modinfo_static", "runtime", "steamcmd", "vcredist",
+    "mod_icons", "mod_sounds", "mod_versions", "modinfo_static", "runtime", "steamcmd", "vcredist",
     "world_mod_icons",
 })
 

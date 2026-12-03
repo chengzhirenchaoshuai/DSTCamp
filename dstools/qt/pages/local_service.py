@@ -53,7 +53,7 @@ from dstools.features.local_service.launch_name_check import (
 from dstools.features.local_service.local_save_launch import (
     can_host as _can_launch, local_storage_args, sync_local_save_for_launch,
 )
-from dstools.features.mod import sound_limit
+from dstools.features.mod import sound_limit, sound_registry
 from dstools.features.mod.shardindex import LOCAL_SAVE_RUNNING, ShardIndexError, local_save_play_state
 from dstools.shared.lua_parser import LuaParseError
 from dstools.features.local_service.log_bundle import create_log_bundle
@@ -921,10 +921,11 @@ class _ConnectRow(QWidget):
         self._show_display()
 
 
-def _analyze_sounds(ids, content_root, mods_root, install_dir):
-    """后台统计一个存档的 Mod 音效占用。"""
+def _analyze_sounds(cluster_path, ids, content_root, mods_root, install_dir):
+    """后台统计一个存档的 Mod 音效占用；有相符的开服记录时按记录算。"""
     folders = sound_limit.resolve_mod_folders(ids, content_root, mods_root)
-    return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders)
+    registered = sound_registry.load(cluster_path, sound_registry.fingerprint(cluster_path, folders))
+    return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders, registered)
 
 
 class LocalServicePage(Page):
@@ -2887,7 +2888,24 @@ class LocalServicePage(Page):
             if gen == self._sound_gen:
                 self._sound_check = (key, report)
 
-        run_async(lambda: _analyze_sounds(ids, content_root, mods_root, install_dir), done, lambda _exc: None)
+        run_async(lambda: _analyze_sounds(key[0], ids, content_root, mods_root, install_dir), done, lambda _exc: None)
+
+    def _on_sounds_read(self, proc, mods) -> None:
+        """主世界就绪后读到了各 Mod 登记的音效：按启动时的指纹记下来。加载失败的 Mod 清单不完整，不记。"""
+        failed = {sound_registry.plain_id(mod_id) for mod_id in proc.mods_failed}
+        kept = {mod_id: files for mod_id, files in mods.items() if mod_id not in failed}
+        stamp = proc.sound_fingerprint
+        if not kept or not stamp:
+            return
+
+        def done(_result) -> None:
+            self._refresh_sound_check()
+            self.ctx.mod_sounds_read.emit()
+
+        def error(exc: Exception) -> None:
+            logging.getLogger(__name__).warning("保存 Mod 音效登记清单失败：%s", exc)
+
+        run_async(lambda: sound_registry.save(proc.cluster_path, stamp, kept), done, error)
 
     def _confirm_sound_limit(self, cluster) -> bool:
         """确定会用的音效文件已超过上限：玩家很可能在加载时闪退。只提醒，可以继续启动。"""
@@ -2902,7 +2920,7 @@ class LocalServicePage(Page):
             return True
         choice = dialogs.ask_choice(
             self.window(), t("local.sound_limit_title"),
-            t("local.sound_limit_confirm", low=report.min_files, high=report.max_files, limit=sound_limit.MAX_FILES,
+            t("local.sound_limit_confirm", count=report.files_text(t("mod.sound_range_dash")), limit=sound_limit.MAX_FILES,
               over=report.min_files - sound_limit.MAX_FILES),
             [(t("dlg.cancel_btn"), "cancel"), (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel")
         return choice == "start"
@@ -3263,7 +3281,8 @@ class LocalServicePage(Page):
                                 token_conflict_actions=self._token_conflict_actions,
                                 cluster_procs=lambda c=cluster: self._cluster_procs(c),
                                 unregistered_mods=self._unregistered_failed_mods,
-                                on_fix_unregistered=self._fix_unregistered_mods)
+                                on_fix_unregistered=self._fix_unregistered_mods,
+                                on_sounds_read=self._on_sounds_read)
             self._console_panes[key] = pane
             if str(cluster.path) == (str(self.get_cluster().path) if self.get_cluster() else None):
                 self._add_console_tab(pane, shard.name)
@@ -4089,7 +4108,7 @@ class LocalServicePage(Page):
         def work():
             if sound_data is not None:
                 try:
-                    report = _analyze_sounds(*sound_data[1:])
+                    report = _analyze_sounds(cluster.path, *sound_data[1:])
                     status_lines.extend(sound_limit.log_bundle_lines(report, sound_limit.recent_client_heap_crashes()))
                 except Exception as exc:  # noqa: BLE001 单项信息失败不能让整个日志包生成失败
                     status_lines.append(f"Mod 音效：统计失败（{type(exc).__name__}）")

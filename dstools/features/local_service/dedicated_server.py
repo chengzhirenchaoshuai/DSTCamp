@@ -334,6 +334,7 @@ class ServerProcess:
         # （进程退出后状态变 STOPPED，读取线程仍可能晚一轮送来最后几行）
         self.intentional_shutdown = False
         self.world_ready = False
+        self.sound_fingerprint: str | None = None  # 启动时的 Mod 指纹，主世界就绪后记录音效登记清单用
         # 主世界是否已在 Klei 完成房间注册；没注册过就崩溃时 Klei 端没有
         # 需要释放的房间，不必给令牌打等待标记。
         self.registered = False
@@ -378,6 +379,9 @@ class ServerProcess:
             # 日志读取和服务器启动不能因为诊断预读失败而被阻断；后续仍
             # 可使用服务器实际打印的 modoverrides enabling 行继续判断。
             pass
+        if self.is_master:
+            from dstools.features.mod.sound_registry import launch_fingerprint
+            self.sound_fingerprint = launch_fingerprint(self.cluster_path, self.ugc_directory, self.install_dir)
         bitness = pick_bitness(self.install_dir)  # 位数判断始终用真实安装目录
         bin64_dir = self.bin64_override if self.bin64_override is not None \
             else self.install_dir / _BIN_DIRS[bitness]

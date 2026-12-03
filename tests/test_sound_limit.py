@@ -8,7 +8,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _harness import run  # noqa: E402
 
+from dstools.features.local_service.player_commands import is_query_output
 from dstools.features.mod import sound_limit as sl
+from dstools.features.mod import sound_registry as sr
 
 
 def _fev(events: int, salt: int = 0) -> bytes:
@@ -55,6 +57,41 @@ def test_range_dedupe_and_uncounted():
         assert sl.analyze([], {"a": a}) is None
 
 
+def test_registered_list_replaces_estimate():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        a = _mod(root, "a", {"hidden.fev": _fev(3, 1), "unused.fev": _fev(4, 2)}, "encrypted")
+        b = _mod(root, "b", {"b.fev": _fev(5, 3)}, "encrypted")
+        report = sl.analyze(_base(58, 6000), {"workshop-1": a, "b": b}, {"1": {"hidden.fev"}})
+        # a 按清单算（没登记的排除），b 不在清单里仍是估算
+        assert (report.min_files, report.max_files, report.max_events) == (59, 60, 6008) and report.measured
+
+
+def test_registry_lines_and_fingerprint():
+    command = sr.query_command("0a1b2c3d")
+    reader = sr.RegistryReader("0a1b2c3d")
+    mark = "[00:06:29]: DSTCampS:0a1b2c3d\t"
+    lines = [f'[00:06:29]: RemoteCommandInput: "{command}"', mark + "workshop-12\tsound/A.fev|sound/b.fev\t",
+             mark + "local mod\t\t", mark.replace("0a1b", "ffff") + "workshop-9\tsound/x.fev"]
+    for line in lines + [mark + "END\t"]:
+        assert is_query_output(line)
+        reader.feed(line)
+    assert reader.done and reader.mods == {"12": {"a.fev", "b.fev"}, "local mod": set()}
+    with tempfile.TemporaryDirectory() as tmp:
+        cluster, mod = Path(tmp) / "C", _mod(Path(tmp), "m", {}, "x")
+        overrides = cluster / "Master" / "modoverrides.lua"
+        overrides.parent.mkdir(parents=True)
+        overrides.write_text("return {}", encoding="utf-8")
+        stamp = sr.fingerprint(cluster, {"12": mod})
+        sr.save(cluster, stamp, reader.mods)
+        assert sr.load(cluster, stamp) == reader.mods
+        overrides.write_text("return {1}", encoding="utf-8")  # 设置变了
+        changed = sr.fingerprint(cluster, {"12": mod})
+        assert changed != stamp and sr.load(cluster, changed) is None
+        (mod / "modmain.lua").write_text("updated", encoding="utf-8")  # 版本变了
+        assert sr.fingerprint(cluster, {"12": mod}) != changed
+
+
 def test_warning_levels_at_limits():
     def rep(lo, hi, ev=0):
         return sl.SoundReport(58, 6027, lo, hi, ev)
@@ -64,6 +101,7 @@ def test_warning_levels_at_limits():
     assert rep(129, 129).files_over and not rep(129, 129).files_maybe_over
     assert not rep(60, 60, 7899) and rep(60, 60, 8191).events_near and not rep(60, 60, 8191).events_over
     assert rep(60, 60, 8192).events_over
+    assert rep(130, 130).files_text("～") == "130" and rep(110, 135).files_text("～") == "110～135"
 
 
 def test_crash_judgement_needs_both_code_and_count():

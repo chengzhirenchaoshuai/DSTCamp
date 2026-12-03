@@ -27,6 +27,7 @@ class AppContext(QObject):
     tab_requested = Signal(str)            # 页面请求跳到另一个页签（如"去内网穿透页处理端口映射"）
     workshop_mods_changed = Signal()       # 本机 Workshop Mod 有增减（如启动前一键订阅下载完成），Mod 页据此重新扫描
     server_runtime_changed = Signal()      # 开服程序选项或程序位置变了（本地服务器页发出），Mod 页据此按新的 mods/LuaJIT 刷新
+    mod_sounds_read = Signal()             # 开服后读到了 Mod 音效登记清单（本地服务器页发出），Mod 页据此重新统计
     unsaved_changed = Signal()             # 某页"有未保存改动"的状态变了，主窗口据此给页签加标记
 
     def __init__(self, klei_path: Path | None = None):

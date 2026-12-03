@@ -94,6 +94,7 @@ class _DraftContext:
         self._draft_cluster = draft_cluster
         self.mapping_owner = lambda cluster, shard: None
         self.cluster_config_saved = _NullSignal()
+        self.mod_sounds_read = _NullSignal()
         # 全局令牌池弹窗要标出其他存档正在用的令牌；真实 ctx 的 token_uses 由本地服务器页后装上，调用时再取
         self.token_uses = lambda: real_ctx.token_uses()
 
