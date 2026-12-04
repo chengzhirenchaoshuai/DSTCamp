@@ -945,7 +945,7 @@ BENEATH_WORLD_BELOW_DSTU_SETTINGS: dict[str, ModWorldSetting] = {
 }
 
 
-# workshop-2986194136 == 热带冒险|忒修斯之船（Tropical Adventures），26.09.19
+# workshop-2986194136 == 热带冒险|忒修斯之船（Tropical Adventures），26.09.19（12-02 起版本号写成 9999999，内容未变，旧版将于 2027-01-01 下架并重定向到新版 3815898704）
 # 来源（content/322330/2986194136/）：
 #   - modworldgenmain 导入 main/ta_customize.lua：AddCustomizeGroup 自建 ta_worldgen（世界生成）与
 #     ta_climate（世界设置）两组，条目来自 scripts/datadefs/customization.lua；
@@ -1153,7 +1153,7 @@ MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _IA_SHIPWRECKED_ID: "1.0.65",
     _PORKLAND_ID: "1.0.50",
     _BWB_ID: "0.4.17.3",
-    _TA_ID: "26.09.19",
+    _TA_ID: "9999999",
 }
 
 
