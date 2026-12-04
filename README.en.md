@@ -108,16 +108,37 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.1.0 changes
+## 2.1.1 changes
 
 ### ✨ New features
+
+- Mod sound limit warning: counts the sound files of enabled Mods and warns on the Mods page and before launch when nearing or over the limit (128 files; beyond that players crash while loading into the server, and the server reports nothing).
+
+### ✨ Improvements
+
+- Save corruption prompts gain a "Start Anyway" button, so you can still launch if the check is wrong; automatic crash restart still stops on corruption.
+- The Sakura token can be cleared: leave "Change Token" empty and confirm; existing mappings can still be turned off afterwards.
+
+### 🐞 Fixes
+
+- Some healthy saves were misreported as "save file corrupted" and could not be launched.
+- When the Sakura API errored (such as persistent HTTP 500), mappings stayed on "Loading" and could not be turned off.
+- Sakura's turn-off-mapping prompts described the wrong situation; clicking frpc "Start" without a token did nothing.
+- In the Mod update window, a very long Steam nickname widened the account filter and squeezed the tabs unreadable.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.1.0)</strong></summary>
+
+### 2.1.0
+
+#### ✨ New features
 
 - The Local Server page adds "Network check": it tests how this PC reaches Klei's servers and the current tunnel node, and says whether changing nodes would help; results appear as they come in and can be copied as an image to share in one click.
 - Lolia and Sakura tunnel connect codes use the node IP directly, so players whose PCs cannot resolve the node domain can still connect; this can be turned off in Settings to go back to domains.
 - Lolia's frpc reconnects to the new address automatically when the node changes IP or local DNS stops working; after reopening DSTCamp, an frpc left running from last time is taken over.
 - SteamCMD mode supports unlisted (link-only) Workshop Mods.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - The three connect code rows are named by who uses them: "For You" and "For Friends" when hosting on your own PC, "Server Only" and "For Everyone" on a cloud server; on a cloud server without mapping, the tunnel row is no longer shown.
 - "Collect logs" has a tooltip, and log bundles record the version, each world's status and the connect code status; the console now copies logs per world (such as "Copy Master Log").
@@ -125,13 +146,10 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - The "Microsoft Defender Exclusion" window explains how to trust DSTCamp in third-party antivirus such as 360, Huorong or Avast.
 - In SteamCMD mode, "Subscribe Recommended Mods" is renamed "Download Recommended Mods".
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - With lobby acceleration turned on by mistake or not yet configured, launching reported "Lobby acceleration failed to start"; saves that do not use self-hosted tunneling now simply skip acceleration.
 - Creating a save occasionally failed with "Access denied" (usually antivirus or OneDrive reading the freshly written files).
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.0.1)</strong></summary>
 
 ### 2.0.1
 
