@@ -2485,9 +2485,22 @@ class LocalServicePage(Page):
                            t("local.server_ini_problems", details=details))
         return False
 
+    def _ask_save_damaged(self, text: str, fix_label: str = "") -> str:
+        """存档损坏提示：返回 "fix"（有修复项时）、"anyway"（仍然开服）或 "cancel"。
+        检查可能误判（曾把 ["session_id"]= 写法的正常索引当成损坏），所以只提示风险、不禁止开服。"""
+        choices = [(t("dlg.cancel_btn"), "cancel"), (t("local.save_start_anyway_btn"), "anyway")]
+        if fix_label:
+            choices.append((fix_label, "fix"))
+        choice = dialogs.ask_choice(self.window(), t("local.save_damaged_title"), text, choices,
+                                    default="fix" if fix_label else "cancel", danger_values=("anyway",),
+                                    min_width=dialogs.DIALOG_WIDTHS["lg"])
+        if choice == "anyway":
+            logging.getLogger(__name__).warning("存档检查提示损坏，用户选择仍然开服")
+        return choice
+
     def _check_save_integrity(self, cluster, shards) -> bool:
         """存档索引或最新快照在异常关机时写坏了：索引坏了游戏会不报错直接生成新世界，快照坏了读档报错退出。
-        前者只能拦下让用户从备份恢复；后者可把写坏的快照移走、回退到上一份（规则见 save_integrity）。"""
+        前者可从备份取回索引；后者可把写坏的快照移走、回退到上一份（规则见 save_integrity）。都可选择仍然开服。"""
         problems = save_integrity.find_save_problems([shard.path for shard in shards])
         if not problems:
             return True
@@ -2498,20 +2511,15 @@ class LocalServicePage(Page):
         if any(p.fallback is None for p in corrupt):
             details = "\n".join(t("local.save_snapshot_none_line", shard=p.shard) for p in corrupt
                                 if p.fallback is None)
-            dialogs.show_error(self.window(), t("local.save_damaged_title"),
-                               t("local.save_snapshot_unrecoverable", details=details))
-            return False
+            return self._ask_save_damaged(t("local.save_snapshot_unrecoverable", details=details)) == "anyway"
         dest = save_integrity.quarantine_dir(backup_dir(cluster.path))
         details = "\n".join(t("local.save_snapshot_line", shard=p.shard,
                               bad="、".join(str(slot) for slot in p.bad_slots),
                               good=p.fallback.latest, day=self._day_text(p.fallback.day)) for p in corrupt)
-        choice = dialogs.ask_choice(
-            self.window(), t("local.save_damaged_title"),
-            t("local.save_snapshot_corrupt", details=details, path=str(dest)),
-            [(t("dlg.cancel_btn"), "cancel"), (t("local.save_snapshot_fix_btn"), "fix")],
-            default="fix", min_width=dialogs.DIALOG_WIDTHS["md"])
+        choice = self._ask_save_damaged(t("local.save_snapshot_corrupt", details=details, path=str(dest)),
+                                        t("local.save_snapshot_fix_btn"))
         if choice != "fix":
-            return False
+            return choice == "anyway"
         shard_dirs = {shard.name: shard.path for shard in shards}
         try:
             for problem in corrupt:
@@ -2524,28 +2532,24 @@ class LocalServicePage(Page):
         return self._check_save_integrity(cluster, shards)  # 再查一遍：正常应已无问题，直接放行
 
     def _repair_lost_index(self, cluster, shards, lost) -> bool:
-        """存档索引写坏：每个世界都能从备份取回索引时提供"从备份修复"，否则只能拦下让用户整份恢复备份。"""
+        """存档索引写坏：每个世界都能从备份取回索引时提供"从备份修复"，否则提示用户整份恢复备份；都可仍然开服。"""
         title = t("local.save_damaged_title")
         backups = list_backups(cluster.path)
         repairs = {p.shard: save_integrity.find_index_repair(p, backups) for p in lost}
         if any(repair is None for repair in repairs.values()):
             details = "\n".join(t("local.save_index_lost_line", shard=p.shard, session=p.orphans[0].session_id,
                                   day=self._day_text(p.orphans[0].day)) for p in lost)
-            dialogs.show_error(self.window(), title, t("local.save_index_lost", details=details))
-            return False
+            return self._ask_save_damaged(t("local.save_index_lost", details=details)) == "anyway"
         lines = []
         for repair in repairs.values():
             key = "local.save_index_repair_line_rewritten" if repair.rewritten else "local.save_index_repair_line"
             lines.append(t(key, shard=repair.shard, backup=repair.backup.name, session=repair.session.session_id,
                            day=self._day_text(repair.session.day)))
         dest = save_integrity.quarantine_dir(backup_dir(cluster.path))
-        choice = dialogs.ask_choice(
-            self.window(), title,
-            t("local.save_index_repair", details="\n".join(lines), path=str(dest)),
-            [(t("dlg.cancel_btn"), "cancel"), (t("local.save_index_repair_btn"), "fix")],
-            default="fix", min_width=dialogs.DIALOG_WIDTHS["md"])
+        choice = self._ask_save_damaged(t("local.save_index_repair", details="\n".join(lines), path=str(dest)),
+                                        t("local.save_index_repair_btn"))
         if choice != "fix":
-            return False
+            return choice == "anyway"
         shard_dirs = {shard.name: shard.path for shard in shards}
         try:
             for repair in repairs.values():
