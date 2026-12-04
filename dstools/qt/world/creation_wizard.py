@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QStackedWidget,
+    QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -24,7 +24,6 @@ from dstools.features.cluster_config.config_manager import (
     set_cluster_option, set_shard_option,
 )
 from dstools.features.local_service.dedicated_server import get_documents_dir
-from dstools.features.mod import presets
 from dstools.features.mod.icons import get_mod_icon_path, load_mod_icon_image
 from dstools.features.mod.list_model import build_mod_rows, localize_mod_name, sort_mod_data
 from dstools.features.mod.locations import resolve_mod_open_location
@@ -60,7 +59,7 @@ from dstools.qt import dialogs
 from dstools.qt.mod import client_mods_switch
 from dstools.qt.mod.mod_config_dialog import open_mod_config
 from dstools.qt.mod.mod_panel import ModListPanel
-from dstools.qt.mod.mod_presets_dialogs import SavePresetDialog
+from dstools.qt.mod.mod_presets_dialogs import PresetPickerDialog, SavePresetDialog
 from dstools.qt.pages.server_config import ServerConfigPage
 from dstools.qt.theme import theme
 from dstools.shared.resource_paths import bundled_resource_dir
@@ -188,48 +187,18 @@ class DraftServerPanel(ServerConfigPage):
         }
 
 
-class _LoadPresetDialog(dialogs.Dialog):
+class _LoadPresetDialog(PresetPickerDialog):
     """创建会话专用的配置集选择器——载入只影响当前创建会话的内存状态，不写任何磁盘存档。"""
 
     def __init__(self, wizard: "CreationWizardDialog"):
-        super().__init__(wizard, t("preset.apply_dialog_title"), 420, confirm_text=t("preset.apply_btn"))
+        super().__init__(wizard, 420, t("preset.apply_btn"))
         self.wizard = wizard
-        self._presets = presets.list_presets()
-        self.body.addWidget(self.text_label(t("preset.apply_pick_hint")))
-        self._list = QListWidget()
-        self._list.setMinimumHeight(200)
-        for preset in self._presets:
-            self._list.addItem(f"{preset.name}（{len(preset.mods)}）")
-        if self._presets:
-            self._list.setCurrentRow(0)
-        self.body.addWidget(self._list, 1)
-        # 与 Mod 页载入配置集一致：返回、删除靠左，载入靠右，同一行
-        delete_btn = dialogs.style_button(QPushButton(t("preset.delete_btn")), "danger")
-        delete_btn.setAutoDefault(False)
-        delete_btn.clicked.connect(self._delete)
-        apply_btn = QPushButton(t("preset.apply_btn"))
-        apply_btn.clicked.connect(self.accept_if_valid)
-        apply_btn.setDefault(True)
-        self.add_footer([self.back_button(), delete_btn], [apply_btn])
-
-    def _delete(self) -> None:
-        row = self._list.currentRow()
-        if not 0 <= row < len(self._presets):
-            return
-        preset = self._presets[row]
-        if not dialogs.ask_yes_no(self, t("preset.delete_btn"), t("preset.delete_confirm", name=preset.name), danger=True):
-            return
-        presets.delete_preset(preset.name)
-        self._presets = presets.list_presets()
-        self._list.clear()
-        for item in self._presets:
-            self._list.addItem(f"{item.name}（{len(item.mods)}）")
 
     def accept_if_valid(self) -> None:
-        row = self._list.currentRow()
-        if not 0 <= row < len(self._presets):
+        preset = self.selected_preset()
+        if preset is None:
             return
-        self.wizard._apply_preset_to_session(self._presets[row])
+        self.wizard._apply_preset_to_session(preset)
         self.accept()
 
 

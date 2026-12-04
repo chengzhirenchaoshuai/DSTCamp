@@ -35,6 +35,7 @@ class ModPreset:
     source_platform: str = ""  # 仅展示用（"steam"/"wegame"），不做强制校验
     # "禁用客户端 Mod"开关；None 表示配置集没带它（旧配置集或保存时没勾选），套用时不改存档现状
     client_mods_disabled: bool | None = None
+    description: str = ""  # 用户填写的说明，可为空
 
 
 @dataclass
@@ -75,6 +76,7 @@ def list_presets() -> list[ModPreset]:
             created_at=item.get("created_at", ""),
             source_platform=item.get("source_platform", ""),
             client_mods_disabled=switch if isinstance(switch, bool) else None,
+            description=str(item.get("description") or ""),
         ))
     presets.sort(key=lambda p: p.name)
     return presets
@@ -95,6 +97,8 @@ def _to_raw(preset: ModPreset) -> dict:
     # 没带开关时不写这个键，旧版 DSTCamp 读到的配置集与原来完全一样
     if preset.client_mods_disabled is not None:
         raw["client_mods_disabled"] = preset.client_mods_disabled
+    if preset.description:
+        raw["description"] = preset.description
     return raw
 
 
@@ -111,6 +115,22 @@ def save_preset(preset: ModPreset, overwrite: bool = False) -> bool:
         raw[existing_idx] = entry
     else:
         raw.append(entry)
+    app_settings.set_mod_presets(raw)
+    return True
+
+
+def rename_preset(old_name: str, new_name: str, description: str) -> bool:
+    """改配置集的名称与说明，Mod 内容不变；新名称已被另一个配置集占用或原配置集不存在时返回 False。"""
+    raw = app_settings.get_mod_presets()
+    names = [item.get("name") if isinstance(item, dict) else None for item in raw]
+    if old_name not in names or (new_name != old_name and new_name in names):
+        return False
+    entry = raw[names.index(old_name)]
+    entry["name"] = new_name
+    if description:
+        entry["description"] = description
+    else:
+        entry.pop("description", None)
     app_settings.set_mod_presets(raw)
     return True
 

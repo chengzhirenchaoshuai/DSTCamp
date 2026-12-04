@@ -44,6 +44,31 @@ def test_save_splits_by_category_and_custom_base_resolves():
             raise AssertionError("含文件名非法字符的名称应被拒绝")
 
 
+def test_rename_moves_files_and_keeps_overrides():
+    with TemporaryDirectory() as tmp:
+        user_dir = Path(tmp)
+        folder = user_presets.presets_dir(user_dir)
+        user_presets.save_preset(user_dir, "Old", "", "ENDLESS", "ENDLESS", {"day": "longday"}, {"world_size": "small"})
+        user_presets.save_preset(user_dir, "Other", "", "ENDLESS", "ENDLESS", {}, {})
+        # 与另一个预设同 ID（不分大小写）时拒绝，原文件不动
+        try:
+            user_presets.rename_preset(user_dir, "CUSTOM_OLD", "other", "")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("改成已有预设的名称应被拒绝")
+        assert user_presets.rename_preset(user_dir, "CUSTOM_OLD", "新名字", "很长的说明") == "CUSTOM_新名字"
+        presets = {p.preset_id: p for p in user_presets.list_presets(user_dir)[0]}
+        assert sorted(presets) == ["CUSTOM_OTHER", "CUSTOM_新名字"]
+        renamed = presets["CUSTOM_新名字"]
+        assert (renamed.name, renamed.description) == ("新名字", "很长的说明")
+        assert renamed.settings == {"day": "longday"} and renamed.worldgen == {"world_size": "small"}
+        # 只改大小写时新旧是同一个文件，不能被当成旧文件删掉
+        user_presets.rename_preset(user_dir, "CUSTOM_OTHER", "OTHER", "")
+        assert sorted(p.name for p in folder.iterdir() if "OTHER" in p.name) == ["CUSTOM_OTHER.wgp", "CUSTOM_OTHER.wsp"]
+        assert user_presets.list_presets(user_dir)[0][0].name == "OTHER"
+
+
 def test_apply_skips_unknown_and_retyping_values():
     preset = WorldPreset(location="forest", overrides=[WorldOverride("day", "default"), WorldOverride("autumn", "default")])
     data = page_data.WorldPageData(page_data.STATUS_OK, is_server=True, shard_name="Master",

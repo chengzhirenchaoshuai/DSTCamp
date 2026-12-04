@@ -221,6 +221,40 @@ def save_preset(user_dir: Path, name: str, description: str, settings_base: str,
     return UserPreset(preset_id, name, description, settings_base, worldgen_base, dict(settings), dict(worldgen))
 
 
+def rename_preset(user_dir: Path, preset_id: str, name: str, description: str) -> str:
+    """改自定义预设的名称与说明，返回新 ID。做法与游戏 CustomPresets:MoveCustomPreset 一致：
+    按新名称另存一份，ID 变了再删旧文件。各类别文件原样保留其余字段（baseid、overrides、playstyle 等），
+    只换 name 与 desc。新名称与另一个预设同 ID（不分大小写）时抛 ValueError，不覆盖别人。"""
+    name = validate_name(name)
+    new_id = preset_id_for_name(name)
+    if new_id.upper() != preset_id.upper():
+        existing, _errors = list_presets(user_dir)
+        if any(p.preset_id.upper() == new_id.upper() for p in existing):
+            raise ValueError(f"已经有名为「{name}」的预设")
+    folder = presets_dir(user_dir)
+    moved = []
+    try:
+        for ext in (SETTINGS_EXT, WORLDGEN_EXT):
+            old_path = folder / (file_stem(preset_id) + ext)
+            if not old_path.is_file():
+                continue
+            text, _ = decode_persistent_bytes(old_path.read_bytes())
+            data = parse_lua_table(text, str(old_path))
+            data["name"], data["desc"] = name, description
+            new_path = folder / (file_stem(new_id) + ext)
+            _write_file(new_path, data)
+            moved.append((old_path, new_path))
+        # 全部写完再删旧文件；只改大小写时新旧是同一个文件，不能删
+        for old_path, new_path in moved:
+            if old_path.exists() and not os.path.samefile(old_path, new_path):
+                old_path.unlink()
+    except OSError as exc:
+        raise UserPresetError(f"无法修改预设：{exc}") from exc
+    except Exception as exc:
+        raise UserPresetError(f"无法读取预设 {preset_id}：{exc}") from exc
+    return new_id
+
+
 def delete_preset(user_dir: Path, preset_id: str) -> None:
     folder = presets_dir(user_dir)
     try:

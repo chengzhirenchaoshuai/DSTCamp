@@ -1,8 +1,8 @@
-"""Mod 配置集相关弹窗：保存、套用、套用报告。"""
+"""Mod 配置集相关弹窗：保存、改名与说明、选择配置集、套用报告。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
@@ -25,10 +25,12 @@ class SavePresetDialog(dialogs.Dialog):
         self._checks: dict[str, QCheckBox] = {}
         self.body.addWidget(self.text_label(t("preset.save_name_label"), size_key="FONT_SIZE_SM"))
         self._name_edit_row = QHBoxLayout()
-        from PySide6.QtWidgets import QLineEdit
         self._name_edit = QLineEdit()
         self._name_edit_row.addWidget(self._name_edit)
         self.body.addLayout(self._name_edit_row)
+        self.body.addWidget(self.text_label(t("preset.desc_label"), size_key="FONT_SIZE_SM"))
+        self._desc_edit = QLineEdit()
+        self.body.addWidget(self._desc_edit)
         self.body.addWidget(self.text_label(t("preset.save_select_hint"), size_key="FONT_SIZE_SM"))
 
         # 启用/未启用 mod 列表外面套一圈主题色圆角框，框内底色走主题卡片色；
@@ -105,7 +107,8 @@ class SavePresetDialog(dialogs.Dialog):
         if not selected:
             self._error.setText(t("preset.save_none_selected"))
             return
-        if presets.find_preset(name) and not dialogs.ask_yes_no(
+        existing = presets.find_preset(name)
+        if existing and not dialogs.ask_yes_no(
                 self, t("preset.save_dialog_title"), t("preset.save_overwrite_confirm", name=name), danger=True):
             return
         cluster = self.page.get_cluster()
@@ -115,6 +118,8 @@ class SavePresetDialog(dialogs.Dialog):
         selected.discard(CLIENT_MODS_DISABLED_KEY)
         preset = presets.capture_preset(name, self.page._mod_data, self.page._mod_infos, selected, platform,
                                         client_mods_disabled=switch)
+        # 覆盖已有配置集（常见于更新 Mod 内容）时说明留空就沿用原来的，免得悄悄丢掉；要清空说明用「改名/说明」
+        preset.description = self._desc_edit.text().strip() or (existing.description if existing else "")
         presets.save_preset(preset, overwrite=True)
         dialogs.show_info(self, t("preset.save_dialog_title"), t("preset.save_done", name=name, count=len(selected)))
         self.accept()
@@ -165,45 +170,93 @@ class ApplyReportDialog(dialogs.Dialog):
         self.accept()
 
 
-class ApplyPresetDialog(dialogs.Dialog):
-    """"应用配置集"——选一个已保存的配置集，先弹预览报告，确认了才真正写盘。"""
+class EditPresetDialog(dialogs.Dialog):
+    """修改配置集的名称与说明，Mod 内容不变；新名称被别的配置集占用时就地报错。"""
 
-    def __init__(self, page):
-        super().__init__(page.window(), t("preset.apply_dialog_title"), 460)
-        self.page = page
+    def __init__(self, parent, preset: "presets.ModPreset"):
+        super().__init__(parent, t("preset.edit_dialog_title"), "md")
+        self._preset = preset
+        self.new_name = preset.name
+        self.body.addWidget(self.text_label(t("preset.save_name_label")))
+        self._name_edit = QLineEdit(preset.name)
+        self.body.addWidget(self._name_edit)
+        self.body.addWidget(self.text_label(t("preset.desc_label")))
+        self._desc_edit = QLineEdit(preset.description)
+        self.body.addWidget(self._desc_edit)
+        self._error = self.error_label()
+        self.body.addWidget(self._error)
+        self.add_buttons()
+        self._name_edit.setFocus()
+        self._name_edit.selectAll()
+
+    def accept_if_valid(self) -> None:
+        name = self._name_edit.text().strip()
+        if not name:
+            self._error.setText(t("preset.save_name_empty"))
+            return
+        if not presets.rename_preset(self._preset.name, name, self._desc_edit.text().strip()):
+            self._error.setText(t("preset.name_taken", name=name))
+            return
+        self.new_name = name
+        self.accept()
+
+
+class PresetPickerDialog(dialogs.Dialog):
+    """选择已保存配置集的通用窗口：列表只放名称和 Mod 数，选中项的完整说明在下方自动换行显示；
+    底部返回、删除、改名靠左，主操作靠右。子类实现 accept_if_valid（用 selected_preset() 取选中项）。"""
+
+    def __init__(self, parent, width, confirm_text: str):
+        super().__init__(parent, t("preset.apply_dialog_title"), width)
         self._presets = presets.list_presets()
         self.body.addWidget(self.text_label(t("preset.apply_pick_hint")))
         self._list = QListWidget()
         self._list.setMinimumHeight(220)
         self.body.addWidget(self._list, 1)
-        self._refill()
-        # 底部按钮行："返回""删除"在左、"应用"在右（与世界设置的套用预设一致）
+        self._detail = self.text_label("", muted=True)
+        self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.addWidget(self._detail)
+        self._list.currentRowChanged.connect(self._show_detail)
         delete_btn = dialogs.style_button(QPushButton(t("preset.delete_btn")), "danger")
         delete_btn.setAutoDefault(False)
         delete_btn.clicked.connect(self._delete)
-        apply_btn = QPushButton(t("preset.apply_btn"))
+        edit_btn = dialogs.style_button(QPushButton(t("preset.edit_btn")), "secondary")
+        edit_btn.setAutoDefault(False)
+        edit_btn.clicked.connect(self._edit)
+        apply_btn = QPushButton(confirm_text)
         apply_btn.clicked.connect(self.accept_if_valid)
         apply_btn.setDefault(True)
-        self.add_footer([self.back_button(), delete_btn], [apply_btn])
+        self.add_footer([self.back_button(), delete_btn, edit_btn], [apply_btn])
+        self._refill()
 
-    def _refill(self) -> None:
+    def _refill(self, select_name: str = "") -> None:
         self._list.clear()
+        self._detail.setText("")
         if not self._presets:
             item = QListWidgetItem(t("preset.apply_none"))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self._list.addItem(item)
             return
         for preset in self._presets:
-            self._list.addItem(f"{preset.name}  ({len(preset.mods)})")
+            item = QListWidgetItem(f"{preset.name}  ({len(preset.mods)})")
+            item.setToolTip(preset.description)
+            self._list.addItem(item)
+        names = [p.name for p in self._presets]
+        self._list.setCurrentRow(names.index(select_name) if select_name in names else 0)
 
-    def _selected_preset(self):
+    def _show_detail(self, row: int) -> None:
+        if 0 <= row < len(self._presets):
+            preset = self._presets[row]
+            description = preset.description or t("preset.no_description")
+            self._detail.setText(f"{description}\n{t('preset.detail_count', count=len(preset.mods))}")
+
+    def selected_preset(self):
         row = self._list.currentRow()
         if row < 0 or row >= len(self._presets):
             return None
         return self._presets[row]
 
     def _delete(self) -> None:
-        preset = self._selected_preset()
+        preset = self.selected_preset()
         if preset is None:
             return
         if not dialogs.ask_yes_no(self, t("preset.delete_btn"), t("preset.delete_confirm", name=preset.name), danger=True):
@@ -212,8 +265,25 @@ class ApplyPresetDialog(dialogs.Dialog):
         self._presets = presets.list_presets()
         self._refill()
 
+    def _edit(self) -> None:
+        preset = self.selected_preset()
+        if preset is None:
+            return
+        dialog = EditPresetDialog(self, preset)
+        if dialog.exec():
+            self._presets = presets.list_presets()
+            self._refill(dialog.new_name)
+
+
+class ApplyPresetDialog(PresetPickerDialog):
+    """"应用配置集"——选一个已保存的配置集，先弹预览报告，确认了才真正写盘。"""
+
+    def __init__(self, page):
+        super().__init__(page.window(), 460, t("preset.apply_btn"))
+        self.page = page
+
     def accept_if_valid(self) -> None:
-        preset = self._selected_preset()
+        preset = self.selected_preset()
         if preset is None:
             return
         cluster = self.page.get_cluster()
