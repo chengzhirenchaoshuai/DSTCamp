@@ -47,6 +47,11 @@ def test_index_lost_and_fresh_states() -> None:
         # 索引正常指向这个会话：没有问题
         _index(shard, _index_for(OLD))
         assert si.check_shard(shard) is None
+        # 键写成 ["session_id"]= 的索引同样认得（曾被误报写坏），改指会话时保留这种写法
+        bracket = _index_for(OLD).replace(b"session_id=", b'["session_id"]=')
+        _index(shard, bracket)
+        assert si.check_shard(shard) is None
+        assert si.with_session_id(bracket, NEW) == bracket.replace(OLD.encode(), NEW.encode())
         # 索引指向的会话没有快照、另一个会话有：同样会生成新世界
         (sessions / NEW).mkdir()
         _index(shard, _index_for(NEW))

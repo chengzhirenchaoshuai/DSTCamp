@@ -26,7 +26,8 @@ _HEADER_LEN = 11
 _PLAIN_HEADER = b"KLEI     1 "
 _ENCODED_FLAG = b"D"
 _KEY = "enabled_mods"
-_SESSION_ID_RE = re.compile(r'session_id\s*=\s*"[0-9A-Fa-f]*"')
+# 键有 session_id= 与 ["session_id"]= 两种写法（用户存档里两种都见过），都要认；分组 1 为会话 ID
+SESSION_ID_RE = re.compile(r'(?:\[\s*"session_id"\s*\]|\bsession_id)\s*=\s*"([0-9A-Fa-f]*)"')
 
 # 几个 Mod 往客户端 Mod 列表注入的"仅服务端"代理名 -> 本体的工坊文件夹名。这些本体是客户端模组，游戏开服界面
 # 不让勾进服务器模组，于是 Mod 自己注册一个硬盘上不存在的虚拟服务器模组占位：开服时钩子把代理名换回本体名，
@@ -169,13 +170,15 @@ def with_session_id(raw: bytes, session_id: str, source: str = "shardindex") -> 
         raise ShardIndexError(f"会话 ID 格式不对：{session_id}")
     text = raw[_HEADER_LEN:].decode("utf-8")
     before = parse_lua_table(text, source)
-    value = f'session_id="{session_id}"'
-    new_text, count = _SESSION_ID_RE.subn(value, text)
-    if count == 0:
+    matches = list(SESSION_ID_RE.finditer(text))
+    if not matches:
         brace = _top_level_open_brace(text)
-        new_text = text[:brace + 1] + f"\n  {value}," + text[brace + 1:]
-    elif count > 1:
+        new_text = text[:brace + 1] + f'\n  session_id="{session_id}",' + text[brace + 1:]
+    elif len(matches) > 1:
         raise ShardIndexError("shardindex 里有多处 session_id，不能确定改哪一处")
+    else:
+        # 只换引号里的值，键的写法保持原样
+        new_text = text[:matches[0].start(1)] + session_id + text[matches[0].end(1):]
     after = parse_lua_table(new_text, source)
     before.pop("session_id", None)
     if after.pop("session_id", None) != session_id or before != after:

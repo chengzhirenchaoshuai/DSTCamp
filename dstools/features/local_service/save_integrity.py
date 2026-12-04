@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,14 +19,13 @@ from pathlib import Path
 import zipfile
 
 from dstools.features.mod.shardindex import (
-    ShardIndexError, decode_persistent_bytes, with_session_id, write_bytes_atomic,
+    SESSION_ID_RE, ShardIndexError, decode_persistent_bytes, with_session_id, write_bytes_atomic,
 )
 from dstools.shared.lua_parser import parse_lua_file
 
 INDEX_LOST = "index_lost"              # 索引读不出，开服会静默生成新世界
 SNAPSHOT_CORRUPT = "snapshot_corrupt"  # 最新快照是空的，读档报错退出
 
-_SESSION_ID_RE = re.compile(r'session_id\s*=\s*"([0-9A-Fa-f]+)"')
 _PROBE_BYTES = 4096  # 判断"全是 NUL"只看开头：写坏的文件从头就是 NUL，整份读 4 MB 没必要
 
 
@@ -109,8 +107,8 @@ def session_id_from_bytes(raw: bytes) -> str | None:
         text, _encoded = decode_persistent_bytes(raw)
     except (ShardIndexError, UnicodeDecodeError):
         return None
-    match = _SESSION_ID_RE.search(text)
-    return match.group(1) if match else None
+    match = SESSION_ID_RE.search(text)
+    return match.group(1) if match and match.group(1) else None
 
 
 def check_shard(shard_dir: Path) -> SaveProblem | None:
