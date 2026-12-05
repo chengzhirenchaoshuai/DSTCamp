@@ -1215,6 +1215,10 @@ STRINGS = {
         "world.preset_editor_save_btn": "保存预设",
         "world.preset_editor_discard_confirm": "修改还没有保存，确定要关闭吗？",
         "world.playstyle_label": "游戏风格：{name}",
+        "world.playstyle_icon_label": "预设图标：",
+        "world.playstyle_auto": "跟随世界设置（{name}）",
+        "world.playstyle_icon_tip": "游戏预设列表里显示的风格图标。默认按世界设置算出（与游戏保存预设时一致），"
+                                    "也可以手动指定；只影响图标，不改动任何设置。在游戏里重新保存这个预设会按世界设置重算。",
         "world.preset_no_description": "（没有说明）",
         "world.preset_applied": "已套用预设「{name}」，改了 {count} 项。确认无误后点「保存世界设置」写入。",
         "world.preset_applied_skipped": "\n\n有 {count} 项这个世界不支持或无法在这里修改，已跳过：{keys}",
@@ -3439,6 +3443,11 @@ STRINGS = {
         "world.preset_editor_save_btn": "Save Preset",
         "world.preset_editor_discard_confirm": "You have unsaved changes. Close anyway?",
         "world.playstyle_label": "Playstyle: {name}",
+        "world.playstyle_icon_label": "Preset icon:",
+        "world.playstyle_auto": "Follow world settings ({name})",
+        "world.playstyle_icon_tip": "The playstyle icon shown in the game's preset list. By default it follows the world "
+                                    "settings (as the game does when saving a preset); you can pick one manually. Only the "
+                                    "icon changes, no setting. Re-saving the preset in game recalculates it from the settings.",
         "world.preset_no_description": "(No description)",
         "world.preset_applied": "Applied preset \"{name}\" ({count} changes). Review, then click \"Save World Settings\" to write it.",
         "world.preset_applied_skipped": "\n\n{count} settings are not supported by this world or can't be changed here and were skipped: {keys}",

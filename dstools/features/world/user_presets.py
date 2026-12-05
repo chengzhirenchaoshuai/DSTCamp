@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dstools.features.mod.shardindex import _PLAIN_HEADER, decode_persistent_bytes
-from dstools.features.world.builtin_presets import calc_playstyle
+from dstools.features.world.builtin_presets import PLAYSTYLE_DEFS, calc_playstyle
 from dstools.features.world.categories import get_setting_info
 from dstools.features.world.location_profiles import ALL_MOD_LOCATIONS, CAVE_LOCATION, FOREST_LOCATION
 from dstools.features.world.location_profiles import get_location_definition
@@ -26,6 +26,7 @@ PRESET_PREFIX = "CUSTOM_"
 SETTINGS_EXT = ".wsp"
 WORLDGEN_EXT = ".wgp"
 _VERSION = 1
+PLAYSTYLE_IDS = tuple(playstyle_id for playstyle_id, *_rest in PLAYSTYLE_DEFS)
 
 # 游戏自带预设所属的世界类型（scripts/map/levels/forest.lua、caves.lua 中的 AddSettingsPreset/AddWorldGenLevel）
 _OFFICIAL_BASE_LOCATIONS = {
@@ -229,12 +230,15 @@ def save_preset(user_dir: Path, name: str, description: str, settings_base: str,
 
 
 def update_preset(user_dir: Path, preset_id: str, name: str, description: str,
-                  settings: dict | None = None, worldgen: dict | None = None) -> str:
+                  settings: dict | None = None, worldgen: dict | None = None, playstyle: str | None = None) -> str:
     """修改已有自定义预设的名称、说明，以及（给出时）世界设置/世界生成取值，返回新 ID。改名做法与游戏
     CustomPresets:MoveCustomPreset 一致：按新名称另存一份，ID 变了再删旧文件。各类别文件只改这几项，其余字段
-    （baseid、version 等）原样保留；改了世界设置就按新取值重算 .wsp 的 playstyle。新名称与另一个预设同 ID
-    （不分大小写）时抛 ValueError，不覆盖别人。"""
+    （baseid、version 等）原样保留；改了世界设置就按新取值重算 .wsp 的 playstyle。给出 playstyle 时改为写入这个
+    风格（用户手选的图标；游戏读取时原样使用、不重算）。新名称与另一个预设同 ID（不分大小写）时抛 ValueError，
+    不覆盖别人。"""
     name = validate_name(name)
+    if playstyle is not None and playstyle not in PLAYSTYLE_IDS:
+        raise ValueError(f"未知的游戏风格：{playstyle}")
     new_id = preset_id_for_name(name)
     if new_id.upper() != preset_id.upper():
         existing, _errors = list_presets(user_dir)
@@ -254,6 +258,8 @@ def update_preset(user_dir: Path, preset_id: str, name: str, description: str,
                 data["overrides"] = dict(overrides)
                 if ext == SETTINGS_EXT:
                     data["playstyle"] = calc_playstyle(overrides)
+            if ext == SETTINGS_EXT and playstyle is not None:
+                data["playstyle"] = playstyle
             new_path = folder / (file_stem(new_id) + ext)
             _write_file(new_path, data)
             moved.append((old_path, new_path))

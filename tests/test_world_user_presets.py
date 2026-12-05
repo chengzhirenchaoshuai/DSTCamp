@@ -68,6 +68,11 @@ def test_update_renames_files_and_recalcs_playstyle():
         user_presets.update_preset(user_dir, "CUSTOM_新名字", "新名字", "", settings={"day": "onlynight"})
         renamed = next(p for p in user_presets.list_presets(user_dir)[0] if p.name == "新名字")
         assert renamed.playstyle == "lightsout" and renamed.worldgen == {"world_size": "small"}
+        # 手选的图标优先于按世界设置算出的风格
+        user_presets.update_preset(user_dir, "CUSTOM_新名字", "新名字", "", settings={"day": "onlynight"},
+                                   playstyle="relaxed")
+        renamed = next(p for p in user_presets.list_presets(user_dir)[0] if p.name == "新名字")
+        assert renamed.playstyle == "relaxed"
         # 只改大小写时新旧是同一个文件，不能被当成旧文件删掉
         user_presets.update_preset(user_dir, "CUSTOM_OTHER", "OTHER", "")
         assert sorted(p.name for p in folder.iterdir() if "OTHER" in p.name) == ["CUSTOM_OTHER.wgp", "CUSTOM_OTHER.wsp"]

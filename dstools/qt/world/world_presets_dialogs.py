@@ -18,7 +18,8 @@ from dstools.qt.theme import theme
 _ITEM_PAD_Y = 4
 _ITEM_PAD_X = 6
 _ITEM_EXTRA = 3
-_ITEM_ICON = 28  # 列表里游戏风格图标的逻辑尺寸
+_ITEM_ICON = 40  # 列表里游戏风格图标的逻辑尺寸
+_ITEM_ROW_EXTRA = 6  # 带图标的行再额外加高一些，图标上下不顶边
 
 
 def _playstyle_icon(playstyle_id: str | None) -> QIcon | None:
@@ -31,7 +32,7 @@ def _setup_icon_list(widget: QListWidget) -> int:
     """给列表设好图标尺寸，返回显式行高（同时容纳文字与图标，原因见 ApplyWorldPresetDialog._reload）。"""
     widget.setIconSize(QSize(_ITEM_ICON, _ITEM_ICON))
     metrics = QFontMetrics(widget.font())
-    return max(metrics.height(), _ITEM_ICON) + 2 * _ITEM_PAD_Y + _ITEM_EXTRA
+    return max(metrics.height(), _ITEM_ICON) + 2 * _ITEM_PAD_Y + _ITEM_EXTRA + _ITEM_ROW_EXTRA
 
 
 def _add_item(widget: QListWidget, text: str, icon: QIcon | None, row_height: int, tooltip: str = "") -> None:
@@ -102,7 +103,7 @@ class ApplyWorldPresetDialog(dialogs.Dialog):
         self._presets: list[user_presets.UserPreset] = []
         self.body.addWidget(self.text_label(t("world.preset_apply_hint", location=location_label)))
         self._list = QListWidget()
-        self._list.setMinimumHeight(220)
+        self._list.setMinimumHeight(280)
         self.body.addWidget(self._list, 1)
         # 说明可能很长，列表里只放名称，选中项的完整说明在这里自动换行显示
         self._desc = self.text_label("", muted=True)
@@ -203,7 +204,7 @@ class BuiltinSettingsPresetDialog(dialogs.Dialog):
         self._presets = builtin_presets.presets_for_location(location)
         self.body.addWidget(self.text_label(t("world.builtin_preset_hint", location=location_label)))
         self._list = QListWidget()
-        self._list.setMinimumHeight(220)
+        self._list.setMinimumHeight(280)
         self.body.addWidget(self._list, 1)
         self._desc = self.text_label("", muted=True)
         self.body.addWidget(self._desc)
