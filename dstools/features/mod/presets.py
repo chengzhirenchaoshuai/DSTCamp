@@ -119,18 +119,14 @@ def save_preset(preset: ModPreset, overwrite: bool = False) -> bool:
     return True
 
 
-def rename_preset(old_name: str, new_name: str, description: str) -> bool:
-    """改配置集的名称与说明，Mod 内容不变；新名称已被另一个配置集占用或原配置集不存在时返回 False。"""
+def replace_preset(old_name: str, preset: ModPreset) -> bool:
+    """用 preset 原位替换名为 old_name 的配置集（可同时改名）；原配置集不存在或新名称已被另一个配置集
+    占用时返回 False，不改动任何配置集。"""
     raw = app_settings.get_mod_presets()
     names = [item.get("name") if isinstance(item, dict) else None for item in raw]
-    if old_name not in names or (new_name != old_name and new_name in names):
+    if old_name not in names or (preset.name != old_name and preset.name in names):
         return False
-    entry = raw[names.index(old_name)]
-    entry["name"] = new_name
-    if description:
-        entry["description"] = description
-    else:
-        entry.pop("description", None)
+    raw[names.index(old_name)] = _to_raw(preset)
     app_settings.set_mod_presets(raw)
     return True
 
@@ -164,6 +160,29 @@ def capture_preset(name: str, mod_data: dict, mod_infos: dict, selected_ids: set
     return ModPreset(name=name, mods=mods,
                       created_at=datetime.now().isoformat(timespec="seconds"),
                       source_platform=source_platform, client_mods_disabled=client_mods_disabled)
+
+
+def build_edited_preset(original: ModPreset, name: str, description: str, mod_data: dict, mod_infos: dict,
+                        client_mods_disabled: bool) -> ModPreset:
+    """「编辑配置集」窗口的结果：mod_data 是编辑窗口里列出的全部 Mod（含配置集里本机没装的）。
+
+    - 列表里启用的 Mod：按当前配置写入（与 capture_preset 一样按 Mod 声明的选项过滤）；
+    - 原配置集里"带配置但不启用"的条目，编辑后仍未启用：原样保留；
+    - 原本启用、在列表里被关掉的：移除；
+    - 不在 mod_data 里的条目（如重新扫描后不再列出的未安装 Mod）：原样保留，不能因为没列出就丢掉；
+    - "禁用客户端 Mod"开关：原配置集没带它且编辑后仍是关闭，就继续不带。
+    """
+    enabled = {wid for wid, mod in mod_data.items() if mod.enabled}
+    switch = client_mods_disabled if (original.client_mods_disabled is not None or client_mods_disabled) else None
+    edited = capture_preset(name, mod_data, mod_infos, enabled, original.source_platform,
+                            client_mods_disabled=switch)
+    for wid, entry in original.mods.items():
+        if wid in edited.mods:
+            continue
+        if wid not in mod_data or (isinstance(entry, dict) and not entry.get("enabled", True)):
+            edited.mods[wid] = entry
+    edited.description = description
+    return edited
 
 
 def _is_freeform_option(opt) -> bool:

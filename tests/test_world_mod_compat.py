@@ -56,6 +56,7 @@ from dstools.features.world.reader import WorldOverride, WorldPreset  # noqa: E4
 from dstools.features.world.view_model import build_world_view_model  # noqa: E402
 from dstools.features.mod.parser import parse_modinfo  # noqa: E402
 from dstools.features.mod.presets import ModPreset  # noqa: E402
+from dstools.qt.mod.mod_session_panel import ModSessionPanel  # noqa: E402
 from dstools.qt.world.creation_wizard import CreationWizardDialog  # noqa: E402
 from dstools.qt.pages.mod import ModPage  # noqa: E402
 from dstools.features.cluster_config.config_manager import load_shard_config  # noqa: E402
@@ -546,10 +547,12 @@ class _LabelProbe:
         self.value = value
 
 
-def _dependency_wizard() -> CreationWizardDialog:
-    tab = CreationWizardDialog.__new__(CreationWizardDialog)
-    tab._status_label = _LabelProbe()
-    tab._selected_mod_ids = {f"workshop-{IA_SHIPWRECKED_MOD_ID}"}
+def _dependency_wizard() -> ModSessionPanel:
+    """创建向导 Mod 页签的依赖检查（实现在它用的 ModSessionPanel 里）。"""
+    tab = ModSessionPanel.__new__(ModSessionPanel)
+    tab.window = lambda: None
+    tab.status_message = SimpleNamespace(emit=_LabelProbe().setText)
+    tab.selected_ids = {f"workshop-{IA_SHIPWRECKED_MOD_ID}"}
     tab._mod_data = {
         f"workshop-{IA_SHIPWRECKED_MOD_ID}": ModEntry(
             workshop_id=f"workshop-{IA_SHIPWRECKED_MOD_ID}", enabled=True,
@@ -585,22 +588,22 @@ def _main_mod_dependency_page() -> ModPage:
 def test_creation_dependency_confirmation() -> None:
     accepted = _dependency_wizard()
     with patch(
-        "dstools.qt.world.creation_wizard.dialogs.ask_yes_no", return_value=True,
+        "dstools.qt.mod.mod_session_panel.dialogs.ask_yes_no", return_value=True,
     ) as confirm:
         assert accepted._ensure_mod_dependencies(show_dialog=True)
     confirm.assert_called_once()
     core_key = f"workshop-{IA_CORE_MOD_ID}"
     child_key = f"workshop-{IA_SHIPWRECKED_MOD_ID}"
     assert accepted._mod_data[core_key].enabled
-    assert core_key in accepted._selected_mod_ids
+    assert core_key in accepted.selected_ids
 
     declined = _dependency_wizard()
     with patch(
-        "dstools.qt.world.creation_wizard.dialogs.ask_yes_no", return_value=False,
+        "dstools.qt.mod.mod_session_panel.dialogs.ask_yes_no", return_value=False,
     ):
         assert not declined._ensure_mod_dependencies(show_dialog=True)
     assert not declined._mod_data[child_key].enabled
-    assert child_key not in declined._selected_mod_ids
+    assert child_key not in declined.selected_ids
     assert not declined._mod_data[core_key].enabled
 
 
@@ -667,17 +670,15 @@ def test_pending_mod_world_preview() -> None:
 
 def test_creation_preset_apply_refreshes_mod_list() -> None:
     refreshed = []
-    statuses = []
-    tab = CreationWizardDialog.__new__(CreationWizardDialog)
-    tab._mod_overrides = {}
-    tab._selected_mod_ids = set()
+    tab = ModSessionPanel.__new__(ModSessionPanel)
+    tab._keep_missing = False
+    tab.overrides = {}
+    tab.selected_ids = set()
     tab._mod_data = {
         "workshop-123": ModEntry(workshop_id="workshop-123", enabled=False),
     }
-    tab._initialized_pages = set()
     tab._ensure_mod_dependencies = lambda show_dialog: True
-    tab._scan_installed_mods = lambda force=False: refreshed.append(force)
-    tab._status_label = SimpleNamespace(setText=statuses.append)
+    tab.scan = lambda force=False: refreshed.append(force)
     preset = ModPreset(
         name="启用测试",
         mods={
@@ -688,13 +689,12 @@ def test_creation_preset_apply_refreshes_mod_list() -> None:
         },
     )
 
-    tab._apply_preset_to_session(preset)
+    tab.load_state(preset.mods, bool(preset.client_mods_disabled))
 
-    assert tab._selected_mod_ids == {"workshop-123"}
+    assert tab.selected_ids == {"workshop-123"}
     assert tab._mod_data["workshop-123"].enabled is True
     assert tab._mod_data["workshop-123"].configuration_options == {"mode": "hard"}
     assert refreshed == [False]
-    assert statuses == ["已载入 Mod 配置集：启用测试"]
 
 
 def test_creation_matrix() -> None:

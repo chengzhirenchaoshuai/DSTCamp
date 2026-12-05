@@ -1,18 +1,16 @@
 """创建服务器存档向导。
 
 三个子页签复用主页组件：服务器配置用 ServerConfigPage（草稿存档在临时目录）、世界设置用 WorldPanel、
-Mod 用 ModListPanel 与配置弹窗。
+Mod 用 ModSessionPanel（与「编辑配置集」窗口共用）。
 """
 
 import copy
-import os
 from ctypes import wintypes
-import webbrowser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
@@ -24,19 +22,10 @@ from dstools.features.cluster_config.config_manager import (
     set_cluster_option, set_shard_option,
 )
 from dstools.features.local_service.dedicated_server import get_documents_dir
-from dstools.features.mod.icons import get_mod_icon_path, load_mod_icon_image
-from dstools.features.mod.list_model import build_mod_rows, localize_mod_name, sort_mod_data
-from dstools.features.mod.locations import resolve_mod_open_location
-from dstools.features.mod.manager import CLIENT_MODS_DISABLED_KEY
-from dstools.features.mod.parser import (
-    engine_folder_name, find_mod_folder, list_installed_mod_ids, parse_modinfo, resolve_wegame_client_mods_dir,
-    split_installed_mod_counts,
-)
 from dstools.features.save_browser.cluster_copy import suggest_new_cluster_name
 from dstools.features.world import builtin_presets, creation, defaults, user_presets
 from dstools.features.world.location_profiles import (
-    CAVES_SHARD, DEPENDENCY_MOD_NAMES, MASTER_SHARD, MOD_HARD_DEPENDENCIES, dependency_label,
-    dependent_mod_ids, find_mod_key, get_location_definition, resolve_world_location_profile,
+    CAVES_SHARD, MASTER_SHARD, get_location_definition, resolve_world_location_profile,
     three_worlds_layout_available,
 )
 from dstools.features.world.mod_settings import (
@@ -46,8 +35,7 @@ from dstools.features.world.reader import WorldOverride, WorldPreset
 from dstools.features.world.value_sets import get_value_set, typed_override_value
 from dstools.features.world.view_model import build_world_view_model
 from dstools.i18n import t
-from dstools.models import Cluster, ModEntry, Platform, SaveSource, Shard
-from dstools.shared import app_settings
+from dstools.models import Cluster, Platform, SaveSource, Shard
 from dstools.shared.cluster_names import validate_cluster_folder_name
 from dstools.shared.discovery import find_klei_root
 from dstools.shared.server_ports import (
@@ -56,15 +44,12 @@ from dstools.shared.server_ports import (
 )
 from dstools.shared.token_manager import read_token
 from dstools.qt import dialogs
-from dstools.qt.mod import client_mods_switch
-from dstools.qt.mod.mod_config_dialog import open_mod_config
-from dstools.qt.mod.mod_panel import ModListPanel
+from dstools.qt.mod.mod_session_panel import ModSessionPanel
 from dstools.qt.mod.mod_presets_dialogs import PresetPickerDialog, SavePresetDialog
 from dstools.qt.pages.server_config import ServerConfigPage
 from dstools.qt.theme import theme
 from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.steam_discovery import read_steam_persona_name
-from dstools.qt.threads import run_async
 from dstools.qt.widgets import PillTabBar, ShardCombo, TitleButton, resize_border_result
 from dstools.qt.world.world_panel import WorldPanel
 from dstools.qt.world.world_presets_dialogs import (
@@ -191,7 +176,7 @@ class _LoadPresetDialog(PresetPickerDialog):
     """创建会话专用的配置集选择器——载入只影响当前创建会话的内存状态，不写任何磁盘存档。"""
 
     def __init__(self, wizard: "CreationWizardDialog"):
-        super().__init__(wizard, 420, t("preset.apply_btn"))
+        super().__init__(wizard, wizard.ctx, 420, t("preset.apply_btn"))
         self.wizard = wizard
 
     def accept_if_valid(self) -> None:
@@ -279,22 +264,6 @@ class CreationWizardDialog(QDialog):
         self._server_root: Path | None = None
         self._created_path: Path | None = None
         self._launch_requested = False
-        self._selected_mod_ids: set[str] = set()
-        self._mod_overrides: dict[str, dict] = {}
-        # "禁用客户端 Mod"开关（新世界都是服务器存档，开关有效）；_mod_sort_* 是上次排序时的快照，
-        # 用来定开关行在列表里的位置，切换时不跳动
-        self._client_mods_disabled = False
-        self._client_mods_sort_enabled = False
-        self._mod_sort_enabled_ids: frozenset = frozenset()
-        self._mod_data: dict[str, ModEntry] = {}
-        self._mod_infos: dict = {}
-        self._mod_paths: dict = {}
-        self._icon_imgs: dict = {}
-        self._full_resolved_cache: dict = {}
-        self._mod_scan_running = False
-        self._mod_scan_generation = 0
-        self._mod_scan_platform = Platform.STEAM
-        self._mod_scan_client_mods_dir = None
         self._initialized_pages: set[str] = set()
         self._world_stale = False
         self._world_sub_tab = "rules"
@@ -351,6 +320,14 @@ class CreationWizardDialog(QDialog):
         bottom.addStretch()
         root.addLayout(bottom)
 
+        self._mod_session = ModSessionPanel(
+            ctx, t("world.creation_filter_desc_enabled"), t("world.creation_filter_desc_all"))
+        self._mod_session.changed.connect(self._on_mods_changed)
+        self._mod_session.config_changed.connect(self._on_mod_config_changed)
+        self._mod_session.status_message.connect(self._status_label.setText)
+        self._mod_session.scan_running_changed.connect(lambda running: self._create_btn.setEnabled(not running))
+        self._mod_session.world_icons_changed.connect(self._on_mod_world_icons)
+
         self._ensure_page("server")
 
     # ── 页签懒加载 ──────────────────────────────────────────────────────
@@ -364,7 +341,7 @@ class CreationWizardDialog(QDialog):
         elif key == "world":
             self._render_world()
         elif key == "mod":
-            self._render_list()
+            self._mod_session._render_list()
 
     def _ensure_page(self, key: str) -> None:
         if key in self._initialized_pages:
@@ -691,7 +668,7 @@ class CreationWizardDialog(QDialog):
             if missing:
                 apply_profile_defaults = True
 
-            profile = resolve_world_location_profile(self._selected_mod_ids)
+            profile = resolve_world_location_profile(self._mod_session.selected_ids)
             profile_changed = profile.effective_mod_ids != self._world_profile.effective_mod_ids
             self._world_profile = profile
             self._three_worlds_btn.setVisible(three_worlds_layout_available(profile.effective_mod_ids))
@@ -855,54 +832,7 @@ class CreationWizardDialog(QDialog):
     # ── Mod 子页签 ──────────────────────────────────────────────────────
     def _build_mod_tab(self) -> None:
         layout = QVBoxLayout(self._mod_page)
-        filter_row = QHBoxLayout()
-        filter_row.addWidget(QLabel(t("world.creation_search_mod")))
-        self._mod_filter_edit = QLineEdit()
-        # 固定宽度：QLineEdit 默认横向可伸缩，右侧扫描状态文字变长/变短时会挤压
-        # 搜索框，连带后面的筛选页签和按钮一起左右移动。
-        self._mod_filter_edit.setFixedWidth(220)
-        self._mod_filter_edit.textChanged.connect(lambda _t: self._render_list())
-        filter_row.addWidget(self._mod_filter_edit)
-        self._mod_filter_tabs = PillTabBar(
-            [t(f"mod.show_{show}") for show in self._MOD_FILTER_SHOWS],
-            # 间距参数跟主页面 Mod 管理的同一排筛选页签一致（qt/pages/mod.py）。
-            height=32, pill_height=24, font_size_key="FONT_SIZE_SM", gap=2, pad=12, margin=6)
-        # 每个筛选列出哪些 Mod，鼠标停在页签上时显示；"全部""已启用"在向导里含义与主页面不同，用向导自己的说明
-        self._mod_filter_tabs.set_tooltips([
-            t(f"world.creation_filter_desc_{show}" if show in ("all", "enabled") else f"mod.filter_desc_{show}")
-            for show in self._MOD_FILTER_SHOWS])
-        self._mod_filter_tabs.current_changed.connect(lambda _i: self._render_list())
-        filter_row.addWidget(self._mod_filter_tabs)
-        rescan_btn = QPushButton(t("world.creation_rescan"))
-        rescan_btn.clicked.connect(lambda: self._scan_installed_mods(force=True))
-        filter_row.addWidget(rescan_btn)
-        # 列表列数切换（1/2/3 列），跟主页面 Mod 管理共用同一个设置。放在扫描状态文字前面，
-        # 避免状态文字长短变化时带着它左右移动。
-        self._mod_column_choices = app_settings.MOD_LIST_COLUMN_CHOICES
-        self._mod_columns_tabs = PillTabBar(
-            [t("mod.columns_option", count=n) for n in self._mod_column_choices],
-            height=32, pill_height=24, font_size_key="FONT_SIZE_SM", gap=2, pad=12, uniform_width=True)
-        self._mod_columns_tabs.setToolTip(t("mod.columns_hint"))
-        mod_columns = app_settings.get_mod_list_columns()
-        self._mod_columns_tabs.set_current_index(self._mod_column_choices.index(mod_columns))
-        self._mod_columns_tabs.current_changed.connect(self._on_mod_columns_changed)
-        filter_row.addWidget(self._mod_columns_tabs)
-        filter_row.addStretch()
-        self._mod_scan_status_label = QLabel("")
-        self._mod_scan_status_label.setProperty("muted", True)
-        filter_row.addWidget(self._mod_scan_status_label)
-        layout.addLayout(filter_row)
-
-        self._mod_list_panel = ModListPanel()
-        self._mod_list_panel.toggle_requested.connect(self._toggle_mod)
-        self._mod_list_panel.config_requested.connect(self._open_mod_config)
-        self._mod_list_panel.link_requested.connect(self._open_mod_link)
-        self._mod_list_panel.folder_requested.connect(self._open_mod_folder)
-        self._mod_list_panel.copy_id_requested.connect(self._on_copy_id)
-        self._mod_list_panel.copy_name_requested.connect(self._on_copy_name)
-        self._mod_list_panel.set_column_count(mod_columns)
-        layout.addWidget(self._mod_list_panel, 1)
-
+        layout.addWidget(self._mod_session, 1)
         preset_row = QHBoxLayout()
         save_preset_btn = QPushButton(t("world.creation_save_preset"))
         save_preset_btn.clicked.connect(self._save_creation_preset)
@@ -912,393 +842,44 @@ class CreationWizardDialog(QDialog):
         preset_row.addWidget(load_preset_btn)
         preset_row.addStretch()
         layout.addLayout(preset_row)
+        self._mod_session.scan()
 
-        self._scan_installed_mods()
+    def _on_mods_changed(self, affects_world: bool) -> None:
+        self._dirty = True
+        if affects_world:
+            self._world_stale = True
 
-    # 筛选页签顺序，与构造时的页签一一对应。向导只列服务端 Mod（新世界用不到客户端 Mod），
-    # 所以没有"客户端 Mod"页签，"全部"实际也就是全部服务端 Mod。
-    _MOD_FILTER_SHOWS = ("all", "enabled", "disabled", "server", "custom")
-
-    def _on_mod_columns_changed(self, index: int) -> None:
-        columns = self._mod_column_choices[index]
-        app_settings.set_mod_list_columns(columns)
-        self._mod_list_panel.set_column_count(columns)
-
-    def _resolve_mod_folder_args(self, _cluster):
-        platform = self.ctx.platform
-        return platform, resolve_wegame_client_mods_dir(platform)
-
-    def get_cluster(self):
-        return None
-
-    def preset_client_mods_disabled(self) -> bool | None:
-        """保存配置集时"禁用客户端 Mod"开关的当前状态；新世界都是服务器存档，开关总在列表里。"""
-        return self._client_mods_disabled
-
-    def _mark_dirty(self) -> None:
+    def _on_mod_config_changed(self) -> None:
+        """Mod 配置窗口点了"应用"：组件已同步到待创建的 Mod 配置。"""
+        self._dirty = True
         self._status_label.setText(t("world.creation_mod_dirty_hint"))
 
-    def config_applied(self) -> None:
-        """Mod 配置窗口点了"应用"：同步到待创建的 Mod 配置。"""
-        self._mark_dirty()
-        self._sync_mod_overrides()
-        self._render_list()
-
-    def _sync_mod_overrides(self) -> None:
-        self._mod_overrides = {}
-        for mod_id, mod in self._mod_data.items():
-            if not mod.enabled:
-                continue
-            entry = {"enabled": True}
-            if mod.configuration_options:
-                entry["configuration_options"] = copy.deepcopy(mod.configuration_options)
-            self._mod_overrides[mod_id] = entry
-
-    def _scan_installed_mods(self, force: bool = False) -> None:
-        if self._mod_scan_running:
-            return
-        platform, client_mods_dir = self._resolve_mod_folder_args(None)
-        self._mod_scan_platform, self._mod_scan_client_mods_dir = platform, client_mods_dir
-        self._mod_scan_generation += 1
-        generation = self._mod_scan_generation
-        if force:
-            self.ctx.mod_catalog.invalidate(platform)
-        else:
-            snapshot = self.ctx.mod_catalog.get(platform, client_mods_dir)
-            if snapshot is not None:
-                records = [(mid, snapshot.infos.get(mid), snapshot.icons.get(mid), snapshot.paths.get(mid))
-                          for mid in snapshot.mod_ids]
-                self._apply_mod_scan_result(generation, records, {}, None)
-                self._refresh_world_icons(generation, tuple(snapshot.mod_ids), platform, client_mods_dir,
-                                          dict(snapshot.paths))
-                return
-        self._mod_scan_running = True
-        self._mod_scan_status_label.setText(t("mod.loading"))
-        self._create_btn.setEnabled(False)
-
-        def work():
-            ids, seen = [], set()
-            for raw_id in list_installed_mod_ids(platform, client_mods_dir):
-                mod_id = str(raw_id)
-                if mod_id not in seen:
-                    seen.add(mod_id)
-                    ids.append(mod_id)
-            records = []
-            for mod_id in ids:
-                folder = find_mod_folder(mod_id, platform, client_mods_dir)
-                info = parse_modinfo(folder) if folder else None
-                icon = None
-                if info and folder:
-                    try:
-                        icon_path = get_mod_icon_path(info, folder, platform)
-                        if icon_path and icon_path.exists():
-                            icon = load_mod_icon_image(icon_path)
-                    except Exception:
-                        pass
-                records.append((mod_id, info, icon, folder))
-            self.ctx.mod_catalog.publish(
-                platform, {mid: info for mid, info, _i, _f in records},
-                {mid: folder for mid, _i, _icon, folder in records if folder},
-                {mid: icon for mid, _i, icon, _f in records if icon is not None}, client_mods_dir)
-            from dstools.features.world.mod_icons import resolve_mod_setting_icons
-            installed_settings = get_mod_world_settings(ids)
-            try:
-                world_icons = resolve_mod_setting_icons(
-                    installed_settings, platform, client_mods_dir,
-                    known_folders={mid: folder for mid, _i, _icon, folder in records if folder})
-            except Exception:
-                world_icons = {}
-            return records, world_icons
-
-        def done(result) -> None:
-            records, world_icons = result
-            self._apply_mod_scan_result(generation, records, world_icons, None)
-
-        def error(exc: Exception) -> None:
-            self._apply_mod_scan_result(generation, [], {}, exc)
-
-        run_async(work, done, error)
-
-    def _refresh_world_icons(self, generation: int, mod_ids: tuple, platform, client_mods_dir,
-                             known_folders: dict) -> None:
-        """缓存命中路径下补齐世界设置里 Mod 图标的后台刷新，不阻塞已经出来的列表。
-        快照来自 Mod 页时含专服 mods 目录里的 Mod，沿用快照里的目录，不按客户端目录重新查找。"""
-        from dstools.features.world.mod_icons import resolve_mod_setting_icons
-
-        def work():
-            settings = get_mod_world_settings(mod_ids)
-            try:
-                return resolve_mod_setting_icons(settings, platform, client_mods_dir,
-                                                 known_folders=known_folders)
-            except Exception:
-                return {}
-
-        def done(world_icons) -> None:
-            if generation != self._mod_scan_generation:
-                return
-            self._mod_world_icons = world_icons
-            if "world" in self._initialized_pages:
-                self._render_world()
-
-        run_async(work, done, lambda _exc: None)
-
-    def _apply_mod_scan_result(self, generation: int, records, world_icons, error) -> None:
-        if generation != self._mod_scan_generation:
-            return
-        self._mod_scan_running = False
-        self._create_btn.setEnabled(True)
-        if error is not None:
-            self._mod_scan_status_label.setText(t("mod.update_status_check_failed", error=str(error)))
-            return
-        self._mod_data.clear()
-        self._mod_infos.clear()
-        self._mod_paths.clear()
-        self._icon_imgs.clear()
+    def _on_mod_world_icons(self, world_icons: dict, rerender: bool) -> None:
         self._mod_world_icons = world_icons
-        for mod_id, info, icon, folder in records:
-            self._mod_infos[mod_id] = info
-            if folder is not None:
-                self._mod_paths[mod_id] = folder
-            configured = self._mod_overrides.get(mod_id, {})
-            self._mod_data[mod_id] = ModEntry(
-                workshop_id=mod_id, enabled=mod_id in self._selected_mod_ids,
-                configuration_options=copy.deepcopy(configured.get("configuration_options", {})),
-                name=info.name if info else "", description=info.description if info else "")
-            if icon is not None:
-                self._icon_imgs[mod_id] = icon
-        self._ensure_mod_dependencies(show_dialog=False)
-        self._mod_data = sort_mod_data(self._mod_data, self._mod_infos)
-        self._mod_sort_enabled_ids = frozenset(wid for wid, mod in self._mod_data.items() if mod.enabled)
-        self._client_mods_sort_enabled = self._client_mods_disabled
-        regular, custom = split_installed_mod_counts((mid for mid, _i, _icon, _f in records), self._mod_scan_platform)
-        self._mod_scan_status_label.setText(t("mod.scan_found_breakdown", regular=regular, custom=custom))
-        self._render_list()
-        self._resolve_mod_versions(generation)
-
-    def _resolve_mod_versions(self, generation: int) -> None:
-        """快速静态解析拿不到版本号的 Mod（version_status 仍为 pending），另起后台
-        任务跑沙箱补上并刷新列表——否则首次进入时版本一直停在「版本检查中」。"""
-        targets = []
-        for mod_id, info in self._mod_infos.items():
-            folder = self._mod_paths.get(mod_id)
-            if info and folder and info.version_status == "pending":
-                targets.append((mod_id, folder, engine_folder_name(folder)))
-        if not targets:
-            return
-        platform = self._mod_scan_platform
-        client_mods_dir = self._mod_scan_client_mods_dir
-
-        def work():
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-
-            from dstools.features.mod.local_version import resolve_local_version_target
-
-            resolved = {}
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                futures = [pool.submit(resolve_local_version_target, target) for target in targets]
-                for future in as_completed(futures):
-                    try:
-                        wid, normalized = future.result()
-                    except Exception:
-                        continue
-                    resolved[wid] = normalized
-            return resolved
-
-        def done(resolved: dict) -> None:
-            if generation != self._mod_scan_generation or not resolved:
-                return
-            for wid, normalized in resolved.items():
-                info = self._mod_infos.get(wid)
-                if info is None:
-                    continue
-                if normalized.name_status == "confirmed":
-                    info.name = normalized.name
-                info.version = normalized.version
-                info.version_status = normalized.status
-                info.version_compatible = normalized.version_compatible
-            self.ctx.mod_catalog.publish(platform, self._mod_infos, self._mod_paths, self._icon_imgs, client_mods_dir)
-            self._render_list()
-
-        run_async(work, done, lambda _exc: None)
-
-    def _build_mod_rows(self):
-        rows = build_mod_rows(self._mod_data, self._mod_infos, self._mod_filter_edit.text(),
-                              self._MOD_FILTER_SHOWS[self._mod_filter_tabs.current_index()], self._mod_scan_platform,
-                              show_local=False, separate_client_mods=True)
-        from dstools.features.mod.parser import detect_mod_format, find_workshop_dir
-
-        workshop_root = find_workshop_dir()
-        for row in rows:
-            path = self._mod_paths.get(row["workshop_id"])
-            row["has_folder"] = bool(path and Path(path).is_dir())
-            row["mod_format"] = None if row.get("is_local") else detect_mod_format(row["workshop_id"], workshop_root)
-        switch_row = client_mods_switch.switch_row(
-            self._client_mods_disabled, self._MOD_FILTER_SHOWS[self._mod_filter_tabs.current_index()],
-            self._mod_filter_edit.text())
-        if switch_row is not None:
-            rows.insert(client_mods_switch.switch_row_index(
-                rows, switch_row["name"], self._client_mods_sort_enabled, self._mod_sort_enabled_ids), switch_row)
-        return rows
-
-    def _render_list(self) -> None:
-        if not hasattr(self, "_mod_list_panel"):
-            return
-        rows = self._build_mod_rows()
-        icons = self._icon_imgs
-        if any(row["workshop_id"] == CLIENT_MODS_DISABLED_KEY for row in rows):
-            icons = {**icons, CLIENT_MODS_DISABLED_KEY: client_mods_switch.client_mods_disabled_icon()}
-        self._mod_list_panel.set_rows(rows, icons, interactive=True)
-
-    def _toggle_mod(self, mod_id: str) -> None:
-        if mod_id == CLIENT_MODS_DISABLED_KEY:
-            self._dirty = True
-            self._client_mods_disabled = not self._client_mods_disabled
-            self._render_list()
-            return
-        mod = self._mod_data.get(mod_id)
-        if mod is None:
-            return
-        self._dirty = True
-        mod.enabled = not mod.enabled
-        if mod.enabled and not mod.configuration_options:
-            # 还没配置过：套用默认配置（对应游戏主菜单"模组"里的全局配置）
-            from dstools.features.mod.config_memory import recall_for
-            mod.configuration_options = recall_for(mod_id, self._mod_infos.get(mod_id))
-        if mod.enabled:
-            self._selected_mod_ids.add(mod_id)
-        else:
-            self._selected_mod_ids.discard(mod_id)
-        if not mod.enabled:
-            disabled_children = []
-            for child_id in dependent_mod_ids(mod_id):
-                child_key = find_mod_key(self._mod_data, child_id)
-                child = self._mod_data.get(child_key) if child_key else None
-                if child is not None and child.enabled:
-                    child.enabled = False
-                    self._selected_mod_ids.discard(child_key)
-                    disabled_children.append(child_id)
-            if disabled_children:
-                self._status_label.setText(t("mod.dependents_disabled",
-                                             mods=dependency_label(disabled_children, with_id=False)))
-        if not self._ensure_mod_dependencies(show_dialog=True):
-            self._render_list()
-            return
-        self._sync_mod_overrides()
-        self._world_stale = True
-        self._render_list()
-
-    def _ensure_mod_dependencies(self, show_dialog: bool) -> bool:
-        """已启用的 Mod 缺硬依赖时一并启用；依赖未安装或用户拒绝时关闭该 Mod，返回是否全部满足。"""
-        satisfied = True
-        for child_id, dependency_ids in MOD_HARD_DEPENDENCIES.items():
-            child_key = find_mod_key(self._mod_data, child_id)
-            child = self._mod_data.get(child_key) if child_key else None
-            if child is None or not child.enabled:
-                continue
-            child_name = DEPENDENCY_MOD_NAMES[child_id]
-            dependency_keys = {dep: find_mod_key(self._mod_data, dep) for dep in dependency_ids}
-            missing = [dep for dep, key in dependency_keys.items() if key is None]
-            if missing:
-                child.enabled = False
-                self._selected_mod_ids.discard(child_key)
-                if show_dialog:
-                    dialogs.show_error(self, t("mod.dependency_required_title"),
-                                       t("mod.dependency_missing", mod=child_name,
-                                         dependency=dependency_label(missing)))
-                satisfied = False
-                continue
-            disabled = [dep for dep, key in dependency_keys.items() if not self._mod_data[key].enabled]
-            if disabled and show_dialog:
-                if not dialogs.ask_yes_no(self, t("mod.dependency_required_title"),
-                                          t("mod.dependency_required_confirm", mod=child_name,
-                                            dependency=dependency_label(disabled))):
-                    child.enabled = False
-                    self._selected_mod_ids.discard(child_key)
-                    self._status_label.setText(t("mod.dependency_enable_cancelled"))
-                    satisfied = False
-                    continue
-            for key in dependency_keys.values():
-                self._mod_data[key].enabled = True
-                self._selected_mod_ids.add(key)
-            if disabled and show_dialog:
-                self._status_label.setText(t("mod.dependency_enabled",
-                                             dependency=dependency_label(disabled, with_id=False)))
-        return satisfied
-
-    def _open_mod_config(self, mod_id: str) -> None:
-        mod = self._mod_data.get(mod_id)
-        info = self._mod_infos.get(mod_id)
-        if not mod or not info or not (info.config_options or info.unsupported_schema):
-            return
-        before = copy.deepcopy(mod.configuration_options)
-        open_mod_config(self, mod_id, mod, info, read_only=False, read_only_reason="")
-        if mod.configuration_options != before:
-            self._dirty = True
-
-    def _open_mod_link(self, mod_id: str) -> None:
-        numeric_id = str(mod_id).removeprefix("workshop-")
-        if not numeric_id.isdigit():
-            return
-        platform, _ = self._resolve_mod_folder_args(None)
-        if platform == Platform.WEGAME:
-            webbrowser.open(f"https://www.wegame.com.cn/pc_game/assistant.html#/2000004/newMod/{numeric_id}")
-        else:
-            webbrowser.open(f"https://steamcommunity.com/sharedfiles/filedetails/?id={numeric_id}")
-
-    def _open_mod_folder(self, mod_id: str) -> None:
-        path = resolve_mod_open_location(mod_id, self._mod_paths.get(mod_id))
-        if path is None:
-            dialogs.show_warning(self, t("env.open_location"), t("mod.open_location_missing"))
-            return
-        try:
-            os.startfile(str(path))
-        except OSError as exc:
-            dialogs.show_error(self, t("env.open_location"), str(exc))
-
-    def _on_copy_id(self, mod_id: str) -> None:
-        numeric_id = mod_id.replace("workshop-", "")
-        QGuiApplication.clipboard().setText(numeric_id)
-        dialogs.show_toast(self, t("mod.id_copied_toast", id=numeric_id))
-
-    def _on_copy_name(self, mod_id: str) -> None:
-        if mod_id == CLIENT_MODS_DISABLED_KEY:
-            name = t("mod.client_mods_disabled")
-        else:
-            info = self._mod_infos.get(mod_id)
-            name = localize_mod_name(mod_id, info.name if info else "") or mod_id
-        QGuiApplication.clipboard().setText(name)
-        dialogs.show_toast(self, t("mod.name_copied_toast", name=name))
+        if rerender and "world" in self._initialized_pages:
+            self._render_world()
 
     def _save_creation_preset(self) -> None:
-        if self._mod_scan_running:
+        if self._mod_session.scan_running:
             dialogs.show_info(self, t("mod.preset_save_btn"), t("mod.loading"))
             return
-        if not self._mod_data:
+        if not self._mod_session.mod_data:
             dialogs.show_warning(self, t("mod.preset_save_btn"), t("preset.no_mods_selected_in_tab"))
             return
-        SavePresetDialog(self).exec()
+        SavePresetDialog(self._mod_session).exec()
 
     def _open_load_preset_dialog(self) -> None:
-        if self._mod_scan_running:
+        if self._mod_session.scan_running:
             dialogs.show_info(self, t("mod.preset_apply_btn"), t("mod.loading"))
             return
         _LoadPresetDialog(self).exec()
 
     def _apply_preset_to_session(self, preset) -> None:
         self._dirty = True
-        self._mod_overrides = copy.deepcopy(preset.mods)
-        self._selected_mod_ids = {wid for wid, saved in preset.mods.items()
-                                  if isinstance(saved, dict) and bool(saved.get("enabled", True))}
-        for mod_id, mod in self._mod_data.items():
-            saved = preset.mods.get(mod_id, {})
-            mod.enabled = bool(saved.get("enabled", False)) if saved else False
-            mod.configuration_options = copy.deepcopy(saved.get("configuration_options", {})) if saved else {}
         # 载入是整体替换当前选择（不在配置集里的 Mod 会被关掉），开关同样按配置集来，没带就关闭
-        self._client_mods_disabled = bool(preset.client_mods_disabled)
-        self._ensure_mod_dependencies(show_dialog=True)
+        self._mod_session.load_state(preset.mods, bool(preset.client_mods_disabled))
         if "world" in self._initialized_pages:
             self._reload_template(apply_profile_defaults=True)
-        self._scan_installed_mods(force=False)
         self._status_label.setText(t("world.creation_preset_loaded", name=preset.name))
 
     # ── 创建 ────────────────────────────────────────────────────────────
@@ -1390,7 +971,7 @@ class CreationWizardDialog(QDialog):
         self._ensure_page("server")
         self._ensure_page("world")
         self._ensure_page("mod")
-        if self._mod_scan_running:
+        if self._mod_session.scan_running:
             self._status_label.setText(t("world.creation_mod_scanning_hint"))
             return
         if any(self._plan_for_shard(shard) is None for shard in self._live_fixed_shards()):
@@ -1412,7 +993,7 @@ class CreationWizardDialog(QDialog):
             if destination.exists():
                 dialogs.show_error(self, t("world.creation_dialog_title"), t("world.creation_name_exists", name=name))
                 return
-            self._sync_mod_overrides()
+            self._mod_session.sync_overrides()
             server_settings = self._server_panel.read_creation_settings() if self._server_panel else {}
             cluster_ini = copy.deepcopy(server_settings.get("cluster_ini") or creation.default_cluster_config(name))
             shard_configs = copy.deepcopy(server_settings.get("shard_configs", {}))
@@ -1423,11 +1004,11 @@ class CreationWizardDialog(QDialog):
             out = creation.create_world(
                 creation.WorldCreationPlan(
                     name, self._plan_master, self._plan_caves, cluster_ini=cluster_ini,
-                    mod_ids=frozenset(self._selected_mod_ids), mod_overrides=copy.deepcopy(self._mod_overrides),
+                    mod_ids=frozenset(self._mod_session.selected_ids), mod_overrides=copy.deepcopy(self._mod_session.overrides),
                     shard_configs=shard_configs, cluster_token=server_settings.get("cluster_token", ""),
                     admin_ids=server_settings.get("admin_ids", ()), block_ids=server_settings.get("block_ids", ()),
                     extra_shards=copy.deepcopy(self._extra_plans),
-                    client_mods_disabled=self._client_mods_disabled),
+                    client_mods_disabled=self._mod_session.client_mods_disabled),
                 root)
             self.ctx.refresh_env()
             self._created_path = out

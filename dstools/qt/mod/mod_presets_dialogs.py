@@ -1,4 +1,4 @@
-"""Mod 配置集相关弹窗：保存、改名与说明、选择配置集、套用报告。"""
+"""Mod 配置集相关弹窗：保存、选择配置集（可打开编辑窗口）、套用报告。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -170,43 +170,13 @@ class ApplyReportDialog(dialogs.Dialog):
         self.accept()
 
 
-class EditPresetDialog(dialogs.Dialog):
-    """修改配置集的名称与说明，Mod 内容不变；新名称被别的配置集占用时就地报错。"""
-
-    def __init__(self, parent, preset: "presets.ModPreset"):
-        super().__init__(parent, t("preset.edit_dialog_title"), "md")
-        self._preset = preset
-        self.new_name = preset.name
-        self.body.addWidget(self.text_label(t("preset.save_name_label")))
-        self._name_edit = QLineEdit(preset.name)
-        self.body.addWidget(self._name_edit)
-        self.body.addWidget(self.text_label(t("preset.desc_label")))
-        self._desc_edit = QLineEdit(preset.description)
-        self.body.addWidget(self._desc_edit)
-        self._error = self.error_label()
-        self.body.addWidget(self._error)
-        self.add_buttons()
-        self._name_edit.setFocus()
-        self._name_edit.selectAll()
-
-    def accept_if_valid(self) -> None:
-        name = self._name_edit.text().strip()
-        if not name:
-            self._error.setText(t("preset.save_name_empty"))
-            return
-        if not presets.rename_preset(self._preset.name, name, self._desc_edit.text().strip()):
-            self._error.setText(t("preset.name_taken", name=name))
-            return
-        self.new_name = name
-        self.accept()
-
-
 class PresetPickerDialog(dialogs.Dialog):
     """选择已保存配置集的通用窗口：列表只放名称和 Mod 数，选中项的完整说明在下方自动换行显示；
-    底部返回、删除、改名靠左，主操作靠右。子类实现 accept_if_valid（用 selected_preset() 取选中项）。"""
+    底部返回、删除、编辑靠左，主操作靠右。子类实现 accept_if_valid（用 selected_preset() 取选中项）。"""
 
-    def __init__(self, parent, width, confirm_text: str):
+    def __init__(self, parent, ctx, width, confirm_text: str):
         super().__init__(parent, t("preset.apply_dialog_title"), width)
+        self._ctx = ctx
         self._presets = presets.list_presets()
         self.body.addWidget(self.text_label(t("preset.apply_pick_hint")))
         self._list = QListWidget()
@@ -219,7 +189,7 @@ class PresetPickerDialog(dialogs.Dialog):
         delete_btn = dialogs.style_button(QPushButton(t("preset.delete_btn")), "danger")
         delete_btn.setAutoDefault(False)
         delete_btn.clicked.connect(self._delete)
-        edit_btn = dialogs.style_button(QPushButton(t("preset.edit_btn")), "secondary")
+        edit_btn = dialogs.style_button(QPushButton(t("preset.editor_btn")), "secondary")
         edit_btn.setAutoDefault(False)
         edit_btn.clicked.connect(self._edit)
         apply_btn = QPushButton(confirm_text)
@@ -269,7 +239,9 @@ class PresetPickerDialog(dialogs.Dialog):
         preset = self.selected_preset()
         if preset is None:
             return
-        dialog = EditPresetDialog(self, preset)
+        from dstools.qt.mod.mod_preset_editor import PresetEditorDialog
+
+        dialog = PresetEditorDialog(self, self._ctx, preset)
         if dialog.exec():
             self._presets = presets.list_presets()
             self._refill(dialog.new_name)
@@ -279,7 +251,7 @@ class ApplyPresetDialog(PresetPickerDialog):
     """"应用配置集"——选一个已保存的配置集，先弹预览报告，确认了才真正写盘。"""
 
     def __init__(self, page):
-        super().__init__(page.window(), 460, t("preset.apply_btn"))
+        super().__init__(page.window(), page.ctx, 460, t("preset.apply_btn"))
         self.page = page
 
     def accept_if_valid(self) -> None:
