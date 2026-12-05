@@ -1075,6 +1075,19 @@ def _from_generated(data: dict) -> dict[str, ModWorldSetting]:
 _HOF_ID = mod_settings_generated.HEAP_OF_FOODS["mod_id"]
 HEAP_OF_FOODS_SETTINGS = _from_generated(mod_settings_generated.HEAP_OF_FOODS)
 
+# workshop-3815898704 == Tropical Adventures (shipwrecked and hamlet remake)（热带冒险重制版），26.12.5。
+# 与 2986194136 是不同的创意工坊条目（Mod 名称相同）。条目由 gen_mod_world_settings.py 生成：
+#   - modworldgenmain 导入 main/ta_customize.lua，遍历 scripts/datadefs/ta_world_options.lua 的
+#     catalog.groups：每组 AddCustomizeGroup（标题"热带冒险|"+ label），组内 AddCustomizeItem
+#     （desc = options、value = default）；scope == "cluster" 的组为 masteroption/master_controlled；
+#   - 取值与文案：各项 options 的 data/description，用 locale zh/en 各执行一次取中英文；数字 data
+#     写成 Lua 数字（typed_override_value）；
+#   - 存档缺 key 时 main/ta_config.lua 取 option.default，即 initial_value；
+#   - 组名与 2986194136 的 ta_worldgen 等重名，生成时加 "3815898704/" 前缀区分分类标题；
+#   - 图标：本 Mod 的 images/worldsettings.xml。
+_TA_REMAKE_ID = mod_settings_generated.TROPICAL_ADVENTURES_REMAKE["mod_id"]
+TROPICAL_ADVENTURES_REMAKE_SETTINGS = _from_generated(mod_settings_generated.TROPICAL_ADVENTURES_REMAKE)
+
 
 # workshop id（不带 "workshop-" 前缀）-> 该 mod 贡献的世界设置登记表。
 MOD_WORLD_SETTINGS: dict[str, dict[str, ModWorldSetting]] = {
@@ -1085,6 +1098,7 @@ MOD_WORLD_SETTINGS: dict[str, dict[str, ModWorldSetting]] = {
     _BWB_ID: BENEATH_WORLD_BELOW_SETTINGS,
     _TA_ID: TROPICAL_ADVENTURES_SETTINGS,
     _HOF_ID: HEAP_OF_FOODS_SETTINGS,
+    _TA_REMAKE_ID: TROPICAL_ADVENTURES_REMAKE_SETTINGS,
 }
 
 # workshop id -> modinfo.lua 的 priority（未写按 0），本体 mods.lua 按它降序加载 Mod，
@@ -1097,6 +1111,7 @@ MOD_LOAD_PRIORITY: dict[str, float] = {
     _BWB_ID: -9999999,
     _TA_ID: -100,
     _HOF_ID: -15,
+    _TA_REMAKE_ID: -100,
 }
 
 # 深埋之下在前端修改了原版 OPTIONS：隐藏"大蠕虫"，把"石虾""洞穴蠕虫袭击"排到新增项之前。
@@ -1120,6 +1135,7 @@ MOD_DISPLAY_NAMES: dict[str, dict] = {
     _BWB_ID: {"zh": "深埋之下", "en": "Beneath the World Below"},
     _TA_ID: {"zh": "热带冒险 | 忒修斯之船", "en": "Tropical Adventures | Ship of Theseus"},
     _HOF_ID: {"zh": "更多料理", "en": "Heap of Foods"},
+    _TA_REMAKE_ID: {"zh": "热带冒险重制版", "en": "Tropical Adventures (Remake)"},
     "3401927745": {"zh": "山河表里", "en": "Montfluv"},
     # 以下两个没有世界设置，只为 Mod 列表名称本地化
     "3330056551": {"zh": "云霄国度补丁", "en": "Above the Clouds Patch"},
@@ -1183,6 +1199,7 @@ MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _BWB_ID: "0.4.17.3",
     _TA_ID: "9999999",
     _HOF_ID: "7.9-B",
+    _TA_REMAKE_ID: "26.12.5",
 }
 
 
