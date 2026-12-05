@@ -12,6 +12,7 @@ from dstools.features.world.icons import get_playstyle_icon_path
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.icon_picker import add_icon_item as _add_item
+from dstools.qt.icon_picker import selected_row
 from dstools.qt.icon_picker import setup_icon_list as _setup_icon_list
 from dstools.qt.theme import theme
 from dstools.qt.world.playstyle_picker import PlaystylePicker
@@ -94,7 +95,7 @@ class ApplyWorldPresetDialog(dialogs.Dialog):
         self._desc = self.text_label("", muted=True)
         self._desc.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body.addWidget(self._desc)
-        self._list.currentRowChanged.connect(self._show_description)
+        self._list.itemSelectionChanged.connect(self._on_selection_changed)
         self._list.itemDoubleClicked.connect(lambda _item: self.accept_if_valid())
         self._empty = self.text_label(t("world.preset_none", location=location_label), muted=True)
         self.body.addWidget(self._empty)
@@ -123,16 +124,15 @@ class ApplyWorldPresetDialog(dialogs.Dialog):
         for preset in self._presets:
             _add_item(self._list, preset.name, _playstyle_icon(self._playstyle(preset)), row_height,
                       preset.description)
-        if self._presets:
-            ids = [p.preset_id.upper() for p in self._presets]
-            self._list.setCurrentRow(ids.index(select_id.upper()) if select_id.upper() in ids else 0)
+        # 默认不选中任何一行；编辑保存后重新选中刚编辑的那个
+        ids = [p.preset_id.upper() for p in self._presets]
+        if select_id and select_id.upper() in ids:
+            self._list.setCurrentRow(ids.index(select_id.upper()))
         has_items = bool(self._presets)
         self._list.setVisible(has_items)
         self._desc.setVisible(has_items)
         self._empty.setVisible(not has_items)
-        self._delete_btn.setEnabled(has_items)
-        self._edit_btn.setEnabled(has_items)
-        self._confirm.setEnabled(has_items)
+        self._on_selection_changed()
         self._errors.setText(t("world.preset_read_errors", errors="\n".join(errors)) if errors else "")
         self._errors.setVisible(bool(errors))
 
@@ -143,11 +143,13 @@ class ApplyWorldPresetDialog(dialogs.Dialog):
             return None
         return preset.playstyle or builtin_presets.calc_playstyle(preset.settings)
 
-    def _show_description(self, row: int) -> None:
-        if 0 <= row < len(self._presets):
-            preset = self._presets[row]
-            self._desc.setText(_detail_text(self._playstyle(preset),
-                                            preset.description or t("world.preset_no_description")))
+    def _on_selection_changed(self) -> None:
+        """没选中时说明留空，删除、编辑、套用不可点。"""
+        preset = self._current()
+        for button in (self._delete_btn, self._edit_btn, self._confirm):
+            button.setEnabled(preset is not None)
+        self._desc.setText(_detail_text(self._playstyle(preset), preset.description
+                                        or t("world.preset_no_description")) if preset else "")
 
     def _edit(self) -> None:
         preset = self._current()
@@ -160,7 +162,7 @@ class ApplyWorldPresetDialog(dialogs.Dialog):
             self._reload(dialog.new_id)
 
     def _current(self) -> user_presets.UserPreset | None:
-        row = self._list.currentRow()
+        row = selected_row(self._list)
         return self._presets[row] if 0 <= row < len(self._presets) else None
 
     def _delete(self) -> None:
@@ -203,19 +205,23 @@ class BuiltinSettingsPresetDialog(dialogs.Dialog):
             _add_item(self._list, preset.name, _playstyle_icon(preset.playstyle), row_height,
                       builtin_presets.playstyle_name(preset.playstyle) if preset.playstyle else "")
         self._list.setVisible(bool(self._presets))
-        self._list.currentRowChanged.connect(self._show_description)
+        self._list.itemSelectionChanged.connect(self._on_selection_changed)
         self._list.itemDoubleClicked.connect(lambda _item: self.accept_if_valid())
-        self.add_buttons()
-        if self._presets:
-            self._list.setCurrentRow(0)
+        self._confirm = self.add_buttons()
+        # 默认不选中任何一行，选了才能套用
+        self._confirm.setEnabled(False)
 
-    def _show_description(self, row: int) -> None:
+    def _on_selection_changed(self) -> None:
+        row = selected_row(self._list)
+        self._confirm.setEnabled(0 <= row < len(self._presets))
         if 0 <= row < len(self._presets):
             preset = self._presets[row]
             self._desc.setText(_detail_text(preset.playstyle, preset.description))
+        elif self._presets:
+            self._desc.setText("")
 
     def accept_if_valid(self) -> None:
-        row = self._list.currentRow()
+        row = selected_row(self._list)
         if 0 <= row < len(self._presets):
             self.selected = self._presets[row]
             self.accept()

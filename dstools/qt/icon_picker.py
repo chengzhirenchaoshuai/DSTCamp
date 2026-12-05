@@ -45,6 +45,13 @@ def add_icon_item(widget: QListWidget, text: str, icon: QIcon | None, row_height
     return item
 
 
+def selected_row(widget: QListWidget) -> int:
+    """列表里选中的行，没有选中时为 -1。不用 currentRow：列表获得焦点时 Qt 会把第一行设为当前行但不选中，
+    看起来没选却会被当成选了。"""
+    items = widget.selectedItems()
+    return widget.row(items[0]) if items else -1
+
+
 def scaled_pixmap(path: Path | None, size: int, device_ratio: float) -> QPixmap | None:
     """按屏幕缩放比缩到物理像素的图标；没有图标时返回 None。"""
     if path is None:

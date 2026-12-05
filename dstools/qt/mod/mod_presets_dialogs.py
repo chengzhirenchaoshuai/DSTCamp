@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QListWidget, QListWi
 from dstools.features.mod import presets
 from dstools.i18n import t
 from dstools.qt import dialogs
-from dstools.qt.icon_picker import add_icon_item, setup_icon_list
+from dstools.qt.icon_picker import add_icon_item, selected_row, setup_icon_list
 from dstools.qt.mod.preset_icon_picker import PresetIconPicker, preset_list_icon
 from dstools.qt.server import restart_prompt
 from dstools.qt.theme import theme
@@ -124,43 +124,53 @@ class PresetPickerDialog(dialogs.Dialog):
         self._detail = self.text_label("", muted=True)
         self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body.addWidget(self._detail)
-        self._list.currentRowChanged.connect(self._show_detail)
-        delete_btn = dialogs.style_button(QPushButton(t("preset.delete_btn")), "danger")
-        delete_btn.setAutoDefault(False)
-        delete_btn.clicked.connect(self._delete)
-        edit_btn = dialogs.style_button(QPushButton(t("preset.editor_btn")), "secondary")
-        edit_btn.setAutoDefault(False)
-        edit_btn.clicked.connect(self._edit)
-        apply_btn = QPushButton(confirm_text)
-        apply_btn.clicked.connect(self.accept_if_valid)
-        apply_btn.setDefault(True)
-        self.add_footer([self.back_button(), delete_btn, edit_btn], [apply_btn])
+        self._list.itemSelectionChanged.connect(self._on_selection_changed)
+        # 双击直接应用（与世界设置的「载入预设」一致）
+        self._list.itemDoubleClicked.connect(lambda _item: self.accept_if_valid())
+        self._delete_btn = dialogs.style_button(QPushButton(t("preset.delete_btn")), "danger")
+        self._delete_btn.setAutoDefault(False)
+        self._delete_btn.clicked.connect(self._delete)
+        self._edit_btn = dialogs.style_button(QPushButton(t("preset.editor_btn")), "secondary")
+        self._edit_btn.setAutoDefault(False)
+        self._edit_btn.clicked.connect(self._edit)
+        self._apply_btn = QPushButton(confirm_text)
+        self._apply_btn.clicked.connect(self.accept_if_valid)
+        self._apply_btn.setDefault(True)
+        self.add_footer([self.back_button(), self._delete_btn, self._edit_btn], [self._apply_btn])
         self._refill()
 
     def _refill(self, select_name: str = "") -> None:
         self._list.clear()
-        self._detail.setText("")
         if not self._presets:
             item = QListWidgetItem(t("preset.apply_none"))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self._list.addItem(item)
+            self._on_selection_changed()
             return
         # 显式行高同时容纳文字与图标（原因见 icon_picker.setup_icon_list）
         row_height = setup_icon_list(self._list)
         for preset in self._presets:
             add_icon_item(self._list, f"{preset.name}  ({len(preset.mods)})", preset_list_icon(preset.icon),
                           row_height, preset.description)
+        # 默认不选中任何一行；编辑保存后重新选中刚编辑的那个
         names = [p.name for p in self._presets]
-        self._list.setCurrentRow(names.index(select_name) if select_name in names else 0)
+        if select_name in names:
+            self._list.setCurrentRow(names.index(select_name))
+        self._on_selection_changed()
 
-    def _show_detail(self, row: int) -> None:
-        if 0 <= row < len(self._presets):
-            preset = self._presets[row]
-            description = preset.description or t("preset.no_description")
-            self._detail.setText(f"{description}\n{t('preset.detail_count', count=len(preset.mods))}")
+    def _on_selection_changed(self) -> None:
+        """没选中（或还没有配置集）时说明留空，删除、编辑、应用不可点。"""
+        preset = self.selected_preset()
+        for button in (self._delete_btn, self._edit_btn, self._apply_btn):
+            button.setEnabled(preset is not None)
+        if preset is None:
+            self._detail.setText("")
+            return
+        description = preset.description or t("preset.no_description")
+        self._detail.setText(f"{description}\n{t('preset.detail_count', count=len(preset.mods))}")
 
     def selected_preset(self):
-        row = self._list.currentRow()
+        row = selected_row(self._list)
         if row < 0 or row >= len(self._presets):
             return None
         return self._presets[row]
