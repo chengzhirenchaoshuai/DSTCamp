@@ -44,7 +44,7 @@ def test_save_splits_by_category_and_custom_base_resolves():
             raise AssertionError("含文件名非法字符的名称应被拒绝")
 
 
-def test_rename_moves_files_and_keeps_overrides():
+def test_update_renames_files_and_recalcs_playstyle():
     with TemporaryDirectory() as tmp:
         user_dir = Path(tmp)
         folder = user_presets.presets_dir(user_dir)
@@ -52,19 +52,24 @@ def test_rename_moves_files_and_keeps_overrides():
         user_presets.save_preset(user_dir, "Other", "", "ENDLESS", "ENDLESS", {}, {})
         # 与另一个预设同 ID（不分大小写）时拒绝，原文件不动
         try:
-            user_presets.rename_preset(user_dir, "CUSTOM_OLD", "other", "")
+            user_presets.update_preset(user_dir, "CUSTOM_OLD", "other", "")
         except ValueError:
             pass
         else:
             raise AssertionError("改成已有预设的名称应被拒绝")
-        assert user_presets.rename_preset(user_dir, "CUSTOM_OLD", "新名字", "很长的说明") == "CUSTOM_新名字"
+        assert user_presets.update_preset(user_dir, "CUSTOM_OLD", "新名字", "很长的说明") == "CUSTOM_新名字"
         presets = {p.preset_id: p for p in user_presets.list_presets(user_dir)[0]}
         assert sorted(presets) == ["CUSTOM_OTHER", "CUSTOM_新名字"]
         renamed = presets["CUSTOM_新名字"]
         assert (renamed.name, renamed.description) == ("新名字", "很长的说明")
         assert renamed.settings == {"day": "longday"} and renamed.worldgen == {"world_size": "small"}
+        # 保存时按世界设置算出游戏风格；改了世界设置就重算（暗无天日只看 day=onlynight）
+        assert renamed.playstyle == "survival"
+        user_presets.update_preset(user_dir, "CUSTOM_新名字", "新名字", "", settings={"day": "onlynight"})
+        renamed = next(p for p in user_presets.list_presets(user_dir)[0] if p.name == "新名字")
+        assert renamed.playstyle == "lightsout" and renamed.worldgen == {"world_size": "small"}
         # 只改大小写时新旧是同一个文件，不能被当成旧文件删掉
-        user_presets.rename_preset(user_dir, "CUSTOM_OTHER", "OTHER", "")
+        user_presets.update_preset(user_dir, "CUSTOM_OTHER", "OTHER", "")
         assert sorted(p.name for p in folder.iterdir() if "OTHER" in p.name) == ["CUSTOM_OTHER.wgp", "CUSTOM_OTHER.wsp"]
         assert user_presets.list_presets(user_dir)[0][0].name == "OTHER"
 
@@ -164,6 +169,12 @@ def test_user_preset_then_builtin_preset_names():
         _, _, raw = apply_and_save(page_data.apply_builtin_settings_preset, relaxed)
         assert raw["settings_id"] == "RELAXED" and "custom_settings_id" not in raw
         assert raw["worldgen_id"] == "ENDLESS" and raw["custom_worldgen_id"] == "CUSTOM_MINE"
+
+
+def test_calc_playstyle_matches_builtin_presets():
+    # 游戏源码给每个森林选项预设写了 playstyle，按预设取值算出的风格应与之一致（泰拉瑞亚等算作生存）
+    for preset in builtin_presets.presets_for_location("forest"):
+        assert builtin_presets.calc_playstyle(preset.overrides) == preset.playstyle, preset.preset_id
 
 
 if __name__ == "__main__":

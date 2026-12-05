@@ -566,7 +566,7 @@ class WorldSettingsPage(Page):
         user_dir = self._preset_user_dir(title)
         if user_dir is None:
             return
-        dialog = ApplyWorldPresetDialog(self.window(), user_dir, data.location, data.location_label)
+        dialog = ApplyWorldPresetDialog(self.window(), self.ctx, user_dir, data.location, data.location_label)
         if dialog.exec() != dialogs.Dialog.DialogCode.Accepted or dialog.selected is None or data is not self._data:
             return
         preset = dialog.selected

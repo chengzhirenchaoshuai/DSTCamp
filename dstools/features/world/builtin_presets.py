@@ -149,6 +149,37 @@ def presets_for_location(location: str) -> list[BuiltinSettingsPreset]:
     return [p for p in BUILTIN_SETTINGS_PRESETS if p.location == location]
 
 
+# 游戏风格定义（forest.lua 的 AddPlaystyleDef）：(id, 名称, 是否默认, 优先级, 判定取值)。
+# 暗无天日的判定取值是 complete_darkness_settings.overrides，即 lightsout_settings 的 {day = "onlynight"}
+PLAYSTYLE_DEFS = (
+    ("survival", {"zh": "生存", "en": "Survival"}, True, 0, {}),
+    ("endless", {"zh": "无尽", "en": "Endless"}, False, 2, {"portalresurection": "always", "resettime": "none"}),
+    ("wilderness", {"zh": "荒野", "en": "Wilderness"}, False, 5, {"spawnmode": "scatter", "ghostenabled": "none"}),
+    ("relaxed", {"zh": "轻松", "en": "Relaxed"}, False, 8, {
+        "ghostsanitydrain": "none", "portalresurection": "always", "temperaturedamage": "nonlethal",
+        "hunger": "nonlethal", "darkness": "nonlethal", "lessdamagetaken": "always", "healthpenalty": "none",
+        "wildfires": "never",
+    }),
+    ("lightsout", {"zh": "暗无天日", "en": "Lights Out"}, False, 10, {"day": "onlynight"}),
+)
+
+
+def calc_playstyle(settings_overrides: dict) -> str:
+    """与游戏 map/levels.lua 的 CalcPlaystyleForSettings 一致：判定取值全部吻合的风格得 1 分（默认风格 0.5），
+    任一不符得 0；按得分、再按优先级取最高。只看显式写出的取值，缺项不算吻合。"""
+    scores = []
+    for playstyle_id, _names, is_default, priority, overrides in PLAYSTYLE_DEFS:
+        matched = all(str(settings_overrides.get(key)) == value for key, value in overrides.items())
+        scores.append(((0.5 if is_default else 1) if matched else 0, priority, playstyle_id))
+    return max(scores)[2]
+
+
+def playstyle_name(playstyle_id: str) -> str:
+    """游戏风格的显示名；认不出（Mod 加的风格）时返回 ID 本身。"""
+    names = next((names for pid, names, *_rest in PLAYSTYLE_DEFS if pid == playstyle_id), None)
+    return names.get(get_lang(), names["en"]) if names else playstyle_id
+
+
 # 写进 leveldataoverride / shardindex world.options 的预设信息，与游戏一致（worldsettingsmenu.lua）：
 # 保存时 CollectOptions 以基础预设为底，{类别}_id/name/desc 是官方（或 Mod）基础预设；选的是自定义预设时
 # 另写 custom_{类别}_id/name/desc，选官方预设时没有这几项。读档时 SetDataFromOptions 按 {类别}_id 载入预设、

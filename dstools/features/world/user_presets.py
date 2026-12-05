@@ -3,7 +3,9 @@
 格式见游戏脚本 custompresets.lua：每个预设按类别拆成两个文件，.wsp 存世界设置、.wgp 存世界生成，
 内容为 DataDumper 输出的 ``{baseid, name, desc, overrides, playstyle, version}``；baseid、name、desc、
 overrides 缺一项游戏就当无效。baseid 是官方或 Mod 预设 ID（不能是另一个自定义预设），游戏据它补齐
-location 等其余字段，找不到（Mod 没开）时静默忽略。playstyle 游戏读到 nil 也能用，这里不计算。
+location 等其余字段，找不到（Mod 没开）时静默忽略。playstyle 只在 .wsp 里有意义：游戏保存时按世界设置算出
+（CalcPlaystyleForSettings），读取时原样使用、不重算，用来在预设列表里显示游戏风格图标；缺了也能用，只是没有图标。
+所以这里写 .wsp 时同样按世界设置算出 playstyle。
 
 游戏启动时（CustomPresetManager:Load）读一次文件列表，所以 DSTCamp 写入的预设要等游戏回到开始页面或
 重启后才出现。文件经 TheSim:SetPersistentString 写入，不压缩时带 11 字节明文文件头。
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dstools.features.mod.shardindex import _PLAIN_HEADER, decode_persistent_bytes
+from dstools.features.world.builtin_presets import calc_playstyle
 from dstools.features.world.categories import get_setting_info
 from dstools.features.world.location_profiles import ALL_MOD_LOCATIONS, CAVE_LOCATION, FOREST_LOCATION
 from dstools.features.world.location_profiles import get_location_definition
@@ -50,6 +53,7 @@ class UserPreset:
     worldgen_base: str = ""
     settings: dict = field(default_factory=dict)
     worldgen: dict = field(default_factory=dict)
+    playstyle: str = ""  # .wsp 里存的游戏风格；没有世界设置文件或没写时为空
 
     @property
     def base_id(self) -> str:
@@ -151,6 +155,7 @@ def list_presets(user_dir: Path) -> tuple[list[UserPreset], list[str]]:
             preset.settings_base, preset.settings = str(data["baseid"]), dict(data["overrides"])
             # 名称与说明以世界设置文件为准（两文件由游戏同时写入，通常相同）
             preset.name, preset.description = str(data["name"]), str(data["desc"])
+            preset.playstyle = str(data.get("playstyle") or "")
         else:
             preset.worldgen_base, preset.worldgen = str(data["baseid"]), dict(data["overrides"])
     return list(by_id.values()), errors
@@ -212,19 +217,23 @@ def save_preset(user_dir: Path, name: str, description: str, settings_base: str,
     try:
         folder.mkdir(parents=True, exist_ok=True)
         for ext, base, overrides in ((SETTINGS_EXT, settings_base, settings), (WORLDGEN_EXT, worldgen_base, worldgen)):
-            _write_file(folder / (file_stem(preset_id) + ext), {
-                "baseid": base, "desc": description, "name": name, "overrides": dict(overrides),
-                "version": _VERSION,
-            })
+            data = {"baseid": base, "desc": description, "name": name, "overrides": dict(overrides),
+                    "version": _VERSION}
+            if ext == SETTINGS_EXT:
+                data["playstyle"] = calc_playstyle(settings)
+            _write_file(folder / (file_stem(preset_id) + ext), data)
     except OSError as exc:
         raise UserPresetError(f"无法写入预设：{exc}") from exc
-    return UserPreset(preset_id, name, description, settings_base, worldgen_base, dict(settings), dict(worldgen))
+    return UserPreset(preset_id, name, description, settings_base, worldgen_base, dict(settings), dict(worldgen),
+                      calc_playstyle(settings))
 
 
-def rename_preset(user_dir: Path, preset_id: str, name: str, description: str) -> str:
-    """改自定义预设的名称与说明，返回新 ID。做法与游戏 CustomPresets:MoveCustomPreset 一致：
-    按新名称另存一份，ID 变了再删旧文件。各类别文件原样保留其余字段（baseid、overrides、playstyle 等），
-    只换 name 与 desc。新名称与另一个预设同 ID（不分大小写）时抛 ValueError，不覆盖别人。"""
+def update_preset(user_dir: Path, preset_id: str, name: str, description: str,
+                  settings: dict | None = None, worldgen: dict | None = None) -> str:
+    """修改已有自定义预设的名称、说明，以及（给出时）世界设置/世界生成取值，返回新 ID。改名做法与游戏
+    CustomPresets:MoveCustomPreset 一致：按新名称另存一份，ID 变了再删旧文件。各类别文件只改这几项，其余字段
+    （baseid、version 等）原样保留；改了世界设置就按新取值重算 .wsp 的 playstyle。新名称与另一个预设同 ID
+    （不分大小写）时抛 ValueError，不覆盖别人。"""
     name = validate_name(name)
     new_id = preset_id_for_name(name)
     if new_id.upper() != preset_id.upper():
@@ -234,13 +243,17 @@ def rename_preset(user_dir: Path, preset_id: str, name: str, description: str) -
     folder = presets_dir(user_dir)
     moved = []
     try:
-        for ext in (SETTINGS_EXT, WORLDGEN_EXT):
+        for ext, overrides in ((SETTINGS_EXT, settings), (WORLDGEN_EXT, worldgen)):
             old_path = folder / (file_stem(preset_id) + ext)
             if not old_path.is_file():
                 continue
             text, _ = decode_persistent_bytes(old_path.read_bytes())
             data = parse_lua_table(text, str(old_path))
             data["name"], data["desc"] = name, description
+            if overrides is not None:
+                data["overrides"] = dict(overrides)
+                if ext == SETTINGS_EXT:
+                    data["playstyle"] = calc_playstyle(overrides)
             new_path = folder / (file_stem(new_id) + ext)
             _write_file(new_path, data)
             moved.append((old_path, new_path))
@@ -253,6 +266,18 @@ def rename_preset(user_dir: Path, preset_id: str, name: str, description: str) -
     except Exception as exc:
         raise UserPresetError(f"无法读取预设 {preset_id}：{exc}") from exc
     return new_id
+
+
+def related_mod_ids(preset: UserPreset) -> frozenset[str]:
+    """编辑预设时要按哪些已适配 Mod 显示设置项（纯数字 ID）：预设世界类型所需的 Mod，加上世界设置/生成里
+    出现了其登记 key 的 Mod，再补齐硬依赖。没出现的 Mod 不算，免得多出一堆用不到的项。"""
+    from dstools.features.world.location_profiles import with_required_dependencies
+    from dstools.features.world.mod_settings import MOD_WORLD_SETTINGS
+
+    ids = set(get_location_definition(preset.location).required_mod_ids) if preset.location else set()
+    keys = set(preset.overrides)
+    ids.update(mod_id for mod_id, settings in MOD_WORLD_SETTINGS.items() if keys & set(settings))
+    return with_required_dependencies(ids)
 
 
 def delete_preset(user_dir: Path, preset_id: str) -> None:

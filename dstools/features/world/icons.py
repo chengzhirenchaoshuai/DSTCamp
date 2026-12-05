@@ -26,6 +26,12 @@ def get_icon_path(key: str, location: str = "forest") -> Optional[Path]:
     return None
 
 
+def get_playstyle_icon_path(playstyle_id: str) -> Optional[Path]:
+    """游戏风格图标（游戏 images/serverplaystyles 图集里的 <风格>_small.tex，缩到 128px），没有时返回 None。"""
+    path = _ICON_DIR / f"playstyle_{playstyle_id}.png"
+    return path if playstyle_id and path.exists() else None
+
+
 # ── KEY → PNG 文件名 映射 ───────────────────────────────────────────────
 
 # 森林-世界规则

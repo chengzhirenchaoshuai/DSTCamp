@@ -759,7 +759,7 @@ class CreationWizardDialog(QDialog):
         user_dir = self._preset_user_dir(title) if plan else None
         if user_dir is None:
             return
-        dialog = ApplyWorldPresetDialog(self, user_dir, plan.location, get_location_definition(plan.location).name_zh)
+        dialog = ApplyWorldPresetDialog(self, self.ctx, user_dir, plan.location, get_location_definition(plan.location).name_zh)
         if dialog.exec() != dialogs.Dialog.DialogCode.Accepted or dialog.selected is None:
             return
         # 计划里的取值直接写进 leveldataoverride.lua，数字、布尔保持预设里的原类型即可
