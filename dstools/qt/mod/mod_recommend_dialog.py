@@ -17,6 +17,7 @@ from dstools.shared.resource_paths import bundled_resource_dir
 # （工坊 ID, Mod 名称, 简介文案 key）
 RECOMMENDED_MODS = [
     ("3444078585", "DontStarveLuaJit2", "mod.recommend_desc_luajit"),
+    ("3850992122", "放开音效文件上限(FmodLimit)", "mod.recommend_desc_fmodlimit"),
     ("2941527805", "Chinese++ Pro", "mod.recommend_desc_chinese_pp"),
     ("2998347052", "Say about your ping(Server)", "mod.recommend_desc_ping"),
     ("3822260794", "万界之门(WorldGate)", "mod.recommend_desc_worldgate"),
