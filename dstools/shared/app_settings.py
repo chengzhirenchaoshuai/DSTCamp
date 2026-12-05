@@ -70,6 +70,7 @@ _KEY_LOBBY_ACCEL_WG_SERVER_PUBLIC_KEY = "lobby_accel_wireguard_server_public_key
 _KEY_GLOBAL_TOKENS = "global_tokens"
 _KEY_TOKEN_HOLDS = "token_holds"
 _KEY_AUTO_RESTART_CLUSTERS = "auto_restart_clusters"
+_KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
 _KEY_TOKEN_SWITCH_AFTER_MINUTES = "token_switch_after_minutes"
 _KEY_MOD_PRESETS = "mod_presets"
@@ -1026,6 +1027,22 @@ def set_auto_restart_enabled(cluster_key: str, enabled: bool) -> None:
         data[_KEY_AUTO_RESTART_CLUSTERS] = keys
     else:
         data.pop(_KEY_AUTO_RESTART_CLUSTERS, None)
+    save_settings(data)
+
+
+def get_sound_limit_dismissed(cluster_key: str) -> int | None:
+    """存档开服前「音效文件太多」选了不再提醒时记下的文件数上界；没选过为 None。"""
+    raw = (load_settings().get(_KEY_SOUND_LIMIT_DISMISSED) or {})
+    value = raw.get(cluster_key) if isinstance(raw, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def set_sound_limit_dismissed(cluster_key: str, max_files: int) -> None:
+    data = load_settings()
+    raw = data.get(_KEY_SOUND_LIMIT_DISMISSED)
+    dismissed = dict(raw) if isinstance(raw, dict) else {}
+    dismissed[cluster_key] = int(max_files)
+    data[_KEY_SOUND_LIMIT_DISMISSED] = dismissed
     save_settings(data)
 
 

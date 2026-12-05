@@ -81,9 +81,9 @@ from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
     get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_public_connect_host, get_sakura_token,
-    get_selfhost_frp_mapping,
+    get_selfhost_frp_mapping, get_sound_limit_dismissed,
     get_selfhost_frp_server, get_steamcmd_account, get_token_holds, get_token_switch_on_timeout, clear_token_hold, prune_token_holds,
-    set_auto_restart_enabled,
+    set_auto_restart_enabled, set_sound_limit_dismissed,
     set_dedicated_server_extra_args, set_global_tokens, set_steamcmd_account, set_steamcmd_path,
     set_token_hold,
 )
@@ -2922,12 +2922,20 @@ class LocalServicePage(Page):
         report = self._sound_check[1]
         if report is None or not report.files_over:
             return True
+        # 选过「不再提醒」的存档：文件数上界没比当时多就不再问（例如房主和玩家都装了放开上限的 Mod）
+        cluster_key = str(cluster.path)
+        dismissed = get_sound_limit_dismissed(cluster_key)
+        if dismissed is not None and report.max_files <= dismissed:
+            return True
         choice = dialogs.ask_choice(
             self.window(), t("local.sound_limit_title"),
             t("local.sound_limit_confirm", count=report.files_text(t("mod.sound_range_dash")), limit=sound_limit.MAX_FILES,
               over=report.min_files - sound_limit.MAX_FILES),
-            [(t("dlg.cancel_btn"), "cancel"), (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel")
-        return choice == "start"
+            [(t("dlg.cancel_btn"), "cancel"), (t("local.sound_limit_mute_btn"), "mute"),
+             (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel")
+        if choice == "mute":
+            set_sound_limit_dismissed(cluster_key, report.max_files)
+        return choice in ("start", "mute")
 
     def _confirm_unregistered_mods(self, ids: list[str], steamcmd: bool) -> bool:
         """文件齐全但 Steam 清单没登记：专服静默跳过，日志里一个字都不提，所以必须在这里讲清楚。"""
