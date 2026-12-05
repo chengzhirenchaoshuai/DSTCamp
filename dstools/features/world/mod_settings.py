@@ -7,6 +7,7 @@
 
 from dataclasses import dataclass
 
+from dstools.features.world import mod_settings_generated
 from dstools.features.world.location_profiles import (
     CAVE_LOCATION,
     FOREST_LOCATION,
@@ -1051,6 +1052,30 @@ TROPICAL_ADVENTURES_SETTINGS: dict[str, ModWorldSetting] = {s.key: s for s in (
 )}
 
 
+def _from_generated(data: dict) -> dict[str, ModWorldSetting]:
+    """把 mod_settings_generated 里的纯数据转成登记表，并登记 Mod 自建分组的标题。"""
+    MOD_CUSTOM_GROUP_NAMES.update(data["groups"])
+    settings = {}
+    for entry in data["entries"]:
+        fields = dict(entry, mod_id=data["mod_id"], locations=frozenset(entry["locations"]),
+                      icon_atlas=tuple(entry["icon_atlas"]) if entry.get("icon_atlas") else None)
+        settings[entry["key"]] = ModWorldSetting(**fields)
+    return settings
+
+
+# workshop-2334209327 == Heap of Foods（更多料理），7.9-B。条目由 gen_mod_world_settings.py 生成：
+#   - key/取值/分组/world：scripts/map/hof_customizations_worldsettings.lua 与 _worldgen.lua 的定义表
+#     （缺省 desc 为 frequency_descriptions、value 为 default）；注册入口 main/map/hof_worldsettings.lua
+#     无条件执行（modworldgenmain 的 INIT_WORLDGEN），world 缺省补成 {"forest"}；
+#   - 取值：desc 指向本体 customize.lua 的同名取值表，文案与原版一致；
+#   - 名称：scripts/strings/localization_zh 与 strings 下的 hof_strings_customizations.lua
+#     （cavetubertrees 两项 Mod 没有中文，游戏里同样显示英文）；
+#   - 分组：scripts/strings/hof_strings_worldsettings.lua 的 AddCustomizeGroup，全是自建组；
+#   - 图标：images/customizationimages/ 下 worldsettings 与 worldgen 两个图集。
+_HOF_ID = mod_settings_generated.HEAP_OF_FOODS["mod_id"]
+HEAP_OF_FOODS_SETTINGS = _from_generated(mod_settings_generated.HEAP_OF_FOODS)
+
+
 # workshop id（不带 "workshop-" 前缀）-> 该 mod 贡献的世界设置登记表。
 MOD_WORLD_SETTINGS: dict[str, dict[str, ModWorldSetting]] = {
     _CHERRY_FOREST_ID: CHERRY_FOREST_SETTINGS,
@@ -1059,6 +1084,7 @@ MOD_WORLD_SETTINGS: dict[str, dict[str, ModWorldSetting]] = {
     _PORKLAND_ID: PORKLAND_SETTINGS,
     _BWB_ID: BENEATH_WORLD_BELOW_SETTINGS,
     _TA_ID: TROPICAL_ADVENTURES_SETTINGS,
+    _HOF_ID: HEAP_OF_FOODS_SETTINGS,
 }
 
 # workshop id -> modinfo.lua 的 priority（未写按 0），本体 mods.lua 按它降序加载 Mod，
@@ -1070,6 +1096,7 @@ MOD_LOAD_PRIORITY: dict[str, float] = {
     _PORKLAND_ID: -1,
     _BWB_ID: -9999999,
     _TA_ID: -100,
+    _HOF_ID: -15,
 }
 
 # 深埋之下在前端修改了原版 OPTIONS：隐藏"大蠕虫"，把"石虾""洞穴蠕虫袭击"排到新增项之前。
@@ -1092,6 +1119,7 @@ MOD_DISPLAY_NAMES: dict[str, dict] = {
     _PORKLAND_ID: {"zh": "云霄国度", "en": "Above the Clouds"},
     _BWB_ID: {"zh": "深埋之下", "en": "Beneath the World Below"},
     _TA_ID: {"zh": "热带冒险 | 忒修斯之船", "en": "Tropical Adventures | Ship of Theseus"},
+    _HOF_ID: {"zh": "更多料理", "en": "Heap of Foods"},
     "3401927745": {"zh": "山河表里", "en": "Montfluv"},
     # 以下两个没有世界设置，只为 Mod 列表名称本地化
     "3330056551": {"zh": "云霄国度补丁", "en": "Above the Clouds Patch"},
@@ -1154,6 +1182,7 @@ MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _PORKLAND_ID: "1.0.50",
     _BWB_ID: "0.4.17.3",
     _TA_ID: "9999999",
+    _HOF_ID: "7.9-B",
 }
 
 
