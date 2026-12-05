@@ -21,6 +21,7 @@ _ITEM_PAD_X = 6
 _ITEM_EXTRA = 3
 _ITEM_ICON = 40  # 列表里游戏风格图标的逻辑尺寸
 _ITEM_ROW_EXTRA = 6  # 带图标的行再额外加高一些，图标上下不顶边
+_BUILTIN_VISIBLE_ROWS = 7  # 「内置选项预设」列表默认显示的行数（森林的选项预设共 7 个）
 
 
 def _playstyle_icon(playstyle_id: str | None) -> QIcon | None:
@@ -211,7 +212,6 @@ class BuiltinSettingsPresetDialog(dialogs.Dialog):
         self._presets = builtin_presets.presets_for_location(location)
         self.body.addWidget(self.text_label(t("world.builtin_preset_hint", location=location_label)))
         self._list = QListWidget()
-        self._list.setMinimumHeight(280)
         self.body.addWidget(self._list, 1)
         self._desc = self.text_label("", muted=True)
         self.body.addWidget(self._desc)
@@ -219,6 +219,9 @@ class BuiltinSettingsPresetDialog(dialogs.Dialog):
             self._desc.setText(t("world.builtin_preset_none", location=location_label))
         # 行高显式给出，原因见 ApplyWorldPresetDialog._reload；图标与游戏「选项预设」列表一致（洞穴预设没有风格）
         row_height = _setup_icon_list(self._list)
+        # 默认高度刚好放下森林的全部选项预设，不用滚动
+        self._list.ensurePolished()
+        self._list.setMinimumHeight(_BUILTIN_VISIBLE_ROWS * row_height + 2 * self._list.frameWidth() + 2)
         for preset in self._presets:
             _add_item(self._list, preset.name, _playstyle_icon(preset.playstyle), row_height,
                       builtin_presets.playstyle_name(preset.playstyle) if preset.playstyle else "")
