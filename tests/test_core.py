@@ -705,6 +705,7 @@ def test_mod_config_choice_keeps_unlisted_value():
                           configuration_options={"worlds": worlds, "cave_portal_shard": "Forest2"})
     dialog.mod_info = ModInfo(config_options=options)
     dialog.read_only, dialog.vars, dialog.choice_maps, dialog.raw_widgets = False, {}, {}, {}
+    dialog._pending_options = []  # 配置项分批构建的待建队列；这里手工建行，视为已全部建好
     rows = [dialog._render_choice_row(opt) for opt in options]  # 留住引用，否则下拉框随行控件被回收
     assert dialog._collect_values() == {"worlds": worlds, "cave_portal_shard": "Forest2", "hud_button": False}
     # 值在可选项里时不加"保持当前值"项；用户选了别的项照常覆盖

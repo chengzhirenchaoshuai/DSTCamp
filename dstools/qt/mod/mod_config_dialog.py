@@ -8,7 +8,7 @@
 import html
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
@@ -250,13 +250,73 @@ class ModConfigDialog(QDialog):
             self._desc_card = self._render_mod_description(description)
             self._body_layout.addWidget(self._desc_card)
 
-        real_options = 0
         shown = mod_info.config_options if default_mode or show_all_options \
             else visible_config_options(mod_info.config_options)
         if not default_mode and workshop_id == client_mod_bridge.CONVERTER_ID:
             # 客户端 Mod 列表很长，放最后，语言等普通选项排在前面
             shown = sorted(shown, key=lambda o: client_mod_bridge.is_list_option(workshop_id, o.name))
-        for opt in shown:
+        # 配置项分批建：先建第一屏就显示窗口，其余在事件循环空闲时补上。一次建完在选项多的 Mod 上
+        # 要一两秒（3673080698 有 200 多项、1.2 万个下拉选项），窗口迟迟不出来像卡住了。
+        # 用到全部配置项的操作（应用、重置、搜索、导入记忆）先调 _ensure_all_built() 补完剩下的
+        self._real_options = 0
+        self._pending_options = list(shown)
+        self._body_layout.addStretch()  # 配置项插在这个弹簧之前
+        self._build_timer = QTimer(self)
+        self._build_timer.setInterval(0)
+        self._build_timer.timeout.connect(self._build_next_batch)
+        self._build_options(self._FIRST_BATCH)
+        if self._pending_options:
+            self._build_timer.start()
+        else:
+            self._finish_build()
+
+        # 按弹窗规范：返回（取消类）、重置靠左用浅色描边，应用（主操作）靠右用主题色。
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        back_btn = dialogs.style_button(QPushButton(t("mod.back")), "secondary")
+        back_btn.clicked.connect(self.close)
+        btn_row.addWidget(back_btn)
+        if not read_only:
+            reset_btn = dialogs.style_button(QPushButton(t("mod.reset")), "secondary")
+            reset_btn.clicked.connect(self._reset)
+            btn_row.addWidget(reset_btn)
+            if not default_mode and recall_for(workshop_id, mod_info):
+                import_btn = dialogs.style_button(QPushButton(t("mod.import_memory_btn")), "secondary")
+                import_btn.clicked.connect(self._import_memory)
+                btn_row.addWidget(import_btn)
+        btn_row.addStretch()
+        if not read_only:
+            apply_btn = QPushButton(t("mod.apply"))
+            apply_btn.clicked.connect(self._apply)
+            btn_row.addWidget(apply_btn)
+        root.addLayout(btn_row)
+
+    # 首批大约一屏多一点；之后每批耗时约 0.1 秒，补建期间滚动、点击仍能响应
+    _FIRST_BATCH = 16
+    _BATCH = 20
+
+    def _build_next_batch(self) -> None:
+        self._build_options(self._BATCH)
+        if not self._pending_options:
+            self._build_timer.stop()
+            self._finish_build()
+
+    def _ensure_all_built(self) -> None:
+        if not self._pending_options:
+            return
+        self._build_timer.stop()
+        self._build_options(len(self._pending_options))
+        self._finish_build()
+
+    def _finish_build(self) -> None:
+        if not self._real_options and not self.mod_info.unsupported_schema:
+            self._body_layout.insertWidget(self._body_layout.count() - 1, QLabel(t("mod.no_config_options")))
+
+    def _build_options(self, limit: int) -> None:
+        """从待建队列里取出至多 limit 项建成控件，插在末尾弹簧之前。"""
+        batch, self._pending_options = self._pending_options[:limit], self._pending_options[limit:]
+        default_mode, workshop_id, mod = self.default_mode, self.workshop_id, self.mod
+        for opt in batch:
             if opt.is_header:
                 label_text = opt.label.strip()
                 # 分组标题放进一个容器，搜索时整体隐藏/显示——标题、分隔线、
@@ -279,10 +339,10 @@ class ModConfigDialog(QDialog):
                     spacer = QWidget()
                     spacer.setFixedHeight(10)
                     hbox.addWidget(spacer)
-                self._body_layout.addWidget(header_box)
+                self._insert_body_widget(header_box)
                 self._search_items.append((header_box, "", True))
                 continue
-            real_options += 1
+            self._real_options += 1
             if not default_mode and client_mod_bridge.is_list_option(workshop_id, opt.name):
                 current_value = mod.configuration_options.get(opt.name, opt.default)
                 widget = self._render_client_mods_editor(opt, current_value)
@@ -291,33 +351,20 @@ class ModConfigDialog(QDialog):
                 widget = self._render_raw_value_editor(opt, current_value)
             else:
                 widget = self._render_choice_row(opt)
-            self._body_layout.addWidget(widget)
+            self._insert_body_widget(widget)
             self._search_items.append((widget, self._opt_search_text(opt), False))
+        # 坑：窗口显示后往滚动区里加控件，滚动区要过几轮事件才把内容容器放大，期间新加的卡片
+        # 被压扁挤成一团（实测 137 张）。每批建完立即把容器调到布局所需高度（滚动区稍后也会调成这样）
+        body = self._body_layout.parentWidget()
+        need = self._body_layout.minimumSize().height()
+        if body.height() < need:
+            body.resize(body.width(), need)
 
-        if not real_options and not mod_info.unsupported_schema:
-            self._body_layout.addWidget(QLabel(t("mod.no_config_options")))
-        self._body_layout.addStretch()
-
-        # 按弹窗规范：返回（取消类）、重置靠左用浅色描边，应用（主操作）靠右用主题色。
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        back_btn = dialogs.style_button(QPushButton(t("mod.back")), "secondary")
-        back_btn.clicked.connect(self.close)
-        btn_row.addWidget(back_btn)
-        if not read_only:
-            reset_btn = dialogs.style_button(QPushButton(t("mod.reset")), "secondary")
-            reset_btn.clicked.connect(self._reset)
-            btn_row.addWidget(reset_btn)
-            if not default_mode and recall_for(workshop_id, mod_info):
-                import_btn = dialogs.style_button(QPushButton(t("mod.import_memory_btn")), "secondary")
-                import_btn.clicked.connect(self._import_memory)
-                btn_row.addWidget(import_btn)
-        btn_row.addStretch()
-        if not read_only:
-            apply_btn = QPushButton(t("mod.apply"))
-            apply_btn.clicked.connect(self._apply)
-            btn_row.addWidget(apply_btn)
-        root.addLayout(btn_row)
+    def _insert_body_widget(self, widget: QWidget) -> None:
+        self._body_layout.insertWidget(self._body_layout.count() - 1, widget)
+        # 窗口已显示时，新加的子控件要等下一轮事件才显示，布局算尺寸会把它当隐藏的忽略掉（见 _build_options）
+        if self._body_layout.parentWidget().isVisible():
+            widget.show()
 
     @staticmethod
     def _banner(text: str, color: str) -> QLabel:
@@ -374,9 +421,10 @@ class ModConfigDialog(QDialog):
         combo = QComboBox()
         combo.setMinimumWidth(260)
         combo.setEnabled(not self.read_only)
-        for i, (desc, _data) in enumerate(items):
-            # 下拉项只能显示纯文本，手柄按键字符换成 [LB] 这类记号
-            combo.addItem(controller_glyphs.to_plain(desc))
+        # 下拉项只能显示纯文本，手柄按键字符换成 [LB] 这类记号。一次性加入：逐项 addItem 在选项多的
+        # Mod 上很慢（3673080698 共 1.2 万项，每项都要重算尺寸、回调样式）
+        combo.addItems([controller_glyphs.to_plain(desc) for desc, _data in items])
+        for i in range(len(items)):
             # 每个下拉项自己的说明用 item 的 ToolTipRole 提供——展开下拉框
             # 后鼠标悬停到某一项上时显示该项注释（strip 掉对齐空格，空则不显示）。
             hover_text = self._tooltip_text(hovers[i])
@@ -500,6 +548,7 @@ class ModConfigDialog(QDialog):
     def _apply_search(self, text: str) -> None:
         """按搜索框内容过滤配置列表：匹配标题或注释的选项显示、其余隐藏；
         分组标题只要下面还有匹配项就显示。空搜索恢复全部。"""
+        self._ensure_all_built()
         needle = text.strip().casefold()
         if self._desc_card is not None:
             self._desc_card.setVisible(not needle)
@@ -773,6 +822,7 @@ class ModConfigDialog(QDialog):
 
     # ── 应用 / 重置 ─────────────────────────────────────────────────────
     def _reset(self) -> None:
+        self._ensure_all_built()
         for opt in self.mod_info.config_options:
             if opt.is_header:
                 continue
@@ -790,6 +840,7 @@ class ModConfigDialog(QDialog):
 
     def _collect_values(self) -> dict:
         """读取界面上各配置项的当前值。"""
+        self._ensure_all_built()  # 还没建的配置项不在 self.vars 里，会被漏掉
         values = {}
         for opt in self.mod_info.config_options:
             if opt.is_header:
