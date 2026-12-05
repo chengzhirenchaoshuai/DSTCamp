@@ -157,6 +157,20 @@ def run_lua_snippet(lua_code: str, timeout: float = DEFAULT_TIMEOUT) -> Any:
 
 FULL_FILE_TIMEOUT = 3.0
 
+
+def _run_file_then_read(file_text: str, folder_name: str | None, readback: str) -> str:
+    """拼出「注入 folder_name → 执行整份 modinfo.lua → 读回全局」的代码。
+
+    modinfo.lua 包进一个函数里调用：有的 Mod 在文件中途写顶层 ``return``（如 3673080698 的
+    ``if IsChinese == true then return end``，游戏执行到这里就停），直接把读回语句拼在末尾会被
+    跳过，整份结果变成 nil。函数内的 return 只结束该函数，读回照常执行，与游戏读环境全局的效果一致。
+    """
+    preamble = ""
+    if folder_name is not None:
+        escaped = folder_name.replace("\\", "\\\\").replace('"', '\\"')
+        preamble = f'folder_name = "{escaped}"\n'
+    return f"{preamble}(function(...)\n{file_text}\nend)()\n{readback}"
+
 # 版本读取协议：追加在末尾的 return 只有整份文件无错执行完才会运行，不会把报错前的临时赋值当最终值。
 # v2 加 version_compatible，v3 加最终 name，v4 加图标声明。
 VERSION_CONTRACT_VERSION = 4
@@ -166,12 +180,9 @@ def resolve_mod_versions(
     file_text: str, timeout: float = FULL_FILE_TIMEOUT, folder_name: str | None = None
 ) -> dict[str, Any] | None:
     """完整执行 ``modinfo.lua`` 并返回列表所需的可信简单元数据。"""
-    preamble = ""
-    if folder_name is not None:
-        escaped = folder_name.replace("\\", "\\\\").replace('"', '\\"')
-        preamble = f'folder_name = "{escaped}"\n'
-    code = (
-        f"{preamble}{file_text}\n"
+    code = _run_file_then_read(
+        file_text,
+        folder_name,
         "return {\n"
         "  name = {declared = name ~= nil, value = name},\n"
         "  icon = {declared = icon ~= nil, value = icon},\n"
@@ -179,7 +190,7 @@ def resolve_mod_versions(
         "  version = {declared = version ~= nil, value = version},\n"
         "  version_compatible = {declared = version_compatible ~= nil, "
         "value = version_compatible},\n"
-        "}\n"
+        "}\n",
     )
     result = run_lua_snippet(code, timeout=timeout)
     if not isinstance(result, dict):
@@ -222,12 +233,9 @@ def resolve_full_config_options(
     返回字段 dict（未设置的字段可能缺失），整体失败/超时返回 None。
     """
     fields = ", ".join(f"{f} = {f}" for f in _FIELDS_TO_READ_BACK)
-    preamble = ""
-    if folder_name is not None:
-        escaped = folder_name.replace("\\", "\\\\").replace('"', '\\"')
-        preamble = f'folder_name = "{escaped}"\n'
     return run_lua_snippet(
-        f"{preamble}{file_text}\nreturn {{{fields}}}\n", timeout=timeout
+        _run_file_then_read(file_text, folder_name, f"return {{{fields}}}\n"),
+        timeout=timeout,
     )
 
 

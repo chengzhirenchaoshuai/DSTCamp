@@ -1550,6 +1550,12 @@ def test_mod_version_resolution():
     )
     assert conditional["version"] == {"declared": True, "value": "workshop"}
 
+    # 文件中途的顶层 return（3673080698：中文段落后 return）不能让读回被跳过
+    early_return = resolve_mod_versions(
+        'version = "1.0"\nif locale == "zh" then\n    return\nend\nversion = "en"'
+    )
+    assert early_return["version"] == {"declared": True, "value": "1.0"}
+
     assert resolve_mod_versions('version = "temporary"\nmissing_engine_api()') is None
     assert normalize_version_result(None).status == VERSION_UNRESOLVED
 
