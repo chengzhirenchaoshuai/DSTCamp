@@ -2932,7 +2932,7 @@ class LocalServicePage(Page):
             t("local.sound_limit_confirm", count=report.files_text(t("mod.sound_range_dash")), limit=sound_limit.MAX_FILES,
               over=report.min_files - sound_limit.MAX_FILES),
             [(t("dlg.cancel_btn"), "cancel"), (t("local.sound_limit_mute_btn"), "mute"),
-             (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel")
+             (t("local.missing_mods_start_anyway_btn"), "start")], default="cancel", min_width=560)
         if choice == "mute":
             set_sound_limit_dismissed(cluster_key, report.max_files)
         return choice in ("start", "mute")
