@@ -33,8 +33,10 @@ def test_save_splits_by_category_and_custom_base_resolves():
         assert user_presets.resolve_base_ids(raw, "forest", user_dir) == ("ENDLESS", "SURVIVAL_TOGETHER")
         # 游戏把名称的 UTF-8 字节逐个当 Latin-1 字符拼文件名：游戏实测存「测试」得到这个文件名
         game_stem = "CUSTOM_" + bytes.fromhex("E6B58BE8AF95").decode("latin-1")
-        user_presets.save_preset(user_dir, "测试", "", "ENDLESS", "ENDLESS", {}, {})
+        user_presets.save_preset(user_dir, "测试", "", "ENDLESS", "ENDLESS", {}, {}, playstyle="wilderness")
         assert (folder / (game_stem + ".wsp")).is_file()
+        # 手选的图标代替按世界设置算出的风格写入
+        assert next(p for p in user_presets.list_presets(user_dir)[0] if p.name == "测试").playstyle == "wilderness"
         assert "CUSTOM_测试" in [p.preset_id for p in user_presets.list_presets(user_dir)[0]]
         try:
             user_presets.save_preset(user_dir, "a/b", "", "ENDLESS", "ENDLESS", {}, {})

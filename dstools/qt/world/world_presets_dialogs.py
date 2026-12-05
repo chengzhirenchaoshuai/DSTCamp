@@ -12,6 +12,7 @@ from dstools.features.world.icons import get_playstyle_icon_path
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
+from dstools.qt.world.playstyle_picker import PlaystylePicker
 
 # 与主题 QListWidget::item 的 padding（4px 6px）一致；_ITEM_EXTRA 为样式自带的边框/焦点框余量（本机实测正常行高
 # 比字高加内边距多 3px）
@@ -53,16 +54,21 @@ def _detail_text(playstyle_id: str | None, description: str) -> str:
 
 
 class SaveWorldPresetDialog(dialogs.Dialog):
-    """填预设名称与说明；同名（不分大小写）时先确认覆盖。确认后 name/description 为填写结果。"""
+    """填预设名称、说明并选预设图标；同名（不分大小写）时先确认覆盖。确认后 name/description 为填写结果，
+    playstyle 为手选的图标（跟随世界设置时为 None）。settings 为要保存的世界设置取值，用来算"跟随"的风格。"""
 
-    def __init__(self, parent, user_dir: Path):
+    def __init__(self, parent, user_dir: Path, settings: dict):
         super().__init__(parent, t("world.preset_save_btn"), "md")
         self._user_dir = user_dir
         self.name = ""
         self.description = ""
+        self.playstyle: str | None = None
         self.body.addWidget(self.text_label(t("world.preset_save_intro"), muted=True))
         self._name_edit = self._field(t("world.preset_name_label"))
         self._desc_edit = self._field(t("world.preset_desc_label"))
+        self.body.addSpacing(4)
+        self._style_picker = PlaystylePicker(builtin_presets.calc_playstyle(settings))
+        self.body.addWidget(self._style_picker)
         self._error = self.error_label()
         self.body.addWidget(self._error)
         self.add_buttons()
@@ -87,6 +93,7 @@ class SaveWorldPresetDialog(dialogs.Dialog):
                 self, t("world.preset_save_btn"), t("world.preset_exists", name=name)):
             return
         self.name, self.description = name, self._desc_edit.text().strip()
+        self.playstyle = self._style_picker.chosen()
         self.accept()
 
 

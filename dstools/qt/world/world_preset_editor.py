@@ -7,13 +7,11 @@ customize.lua 默认值显示，与游戏载入自定义预设时一致。只改
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QStackedWidget
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QStackedWidget
 
 from dstools.features.mod.parser import resolve_wegame_client_mods_dir
 from dstools.features.world import builtin_presets, user_presets
-from dstools.features.world.icons import get_playstyle_icon_path
 from dstools.features.world.location_profiles import CAVE_LOCATION, get_location_definition
 from dstools.features.world.mod_settings import filter_mod_world_settings, get_mod_categories, get_mod_world_settings
 from dstools.features.world.reader import WorldOverride, WorldPreset
@@ -23,23 +21,10 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.threads import run_async
 from dstools.qt.widgets import PillTabBar
+from dstools.qt.world.playstyle_picker import PlaystylePicker
 from dstools.qt.world.world_panel import WorldPanel
 
 FLASH_MS = 200  # 被点的箭头短暂画成"按下"效果，与世界设置页一致
-_PLAYSTYLE_ICON = 44  # 预览用游戏风格图标的逻辑尺寸
-_COMBO_ICON = 24  # 下拉项里游戏风格图标的逻辑尺寸
-
-
-def playstyle_pixmap(playstyle_id: str, size: int, device_ratio: float) -> QPixmap | None:
-    """按屏幕缩放比缩到物理像素的游戏风格图标；没有图标时返回 None。"""
-    path = get_playstyle_icon_path(playstyle_id)
-    if path is None:
-        return None
-    physical = max(1, round(size * device_ratio))
-    pixmap = QPixmap(str(path)).scaled(physical, physical, Qt.AspectRatioMode.KeepAspectRatio,
-                                       Qt.TransformationMode.SmoothTransformation)
-    pixmap.setDevicePixelRatio(device_ratio)
-    return pixmap
 
 
 class WorldPresetEditorDialog(dialogs.Dialog):
@@ -77,34 +62,12 @@ class WorldPresetEditorDialog(dialogs.Dialog):
         form.addWidget(self._desc_edit, 1)
         self.body.addLayout(form)
 
-        # 只有世界设置文件才有游戏风格（游戏同样只在 .wsp 里存）。图标默认跟随世界设置实时更新，也可手选：
-        # 第 0 项为"跟随世界设置"，其后按 PLAYSTYLE_DEFS 顺序列出各风格
-        style_row = QHBoxLayout()
-        self._style_icon = QLabel()
-        self._style_icon.setFixedSize(_PLAYSTYLE_ICON, _PLAYSTYLE_ICON)
-        self._style_label = self.text_label(t("world.playstyle_icon_label"), wrap=False)
-        self._style_combo = QComboBox()
-        self._style_combo.setObjectName("opaquePopup")
-        self._style_combo.setIconSize(QSize(_COMBO_ICON, _COMBO_ICON))
-        self._style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self._style_combo.setToolTip(t("world.playstyle_icon_tip"))
-        self._style_combo.addItem("", None)
-        for playstyle_id in user_presets.PLAYSTYLE_IDS:
-            path = get_playstyle_icon_path(playstyle_id)
-            self._style_combo.addItem(QIcon(str(path)) if path else QIcon(),
-                                      builtin_presets.playstyle_name(playstyle_id), playstyle_id)
+        # 只有世界设置文件才有游戏风格（游戏同样只在 .wsp 里存）；"跟随世界设置"项随取值实时更新。
         # 文件里存的风格与按世界设置算出的不同，说明是手选的（游戏自己保存时总是按设置算）
-        stored = preset.playstyle
-        manual = stored in user_presets.PLAYSTYLE_IDS and stored != builtin_presets.calc_playstyle(preset.settings)
-        self._initial_style_index = self._style_combo.findData(stored) if manual else 0
-        self._style_combo.setCurrentIndex(self._initial_style_index)
-        self._style_combo.currentIndexChanged.connect(lambda _index: self._update_playstyle())
-        style_row.addWidget(self._style_icon)
-        style_row.addSpacing(6)
-        style_row.addWidget(self._style_label)
-        style_row.addWidget(self._style_combo)
-        style_row.addStretch()
-        self.body.addLayout(style_row)
+        auto = builtin_presets.calc_playstyle(preset.settings)
+        self._style_picker = PlaystylePicker(auto, preset.playstyle if preset.playstyle != auto else None)
+        self._style_picker.setVisible(bool(preset.settings_base))
+        self.body.addWidget(self._style_picker)
 
         # 预设只有一类文件时（游戏允许只存世界设置或只存世界生成）只显示那一类，另一类没处可写
         self._tab_kinds = [kind for kind, has in (("rules", bool(preset.settings_base)),
@@ -128,7 +91,6 @@ class WorldPresetEditorDialog(dialogs.Dialog):
         self._error = self.error_label()
         self.body.addWidget(self._error)
         self.add_buttons()
-        self._update_playstyle()
         self._render()
         self._load_mod_icons()
 
@@ -159,24 +121,6 @@ class WorldPresetEditorDialog(dialogs.Dialog):
         else:
             self._panels[kind].set_data(view.generation_categories, view.generation_by_category, self._location,
                                         self._mod_settings, self._mod_icons)
-
-    def _update_playstyle(self) -> None:
-        has_settings = bool(self._preset.settings_base)
-        for widget in (self._style_icon, self._style_label, self._style_combo):
-            widget.setVisible(has_settings)
-        if not has_settings:
-            return
-        auto = builtin_presets.calc_playstyle(self._settings)
-        auto_path = get_playstyle_icon_path(auto)
-        self._style_combo.setItemText(0, t("world.playstyle_auto", name=builtin_presets.playstyle_name(auto)))
-        self._style_combo.setItemIcon(0, QIcon(str(auto_path)) if auto_path else QIcon())
-        playstyle = self._chosen_playstyle() or auto
-        pixmap = playstyle_pixmap(playstyle, _PLAYSTYLE_ICON, self.devicePixelRatioF())
-        self._style_icon.setPixmap(pixmap if pixmap is not None else QPixmap())
-
-    def _chosen_playstyle(self) -> str | None:
-        """手选的游戏风格；跟随世界设置时为 None。"""
-        return self._style_combo.currentData()
 
     def _load_mod_icons(self) -> None:
         """Mod 设置项的图标从 Mod 文件夹里解析，放后台；本机没装那个 Mod 时就没有图标。"""
@@ -222,13 +166,13 @@ class WorldPresetEditorDialog(dialogs.Dialog):
         self._dirty = True
         self._panels["rules" if is_rule else "generation"].set_flash((key, delta))
         self._flash_timer.start()
-        self._update_playstyle()
+        self._style_picker.set_auto(builtin_presets.calc_playstyle(self._settings))
         self._render()
 
     def _has_changes(self) -> bool:
         return (self._dirty or self._name_edit.text().strip() != self._preset.name
                 or self._desc_edit.text().strip() != self._preset.description
-                or self._style_combo.currentIndex() != self._initial_style_index)
+                or self._style_picker.is_modified())
 
     def accept_if_valid(self) -> None:
         try:
@@ -236,7 +180,7 @@ class WorldPresetEditorDialog(dialogs.Dialog):
                 self._user_dir, self._preset.preset_id, self._name_edit.text(), self._desc_edit.text().strip(),
                 settings=self._settings if self._preset.settings_base else None,
                 worldgen=self._worldgen if self._preset.worldgen_base else None,
-                playstyle=self._chosen_playstyle() if self._preset.settings_base else None)
+                playstyle=self._style_picker.chosen() if self._preset.settings_base else None)
         except (ValueError, user_presets.UserPresetError) as exc:
             self._error.setText(str(exc))
             return

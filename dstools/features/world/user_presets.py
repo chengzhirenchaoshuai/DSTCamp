@@ -206,9 +206,13 @@ def _write_file(path: Path, data: dict) -> None:
 
 
 def save_preset(user_dir: Path, name: str, description: str, settings_base: str, worldgen_base: str,
-                settings: dict, worldgen: dict) -> UserPreset:
-    """写入一对 .wsp/.wgp（同名覆盖，是否覆盖由调用方先确认）；返回写入的预设。"""
+                settings: dict, worldgen: dict, playstyle: str | None = None) -> UserPreset:
+    """写入一对 .wsp/.wgp（同名覆盖，是否覆盖由调用方先确认）；返回写入的预设。playstyle 为手选的图标，
+    不给时与游戏一样按世界设置算出。"""
     name = validate_name(name)
+    if playstyle is not None and playstyle not in PLAYSTYLE_IDS:
+        raise ValueError(f"未知的游戏风格：{playstyle}")
+    playstyle = playstyle or calc_playstyle(settings)
     if not settings_base or not worldgen_base:
         raise ValueError("缺少基础预设 ID")
     if settings_base.upper().startswith(PRESET_PREFIX) or worldgen_base.upper().startswith(PRESET_PREFIX):
@@ -221,12 +225,12 @@ def save_preset(user_dir: Path, name: str, description: str, settings_base: str,
             data = {"baseid": base, "desc": description, "name": name, "overrides": dict(overrides),
                     "version": _VERSION}
             if ext == SETTINGS_EXT:
-                data["playstyle"] = calc_playstyle(settings)
+                data["playstyle"] = playstyle
             _write_file(folder / (file_stem(preset_id) + ext), data)
     except OSError as exc:
         raise UserPresetError(f"无法写入预设：{exc}") from exc
     return UserPreset(preset_id, name, description, settings_base, worldgen_base, dict(settings), dict(worldgen),
-                      calc_playstyle(settings))
+                      playstyle)
 
 
 def update_preset(user_dir: Path, preset_id: str, name: str, description: str,

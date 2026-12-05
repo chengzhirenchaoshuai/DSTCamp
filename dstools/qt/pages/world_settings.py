@@ -543,16 +543,20 @@ class WorldSettingsPage(Page):
         user_dir = self._preset_user_dir(title)
         if user_dir is None:
             return
-        dialog = SaveWorldPresetDialog(self.window(), user_dir)
-        if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
-            return
         try:
             table = page_data.current_override_table(data)
             # 未登记的 key 不知道属于哪一类，不写入（has_ocean 等内部字段游戏保存预设时同样不存）
             settings, worldgen, _unknown = user_presets.split_overrides(table, data.location, data.mod_settings)
             settings_base, worldgen_base = user_presets.resolve_base_ids(data.preset.raw, data.location, user_dir)
+        except (OSError, ValueError, ShardIndexError, user_presets.UserPresetError) as exc:
+            dialogs.show_error(self.window(), title, str(exc))
+            return
+        dialog = SaveWorldPresetDialog(self.window(), user_dir, settings)
+        if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
+            return
+        try:
             user_presets.save_preset(user_dir, dialog.name, dialog.description, settings_base, worldgen_base,
-                                     settings, worldgen)
+                                     settings, worldgen, dialog.playstyle)
         except (OSError, ValueError, ShardIndexError, user_presets.UserPresetError) as exc:
             dialogs.show_error(self.window(), title, str(exc))
             return
