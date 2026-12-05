@@ -109,7 +109,24 @@ def test_crash_judgement_needs_both_code_and_count():
     assert any("很可能" in line for line in sl.log_bundle_lines(over, 1))
     assert not any("判断" in line for line in sl.log_bundle_lines(fine, 1) + sl.log_bundle_lines(over, 0))
     logs = [("Client/a.txt", "[00:00:08]: " + sl.FMOD_FULL_MARKER + ". "), ("Client/b.txt", "ok")]
-    assert len(sl.sound_error_lines(logs)) == 1
+    assert len(sl.client_sound_lines(logs)) == 1
+
+
+def test_client_log_fmod_limit_mods():
+    # 行格式取自真机日志（reference/fmod_limit_plugin/ingame8k）；重载 Mod 后第二遍是「之前已放开」
+    lifted = ("[00:00:03]: [fmod_limit]\t128 个音效文件 已放开\t\r\n"
+              "[00:00:03]: [fmod_limit]\t8192 种音效 已放开（上限 16383，已用 2906 格）\t\r\n"
+              "[00:01:10]: [fmod_limit]\t128 个音效文件 之前已放开\t\r\n"
+              "[00:02:00]: " + sl.FMOD_FULL_MARKER + "\r\n"
+              "[00:00:05]: [SBSnd] 推迟 workshop-1（世界 forest）：a.fev\r\n")
+    no_jit = "[00:00:03]: [fmod_limit]\t未生效：拿不到 ffi，需要启用 LuaJIT 模组\t\r\n"
+    changed = "[00:00:03]: [fmod_limit]\t128 个音效文件 未生效：第 3 字节不同（应为 7F，实际 90），游戏可能更新过\t\r\n"
+    a, full, sbsnd = sl.client_sound_lines([("Client/a.txt", lifted)])
+    assert "闪退不是音效文件数造成的" in a and "已放开到 16383" in a
+    assert full.endswith("超过 16383") and "推迟了 1 次" in sbsnd
+    (b,) = sl.client_sound_lines([("Client/b.txt", no_jit)])
+    (c,) = sl.client_sound_lines([("Client/c.txt", changed)])
+    assert "没生效（拿不到 ffi" in b and "没生效（第 3 字节不同" in c
     xml = "<Data>dontstarve_steam_x64.exe</Data><Data>c0000374</Data>"
     assert sl._is_heap_crash(xml) and not sl._is_heap_crash(xml.replace("steam", "dedicated_server"))
 

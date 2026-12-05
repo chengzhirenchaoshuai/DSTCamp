@@ -362,7 +362,10 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         zip_path = output_dir / f"DSTCamp_日志_{cluster_path.name}_{stamp}_{suffix}.zip"
         suffix += 1
     from dstools import __version__
+    from dstools.features.mod.sound_limit import client_sound_lines
 
+    # 客户端日志先读出来：音效相关判断要写进 manifest 开头（群机器人只读开头这一段）
+    client_tails = _client_log_entries(cluster_path, files)
     manifest = [
         "DSTCamp 本地服务器日志包",
         f"DSTCamp 版本：{__version__}",
@@ -372,18 +375,17 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         *_nat_summary(shard_names, nat_owners),
         _luajit_summary(),
         *(status_lines or []),
+        *client_sound_lines(client_tails),
         "说明：已跳过 cluster_token、管理员列表等敏感文件；SteamCMD 日志已去掉账号与 SteamID，不含登录凭据；"
         "frpc 日志已去掉樱花 Token；客户端日志不含聊天记录。",
         "",
     ]
-    from dstools.features.mod.sound_limit import sound_error_lines
     from dstools.shared.frpc_log import frpc_log_path
 
     tails = _steamcmd_log_entries()
     frpc_text = _read_tail(frpc_log_path(cluster_path), _FRPC_LOG_TAIL_BYTES)
     if frpc_text is not None:
         tails.append(("DSTCamp/frpc.log", frpc_text))
-    client_tails = _client_log_entries(cluster_path, files)
     tails.extend(client_tails)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for source, arcname in files:
@@ -405,7 +407,6 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
             manifest.append("DSTCamp/network_check.txt：最近 3 天没做过网络体检")
         if not client_tails:
             manifest.append("Client/：本机没有与服务器日志同一时段的客户端日志")
-        manifest += sound_error_lines(client_tails)
         manifest += [
             "",
             "Client/ 只有开服这台电脑的客户端日志（不含聊天记录）。其他玩家的客户端日志在他们自己电脑的"

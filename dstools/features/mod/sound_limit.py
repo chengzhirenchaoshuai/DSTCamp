@@ -289,7 +289,55 @@ def log_bundle_lines(report: SoundReport | None, heap_crashes: int | None) -> li
     return lines
 
 
-def sound_error_lines(client_logs: list[tuple[str, str]]) -> list[str]:
-    """客户端日志 [(包内路径, 内容)] 里出现 FMOD 满额报错的，各写一行判断。"""
-    return [f"{name}：有 FMOD 满额报错（{FMOD_FULL_MARKER}），很可能是音效种数超过 {MAX_EVENTS}"
-            for name, text in client_logs if FMOD_FULL_MARKER in text]
+# 「放开音效文件上限」模组（FmodLimit，工坊 3850992122）的输出：print("[fmod_limit]", 消息)，参数间是制表符。
+# 每次重载 Mod 都会再输出一遍（第二遍是「之前已放开」），按最后一次算。
+_FMOD_LIMIT_RE = re.compile(r"\[fmod_limit\]\s+(.+)")
+_FMOD_LIMIT_DONE = ("已放开", "之前已放开")
+FMOD_LIMIT_EVENTS = 16383  # 该模组开启 8192 选项后的上限
+# 「音效包按需加载」模组（工坊 3845878957）把用不到的 .fev 推迟加载，每推迟一个 Mod 输出一行
+_SBSND_DEFER = "[SBSnd] 推迟 "
+
+
+def _fmod_limit_state(text: str) -> tuple[str | None, str | None, bool, str | None]:
+    """(128 状态, 未生效原因, 8192 是否已放开, 最后一次音效统计)；没有该模组的输出时 128 状态与原因都是 None。"""
+    files_state = reason = stats = None
+    events_lifted = False
+    for match in _FMOD_LIMIT_RE.finditer(text):
+        message = match.group(1).strip()
+        if message.startswith("未生效："):  # 整个模组没生效（没有 LuaJIT 等）
+            files_state, reason = "failed", message.removeprefix("未生效：").strip()
+        elif message.startswith("128 个音效文件 "):
+            rest = message.removeprefix("128 个音效文件 ").strip()
+            if rest.startswith(_FMOD_LIMIT_DONE):  # 旧版写成「之前已放开（通常是原生插件改的）」
+                files_state, reason = "lifted", None
+            else:
+                files_state, reason = "failed", rest.removeprefix("未生效：").strip()
+        elif message.startswith("8192 种音效 "):
+            events_lifted = message.removeprefix("8192 种音效 ").startswith(_FMOD_LIMIT_DONE)
+        elif message.startswith("当前音效 "):
+            stats = message
+    return files_state, reason, events_lifted, stats
+
+
+def client_sound_lines(client_logs: list[tuple[str, str]]) -> list[str]:
+    """客户端日志 [(包内路径, 内容)] 里与音效上限有关的情况，各写一行：FMOD 满额报错、
+    FmodLimit 是否生效、音效包按需加载推迟了多少个 Mod。日志只截了末尾，开头的输出可能不在里面，没找到不代表没装。"""
+    lines = []
+    for name, text in client_logs:
+        files_state, reason, events_lifted, stats = _fmod_limit_state(text)
+        if files_state == "lifted":
+            line = (f"{name}：已用「放开音效文件上限」模组（FmodLimit）放开 {MAX_FILES} 个音效文件上限，"
+                    "这台电脑的闪退不是音效文件数造成的（其他玩家没装仍会闪退）")
+            line += f"；8192 种音效上限已放开到 {FMOD_LIMIT_EVENTS}" if events_lifted else "；8192 种音效上限未放开"
+            lines.append(line + (f"；进世界时{stats}" if stats else ""))
+        elif files_state == "failed":
+            lines.append(f"{name}：装了「放开音效文件上限」模组（FmodLimit）但没生效（{reason}），"
+                         f"超过 {MAX_FILES} 个音效文件仍会闪退")
+        if FMOD_FULL_MARKER in text:
+            limit = FMOD_LIMIT_EVENTS if events_lifted else MAX_EVENTS
+            lines.append(f"{name}：有 FMOD 满额报错（{FMOD_FULL_MARKER}），很可能是音效种数超过 {limit}")
+        deferred = text.count(_SBSND_DEFER)
+        if deferred:
+            lines.append(f"{name}：「音效包按需加载」模组推迟了 {deferred} 次 Mod 音效包，"
+                         "实际加载的音效文件比上面的统计少")
+    return lines
