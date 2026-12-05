@@ -108,26 +108,46 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.1.1 changes
+## 2.1.2 changes
 
 ### ✨ New features
 
-- Mod sound limit warning: counts the sound files of enabled Mods and warns on the Mods page and before launch when nearing or over the limit (128 files; beyond that players crash while loading into the server, and the server reports nothing).
+- World settings support Heap of Foods and the Tropical Adventures remake.
+- World presets and Mod presets can be edited directly and given icons.
+- "Save as Preset" saves the currently enabled Mods directly, without ticking them one by one.
 
 ### ✨ Improvements
+
+- The config window of Mods with many options opens faster (about 1.4 s down to 0.4 s).
+- When there are too many sound files, the warning suggests players install FmodLimit (now among the recommended Mods); the pre-launch warning can be turned off per save.
+- Log bundles recognize Mods that lift the sound limit, so crash causes are judged more accurately.
+- The preset and Mod preset windows no longer preselect the first row, and double-clicking a Mod preset applies it.
+- "Pick from Save" for admins and the blocklist shows progress while reading, and repeated clicks no longer open several windows.
+
+### 🐞 Fixes
+
+- Some Mods' configs could not be read (such as the Huahua World ranking system).
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.1.1)</strong></summary>
+
+### 2.1.1
+
+#### ✨ New features
+
+- Mod sound limit warning: counts the sound files of enabled Mods and warns on the Mods page and before launch when nearing or over the limit (128 files; beyond that players crash while loading into the server, and the server reports nothing).
+
+#### ✨ Improvements
 
 - Save corruption prompts gain a "Start Anyway" button, so you can still launch if the check is wrong; automatic crash restart still stops on corruption.
 - The Sakura token can be cleared: leave "Change Token" empty and confirm; existing mappings can still be turned off afterwards.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Some healthy saves were misreported as "save file corrupted" and could not be launched.
 - When the Sakura API errored (such as persistent HTTP 500), mappings stayed on "Loading" and could not be turned off.
 - Sakura's turn-off-mapping prompts described the wrong situation; clicking frpc "Start" without a token did nothing.
 - In the Mod update window, a very long Steam nickname widened the account filter and squeezed the tabs unreadable.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.1.0)</strong></summary>
 
 ### 2.1.0
 
