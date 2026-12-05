@@ -10,6 +10,7 @@ from dstools.features.mod import presets
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.mod.mod_session_panel import ModSessionPanel
+from dstools.qt.mod.preset_icon_picker import PresetIconPicker
 
 
 class PresetEditorDialog(dialogs.Dialog):
@@ -34,6 +35,8 @@ class PresetEditorDialog(dialogs.Dialog):
         self._desc_edit = QLineEdit(preset.description)
         form.addWidget(self._desc_edit, 1)
         self.body.addLayout(form)
+        self._icon_picker = PresetIconPicker(preset.icon)
+        self.body.addWidget(self._icon_picker)
 
         self._panel = ModSessionPanel(ctx, t("preset.editor_filter_desc_enabled"),
                                       t("preset.editor_filter_desc_all"), keep_missing=True)
@@ -63,7 +66,8 @@ class PresetEditorDialog(dialogs.Dialog):
 
     def _has_changes(self) -> bool:
         return (self._dirty or self._name_edit.text().strip() != self._preset.name
-                or self._desc_edit.text().strip() != self._preset.description)
+                or self._desc_edit.text().strip() != self._preset.description
+                or self._icon_picker.is_modified())
 
     def accept_if_valid(self) -> None:
         if self._panel.scan_running:
@@ -74,7 +78,7 @@ class PresetEditorDialog(dialogs.Dialog):
             return
         edited = presets.build_edited_preset(
             self._preset, name, self._desc_edit.text().strip(), self._panel.mod_data, self._panel.mod_infos,
-            self._panel.client_mods_disabled)
+            self._panel.client_mods_disabled, icon=self._icon_picker.chosen() or "")
         if not edited.mods:
             self._error.setText(t("preset.save_none_selected"))
             return

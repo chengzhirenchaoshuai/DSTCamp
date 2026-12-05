@@ -3,24 +3,19 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QFontMetrics, QIcon
-from PySide6.QtWidgets import QLineEdit, QListWidget, QListWidgetItem, QPushButton
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QLineEdit, QListWidget, QPushButton
 
 from dstools.features.world import builtin_presets, user_presets
 from dstools.features.world.icons import get_playstyle_icon_path
 from dstools.i18n import t
 from dstools.qt import dialogs
+from dstools.qt.icon_picker import add_icon_item as _add_item
+from dstools.qt.icon_picker import setup_icon_list as _setup_icon_list
 from dstools.qt.theme import theme
 from dstools.qt.world.playstyle_picker import PlaystylePicker
 
-# 与主题 QListWidget::item 的 padding（4px 6px）一致；_ITEM_EXTRA 为样式自带的边框/焦点框余量（本机实测正常行高
-# 比字高加内边距多 3px）
-_ITEM_PAD_Y = 4
-_ITEM_PAD_X = 6
-_ITEM_EXTRA = 3
-_ITEM_ICON = 40  # 列表里游戏风格图标的逻辑尺寸
-_ITEM_ROW_EXTRA = 6  # 带图标的行再额外加高一些，图标上下不顶边
 _BUILTIN_VISIBLE_ROWS = 7  # 「内置选项预设」列表默认显示的行数（森林的选项预设共 7 个）
 
 
@@ -28,24 +23,6 @@ def _playstyle_icon(playstyle_id: str | None) -> QIcon | None:
     """列表项用的游戏风格图标；QIcon 按屏幕缩放比自行取物理像素。没有风格或图标时返回 None。"""
     path = get_playstyle_icon_path(playstyle_id or "")
     return QIcon(str(path)) if path else None
-
-
-def _setup_icon_list(widget: QListWidget) -> int:
-    """给列表设好图标尺寸，返回显式行高（同时容纳文字与图标，原因见 ApplyWorldPresetDialog._reload）。"""
-    widget.setIconSize(QSize(_ITEM_ICON, _ITEM_ICON))
-    metrics = QFontMetrics(widget.font())
-    return max(metrics.height(), _ITEM_ICON) + 2 * _ITEM_PAD_Y + _ITEM_EXTRA + _ITEM_ROW_EXTRA
-
-
-def _add_item(widget: QListWidget, text: str, icon: QIcon | None, row_height: int, tooltip: str = "") -> None:
-    item = QListWidgetItem(text)
-    width = QFontMetrics(widget.font()).horizontalAdvance(text) + 2 * _ITEM_PAD_X + _ITEM_EXTRA
-    if icon is not None:
-        item.setIcon(icon)
-        width += _ITEM_ICON + _ITEM_PAD_X
-    item.setToolTip(tooltip)
-    item.setSizeHint(QSize(width, row_height))
-    widget.addItem(item)
 
 
 def _detail_text(playstyle_id: str | None, description: str) -> str:

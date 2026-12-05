@@ -36,6 +36,7 @@ class ModPreset:
     # "禁用客户端 Mod"开关；None 表示配置集没带它（旧配置集或保存时没勾选），套用时不改存档现状
     client_mods_disabled: bool | None = None
     description: str = ""  # 用户填写的说明，可为空
+    icon: str = ""  # 「载入配置集」列表里的图标 id（features/mod/preset_icons.py），空为无图标
 
 
 @dataclass
@@ -77,6 +78,7 @@ def list_presets() -> list[ModPreset]:
             source_platform=item.get("source_platform", ""),
             client_mods_disabled=switch if isinstance(switch, bool) else None,
             description=str(item.get("description") or ""),
+            icon=str(item.get("icon") or ""),
         ))
     presets.sort(key=lambda p: p.name)
     return presets
@@ -99,6 +101,8 @@ def _to_raw(preset: ModPreset) -> dict:
         raw["client_mods_disabled"] = preset.client_mods_disabled
     if preset.description:
         raw["description"] = preset.description
+    if preset.icon:
+        raw["icon"] = preset.icon
     return raw
 
 
@@ -163,14 +167,15 @@ def capture_preset(name: str, mod_data: dict, mod_infos: dict, selected_ids: set
 
 
 def build_edited_preset(original: ModPreset, name: str, description: str, mod_data: dict, mod_infos: dict,
-                        client_mods_disabled: bool) -> ModPreset:
+                        client_mods_disabled: bool, icon: str | None = None) -> ModPreset:
     """「编辑配置集」窗口的结果：mod_data 是编辑窗口里列出的全部 Mod（含配置集里本机没装的）。
 
     - 列表里启用的 Mod：按当前配置写入（与 capture_preset 一样按 Mod 声明的选项过滤）；
     - 原配置集里"带配置但不启用"的条目，编辑后仍未启用：原样保留；
     - 原本启用、在列表里被关掉的：移除；
     - 不在 mod_data 里的条目（如重新扫描后不再列出的未安装 Mod）：原样保留，不能因为没列出就丢掉；
-    - "禁用客户端 Mod"开关：原配置集没带它且编辑后仍是关闭，就继续不带。
+    - "禁用客户端 Mod"开关：原配置集没带它且编辑后仍是关闭，就继续不带；
+    - icon 为 None 时沿用原图标。
     """
     enabled = {wid for wid, mod in mod_data.items() if mod.enabled}
     switch = client_mods_disabled if (original.client_mods_disabled is not None or client_mods_disabled) else None
@@ -182,6 +187,7 @@ def build_edited_preset(original: ModPreset, name: str, description: str, mod_da
         if wid not in mod_data or (isinstance(entry, dict) and not entry.get("enabled", True)):
             edited.mods[wid] = entry
     edited.description = description
+    edited.icon = original.icon if icon is None else icon
     return edited
 
 

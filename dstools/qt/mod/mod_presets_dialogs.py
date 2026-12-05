@@ -1,111 +1,51 @@
 """Mod 配置集相关弹窗：保存、选择配置集（可打开编辑窗口）、套用报告。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton
 
 from dstools.features.mod import presets
-from dstools.features.mod.list_model import localize_mod_name
-from dstools.features.mod.manager import CLIENT_MODS_DISABLED_KEY
 from dstools.i18n import t
 from dstools.qt import dialogs
+from dstools.qt.icon_picker import add_icon_item, setup_icon_list
+from dstools.qt.mod.preset_icon_picker import PresetIconPicker, preset_list_icon
 from dstools.qt.server import restart_prompt
 from dstools.qt.theme import theme
-from dstools.qt.widgets import Card
 
 
 class SavePresetDialog(dialogs.Dialog):
-    """"保存为配置集"——名字输入 + 勾选要打包哪些 mod（默认勾选当前已启用的）。"""
+    """"保存为配置集"——填名称、说明、选图标，保存当前已启用的 Mod 及其配置（含未保存改动）；与世界设置的
+    "保存为预设"一致不再逐个勾选 Mod，要增减 Mod 保存后在「载入配置集 → 编辑」里改。"""
 
     def __init__(self, page):
-        super().__init__(page.window(), t("preset.save_dialog_title"), 640)
+        super().__init__(page.window(), t("preset.save_dialog_title"), "md")
         self.page = page
-        self._checks: dict[str, QCheckBox] = {}
-        self.body.addWidget(self.text_label(t("preset.save_name_label"), size_key="FONT_SIZE_SM"))
-        self._name_edit_row = QHBoxLayout()
+        self._enabled_ids = {wid for wid, mod in page._mod_data.items() if mod.enabled}
+        # "禁用客户端 Mod"开关打开时一并带上（与原先勾选框的默认勾选一致），关闭时配置集不带它
+        self._switch = True if page.preset_client_mods_disabled() else None
+        self.body.addWidget(self.text_label(t("preset.save_intro", count=len(self._enabled_ids)), muted=True))
+        self.body.addWidget(self.text_label(t("preset.save_name_label")))
         self._name_edit = QLineEdit()
-        self._name_edit_row.addWidget(self._name_edit)
-        self.body.addLayout(self._name_edit_row)
-        self.body.addWidget(self.text_label(t("preset.desc_label"), size_key="FONT_SIZE_SM"))
+        self._name_edit.setFont(theme.font("FONT_SIZE_BASE"))
+        self.body.addWidget(self._name_edit)
+        self.body.addWidget(self.text_label(t("preset.desc_label")))
         self._desc_edit = QLineEdit()
+        self._desc_edit.setFont(theme.font("FONT_SIZE_BASE"))
         self.body.addWidget(self._desc_edit)
-        self.body.addWidget(self.text_label(t("preset.save_select_hint"), size_key="FONT_SIZE_SM"))
-
-        # 启用/未启用 mod 列表外面套一圈主题色圆角框，框内底色走主题卡片色；
-        # 滚动区和内容控件显式透明，否则视口会露出系统调色板的纯灰底。
-        list_card = Card(radius=12, alpha=255, fill_key="CARD_BG", border_key="PRIMARY", border=True)
-        card_layout = QVBoxLayout(list_card)
-        card_layout.setContentsMargins(6, 6, 6, 6)
-        area = QScrollArea()
-        area.setObjectName("presetModArea")
-        area.setWidgetResizable(True)
-        area.setMinimumHeight(360)
-        area.viewport().setAutoFillBackground(False)
-        inner = QWidget()
-        inner.setObjectName("presetModInner")
-        inner.setAutoFillBackground(False)
-        area.setStyleSheet("#presetModArea, #presetModInner { background: transparent; border: none; }")
-        layout = QVBoxLayout(inner)
-
-        ordered_ids = sorted(page._mod_data.keys(),
-                            key=lambda wid: (page._mod_infos.get(wid).name if page._mod_infos.get(wid) else "") or wid)
-        enabled_ids = [wid for wid in ordered_ids if page._mod_data[wid].enabled]
-        disabled_ids = [wid for wid in ordered_ids if not page._mod_data[wid].enabled]
-        # "禁用客户端 Mod"开关跟 Mod 一样可勾选带进配置集，按开关状态排在对应分组最前面
-        switch = page.preset_client_mods_disabled()
-        if switch is not None:
-            (enabled_ids if switch else disabled_ids).insert(0, CLIENT_MODS_DISABLED_KEY)
-
-        def make_row(wid: str, checked: bool) -> QCheckBox:
-            if wid == CLIENT_MODS_DISABLED_KEY:
-                name = t("mod.client_mods_disabled")
-            else:
-                info = page._mod_infos.get(wid)
-                name = localize_mod_name(wid, (info.name if info else "") or wid)
-            box = QCheckBox(f"{name}  ({wid})")
-            box.setChecked(checked)
-            self._checks[wid] = box
-            return box
-
-        for wid in enabled_ids:
-            layout.addWidget(make_row(wid, True))
-        if disabled_ids:
-            toggle_btn = QPushButton(f"▸ {t('preset.expand_disabled_btn', count=len(disabled_ids))}")
-            toggle_btn.setProperty("flat", True)
-            layout.addWidget(toggle_btn)
-            disabled_container = QWidget()
-            disabled_layout = QVBoxLayout(disabled_container)
-            disabled_layout.setContentsMargins(0, 0, 0, 0)
-            for wid in disabled_ids:
-                disabled_layout.addWidget(make_row(wid, False))
-            disabled_container.setVisible(False)
-
-            def on_toggle() -> None:
-                shown = not disabled_container.isVisible()
-                disabled_container.setVisible(shown)
-                arrow = "▾" if shown else "▸"
-                toggle_btn.setText(f"{arrow} {t('preset.expand_disabled_btn', count=len(disabled_ids))}")
-
-            toggle_btn.clicked.connect(on_toggle)
-            layout.addWidget(disabled_container)
-        layout.addStretch()
-        area.setWidget(inner)
-        card_layout.addWidget(area)
-        self.body.addWidget(list_card, 1)
+        self.body.addSpacing(4)
+        self._icon_picker = PresetIconPicker()
+        self.body.addWidget(self._icon_picker)
         self._error = self.error_label()
         self.body.addWidget(self._error)
         self.add_buttons()
+        self._name_edit.setFocus()
 
     def accept_if_valid(self) -> None:
         name = self._name_edit.text().strip()
         if not name:
             self._error.setText(t("preset.save_name_empty"))
             return
-        selected = {wid for wid, box in self._checks.items() if box.isChecked()}
-        if not selected:
-            self._error.setText(t("preset.save_none_selected"))
+        if not self._enabled_ids and self._switch is None:
+            self._error.setText(t("preset.save_no_enabled"))
             return
         existing = presets.find_preset(name)
         if existing and not dialogs.ask_yes_no(
@@ -113,15 +53,14 @@ class SavePresetDialog(dialogs.Dialog):
             return
         cluster = self.page.get_cluster()
         platform = cluster.platform.value if cluster else ""
-        # 勾选了开关就记下它当前的状态，没勾选则配置集不带它
-        switch = self.page.preset_client_mods_disabled() if CLIENT_MODS_DISABLED_KEY in selected else None
-        selected.discard(CLIENT_MODS_DISABLED_KEY)
-        preset = presets.capture_preset(name, self.page._mod_data, self.page._mod_infos, selected, platform,
-                                        client_mods_disabled=switch)
-        # 覆盖已有配置集（常见于更新 Mod 内容）时说明留空就沿用原来的，免得悄悄丢掉；要清空说明用「改名/说明」
+        preset = presets.capture_preset(name, self.page._mod_data, self.page._mod_infos, self._enabled_ids, platform,
+                                        client_mods_disabled=self._switch)
+        # 覆盖已有配置集（常见于更新 Mod 内容）时说明、图标留空就沿用原来的，免得悄悄丢掉；要清空用「编辑」
         preset.description = self._desc_edit.text().strip() or (existing.description if existing else "")
+        preset.icon = self._icon_picker.chosen() or (existing.icon if existing else "")
         presets.save_preset(preset, overwrite=True)
-        dialogs.show_info(self, t("preset.save_dialog_title"), t("preset.save_done", name=name, count=len(selected)))
+        dialogs.show_info(self, t("preset.save_dialog_title"),
+                          t("preset.save_done", name=name, count=len(preset.mods)))
         self.accept()
 
 
@@ -180,7 +119,7 @@ class PresetPickerDialog(dialogs.Dialog):
         self._presets = presets.list_presets()
         self.body.addWidget(self.text_label(t("preset.apply_pick_hint")))
         self._list = QListWidget()
-        self._list.setMinimumHeight(220)
+        self._list.setMinimumHeight(280)
         self.body.addWidget(self._list, 1)
         self._detail = self.text_label("", muted=True)
         self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -206,10 +145,11 @@ class PresetPickerDialog(dialogs.Dialog):
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self._list.addItem(item)
             return
+        # 显式行高同时容纳文字与图标（原因见 icon_picker.setup_icon_list）
+        row_height = setup_icon_list(self._list)
         for preset in self._presets:
-            item = QListWidgetItem(f"{preset.name}  ({len(preset.mods)})")
-            item.setToolTip(preset.description)
-            self._list.addItem(item)
+            add_icon_item(self._list, f"{preset.name}  ({len(preset.mods)})", preset_list_icon(preset.icon),
+                          row_height, preset.description)
         names = [p.name for p in self._presets]
         self._list.setCurrentRow(names.index(select_name) if select_name in names else 0)
 
@@ -244,7 +184,7 @@ class PresetPickerDialog(dialogs.Dialog):
         dialog = PresetEditorDialog(self, self._ctx, preset)
         if dialog.exec():
             self._presets = presets.list_presets()
-            self._refill(dialog.new_name)
+            self._refill(dialog.saved_name)
 
 
 class ApplyPresetDialog(PresetPickerDialog):
