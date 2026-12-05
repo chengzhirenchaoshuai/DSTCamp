@@ -90,6 +90,7 @@ class IdListPanel(QWidget):
             row.addWidget(button)
         row.addStretch()
         self._status = _muted()
+        self._picking = False
         layout.addWidget(self._title)
         layout.addWidget(self._list, 1)
         layout.addLayout(row)
@@ -100,7 +101,14 @@ class IdListPanel(QWidget):
         self._title.setText(t(self._title_key))
         self._add.setText(t("admin.add"))
         self._remove.setText(t("admin.remove"))
-        self._pick.setText(t("admin.pick_from_save"))
+        self._pick.setText(t("admin.pick_reading") if self._picking else t("admin.pick_from_save"))
+
+    def _set_picking(self, picking: bool) -> None:
+        """读取存档期间按钮置灰并改文字、状态行给出提示：读日志可能要几秒，避免像卡住，也防止连点开出多个窗口。"""
+        self._picking = picking
+        self._pick.setEnabled(not picking)
+        self._status.setText(t("admin.pick_reading_status") if picking else "")
+        self.retranslate()
 
     def load(self, cluster) -> None:
         id_list = form_logic.load_id_list(cluster, self._path_attr)
@@ -141,6 +149,7 @@ class IdListPanel(QWidget):
             return list_known_player_ids(cluster.shards)
 
         def done(candidates) -> None:
+            self._set_picking(False)
             if not candidates:
                 dialogs.show_info(self.window(), t("admin.pick_save_title"), t("admin.pick_save_empty"))
                 return
@@ -148,7 +157,12 @@ class IdListPanel(QWidget):
             if dialog.exec() and dialog.result_id:
                 self._commit_add(cluster, dialog.result_id)
 
-        run_async(work, done, lambda exc: dialogs.show_error(self.window(), t("admin.pick_save_title"), str(exc)))
+        def failed(exc) -> None:
+            self._set_picking(False)
+            dialogs.show_error(self.window(), t("admin.pick_save_title"), str(exc))
+
+        self._set_picking(True)
+        run_async(work, done, failed)
 
     def _commit_add(self, cluster, kid: str) -> None:
         path = getattr(cluster, self._path_attr) or (cluster.path / self._default_filename)
