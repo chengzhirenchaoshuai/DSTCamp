@@ -921,6 +921,7 @@ def test_external_connect_status_rejects_lan_only() -> None:
         )
         service._nat_row = SimpleNamespace(
             set_status=lambda *args: nat_status.append(args), set_value=lambda *_args: None,
+            setVisible=lambda *_args: None,
         )
 
         service._refresh_public_status(ip_available=True)
@@ -982,6 +983,7 @@ def test_nat_without_configuration_skips_loading_and_network_thread() -> None:
         service.get_cluster = lambda: cluster
         service._master_ready = lambda: False
         service._public_gen = service._nat_gen = 0
+        service._nat_state = None
         service._lan_connect_code = lambda _cluster: None
         service._refresh_lan_status = lambda: None
         silent = SimpleNamespace(set_value=lambda *_args: None, set_status=lambda *_args: None,

@@ -3736,7 +3736,7 @@ class LocalServicePage(Page):
         # 云服务器、填了自定义地址或在设置里开启时才显示；否则等后台确认本机出口就是公网地址再显示
         wanted = bool(custom_host) or get_show_public_connect() or current_scenario() is UsageScenario.CLOUD
         self._public_row.setVisible(wanted)
-        self._update_remote_hint()
+        self._update_remote_rows()
 
         def done(result):
             if gen != self._public_gen:
@@ -3745,14 +3745,14 @@ class LocalServicePage(Page):
                 self._hide_public_row()
                 return
             self._public_row.setVisible(True)
-            self._update_remote_hint()
+            self._update_remote_rows()
             codes, ip_available, proxy_suspected = result
             self._apply_public_result(codes, cluster_key, ip_available, proxy_suspected)
 
         def error(_exc):
             if gen == self._public_gen:
                 self._public_row.setVisible(True)
-                self._update_remote_hint()
+                self._update_remote_rows()
                 self._connect_failed("public")
 
         run_async(lambda: self._fetch_public_result(cluster, custom_host, wanted), done, error)
@@ -3764,11 +3764,16 @@ class LocalServicePage(Page):
         self._public_state = "hidden"
         self._public_code = None
         self._public_row.setVisible(False)
-        self._update_remote_hint()
+        self._update_remote_rows()
 
-    def _update_remote_hint(self) -> None:
-        """公网直连那行没显示、也没有内网穿透代码时，在连接区下方提示外地朋友走大厅或内网穿透。"""
-        self._remote_hint.setVisible(self._public_row.isHidden() and self._nat_state == "nomap")
+    def _update_remote_rows(self) -> None:
+        """按公网直连行和穿透状态决定穿透行与外地朋友提示的显示。
+        公网直连那行在显示（云服务器、有公网 IP 或主动开启）就用不着穿透：没开映射时整行不显示，
+        免得「未映射」让人以为还得去配；开了映射照常显示。公网直连那行没显示、也没开映射时，提示外地朋友走大厅或开穿透。"""
+        public_hidden = self._public_row.isHidden()
+        unmapped = self._nat_state == "nomap"
+        self._nat_row.setVisible(public_hidden or not unmapped)
+        self._remote_hint.setVisible(public_hidden and unmapped)
 
     def _start_nat_fetch(self, cluster) -> None:
         self._nat_gen += 1
@@ -3776,21 +3781,19 @@ class LocalServicePage(Page):
         self._nat_retry_due = None
         self._nat_code = None
         mapped = self._nat_lookup_needed(cluster)
-        # 云服务器一般有公网 IP，用不着穿透：没开映射时整行不显示，免得「未映射」让人以为还得去配；开了照常显示
-        self._nat_row.setVisible(mapped or current_scenario() is not UsageScenario.CLOUD)
         if not mapped:
             self._nat_state = "nomap"
             self._nat_row.set_value(t("local.nat_not_mapped_short"))
             self._nat_status_key = "nomap"
             self._nat_row.set_status(f"● {t('local.connect_not_ready')}", theme.hex("TEXT_MUTED"), t("local.nat_not_mapped"))
             self._nat_pending_since = None
-            self._update_remote_hint()
+            self._update_remote_rows()
             return
         cluster_key = str(cluster.path) if cluster else None
         master = self._master_shard(cluster)
         owner = self.ctx.mapping_owner(cluster, master) if master else None
         self._nat_state = "loading"
-        self._update_remote_hint()
+        self._update_remote_rows()
         self._nat_status_key = None
         self._nat_row.set_value(t("local.connect_loading"))
         self._nat_row.set_status("", theme.hex("TEXT_MUTED"))
@@ -3981,7 +3984,7 @@ class LocalServicePage(Page):
         mapped = codes is not None
         self._nat_retry_due = None
         self._nat_state = "ok" if mapped else "nomap"
-        self._update_remote_hint()
+        self._update_remote_rows()
         self._nat_code = codes[0] if codes else None
         self._nat_row.set_value(codes[1], codes[0]) if codes else self._nat_row.set_value(t("local.nat_not_mapped_short"))
         if not mapped:
@@ -4158,7 +4161,7 @@ class LocalServicePage(Page):
                 lines.append("  公网直连：未显示（本机出口不是公网地址，设置里也没有开启）")
             else:
                 lines.append("  " + self._public_row.bundle_line(include_value=False))
-            if not self._nat_row.isHidden():  # 云服务器没开映射时这行不显示
+            if not self._nat_row.isHidden():  # 公网直连那行在显示、又没开映射时这行不显示
                 lines.append("  " + self._nat_row.bundle_line())
         return lines
 
