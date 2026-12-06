@@ -1971,6 +1971,7 @@ STRINGS = {
         "netcheck.report_round_ok": "第 {index} 轮：解析 {dns}，连接 {conn}",
         "netcheck.report_round_fail": "第 {index} 轮：失败，{error}",
         "local.get_logs_btn": "获取日志文件",
+        "local.get_logs_busy": "正在打包…",
         "local.get_logs_tip": "打包所有世界的日志并复制到剪贴板，可直接发群排查。\n不含令牌、账号等敏感信息。",
         "local.logs_bundle_title": "日志文件",
         "local.logs_bundle_copied": "日志文件已复制到剪贴板",
@@ -4239,6 +4240,7 @@ STRINGS = {
         "netcheck.report_round_ok": "Round {index}: DNS {dns}, connect {conn}",
         "netcheck.report_round_fail": "Round {index}: failed, {error}",
         "local.get_logs_btn": "Collect logs",
+        "local.get_logs_busy": "Packing…",
         "local.get_logs_tip": "Packs logs for every world and copies them to the clipboard, ready to share.\n"
                               "Tokens and account info are left out.",
         "local.logs_bundle_title": "Server logs",

@@ -19,6 +19,9 @@ _ERROR_MARKERS = (
     "failed msimulation",
     "socket_port_already_in_use",
 )
+# 按字节块整块转小写后逐个查找标记，比逐行转小写快得多；忽略大小写的多选正则没有字面量预筛，反而更慢
+_ERROR_MARKERS_LOWER = tuple(m.lower().encode("ascii") for m in _ERROR_MARKERS)
+_ERROR_SCAN_CHUNK = 1024 * 1024
 _MAX_LOG_BYTES = 32 * 1024 * 1024
 # 服务器日志超过这个大小时折叠连续重复行再打包。11-26 用户的主世界日志 22 MB，其中 17.6 万行是棱镜
 # Mod 同一行 Stale Component Reference 连续刷屏，折叠后约 1.1 MB；群机器人插件拒收 20 MB 以上的文件
@@ -27,6 +30,9 @@ _SERVER_LOG_COLLAPSE_BYTES = 8 * 1024 * 1024
 _SERVER_LOG_PACKED_BYTES = 16 * 1024 * 1024
 _SERVER_LOG_HEAD_BYTES = 2 * 1024 * 1024
 _MAX_BACKUP_FILES_PER_SHARD = 10
+# 只在最新这么多份备份里找报错日志。12-06 用户每个世界 100 份备份、四个世界共 1.6 GB，几乎都不含报错，
+# 原先为凑满 10 份报错日志全部逐行扫完，开发机 31 秒、用户电脑三四分钟（整个打包）
+_MAX_BACKUP_SCAN_PER_SHARD = 30
 _MOD_LINE_RE = re.compile(
     r"(?:inserting\s+modname,|Loading\s+mod:|Mod:)\s*"
     r"(workshop-\d+)(?:\s*\(([^)]*)\))?",
@@ -56,11 +62,15 @@ def default_log_output_dir() -> Path:
 
 
 def _looks_like_error(path: Path) -> bool:
+    overlap = max(len(m) for m in _ERROR_MARKERS) - 1  # 标记可能跨两个块
+    tail = b""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                if any(marker.lower() in line.lower() for marker in _ERROR_MARKERS):
+        with path.open("rb") as stream:
+            while chunk := stream.read(_ERROR_SCAN_CHUNK):
+                lowered = tail + chunk.lower()
+                if any(marker in lowered for marker in _ERROR_MARKERS_LOWER):
                     return True
+                tail = lowered[-overlap:]
     except OSError:
         return False
     return False
@@ -144,7 +154,7 @@ def _files_for_shard(shard_path: Path, shard_name: str) -> list[tuple[Path, str]
     except OSError:
         backups = []
     selected: list[Path] = []
-    for candidate in backups:
+    for candidate in backups[:_MAX_BACKUP_SCAN_PER_SHARD]:
         if _looks_like_error(candidate):
             selected.append(candidate)
         if len(selected) >= _MAX_BACKUP_FILES_PER_SHARD:
@@ -171,21 +181,16 @@ def _files_for_shard(shard_path: Path, shard_name: str) -> list[tuple[Path, str]
     return files
 
 
-def _extract_mod_list(files: list[tuple[Path, str]]) -> str:
-    """从已收集的日志提取实际出现过的 Mod ID 和名称。"""
-    mods: dict[str, str] = {}
-    for source, arcname in files:
-        if not arcname.endswith(".txt") or "server_log" not in arcname:
-            continue
-        try:
-            text = source.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for match in _MOD_LINE_RE.finditer(text):
-            mod_id = match.group(1).lower()
-            name = (match.group(2) or "").strip()
-            if mod_id not in mods or (name and not mods[mod_id]):
-                mods[mod_id] = name
+def _collect_mods(text: str, mods: dict[str, str]) -> None:
+    """从一份打包进去的服务器日志文本（大日志为折叠后的，不重读原文）收集出现过的 Mod ID 和名称。"""
+    for match in _MOD_LINE_RE.finditer(text):
+        mod_id = match.group(1).lower()
+        name = (match.group(2) or "").strip()
+        if mod_id not in mods or (name and not mods[mod_id]):
+            mods[mod_id] = name
+
+
+def _format_mod_list(mods: dict[str, str]) -> str:
     lines = ["DSTCamp Mod 列表", "", "格式：Mod ID（名称）", ""]
     if not mods:
         lines.append("未从当前日志中识别到创意工坊 Mod。")
@@ -387,15 +392,22 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     if frpc_text is not None:
         tails.append(("DSTCamp/frpc.log", frpc_text))
     tails.extend(client_tails)
+    mods: dict[str, str] = {}
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for source, arcname in files:
             size = source.stat().st_size
             if _is_server_log(arcname) and size > _SERVER_LOG_COLLAPSE_BYTES:
                 text = _collapse_server_log(source)
                 archive.writestr(arcname, text)
+                _collect_mods(text, mods)
                 manifest.append(f"{arcname}（原 {size} bytes，已折叠连续重复行为 {len(text.encode('utf-8'))} bytes）")
                 continue
             archive.write(source, arcname)
+            if _is_server_log(arcname):
+                try:
+                    _collect_mods(source.read_text(encoding="utf-8", errors="replace"), mods)
+                except OSError:
+                    pass
             manifest.append(f"{arcname} ({size} bytes)")
         for arcname, text in tails:
             archive.writestr(arcname, text)
@@ -414,5 +426,5 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
             "需要单独发送；断线后先别重开游戏，重开会把它轮换到 backup\\client_log。",
         ]
         archive.writestr("manifest.txt", "\n".join(manifest) + "\n")
-        archive.writestr("mod_list.txt", _extract_mod_list(files))
+        archive.writestr("mod_list.txt", _format_mod_list(mods))
     return zip_path

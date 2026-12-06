@@ -947,6 +947,8 @@ class LocalServicePage(Page):
         self._console_panes: dict[tuple[str, str], ConsolePane] = {}
         self._launching_keys: set[tuple[str, str]] = set()
         self._restarting_keys: set[tuple[str, str]] = set()
+        # 日志打包进行中：按钮保持禁用并显示「正在打包…」，切换存档等刷新也不重新启用
+        self._logs_busy = False
         self._token_reservations: dict[str, str] = {}
         self._auto_restart = AutoRestartController(self)
         # 开服程序只从 server_runtime.resolve_runtime() 取；_install_dir 保留给自动重启等旧调用方。
@@ -4095,7 +4097,8 @@ class LocalServicePage(Page):
         self._restart_all_btn.setEnabled(has_running and not has_transition and not has_pending)
 
     def _update_logs_btn_state(self, cluster) -> None:
-        if not cluster or not _can_launch(cluster):
+        self._logs_btn.setText(t("local.get_logs_busy" if self._logs_busy else "local.get_logs_btn"))
+        if self._logs_busy or not cluster or not _can_launch(cluster):
             self._logs_btn.setEnabled(False)
             return
         has_logs = any((Path(shard.path) / "server_log.txt").is_file() for shard in cluster.shards)
@@ -4162,9 +4165,10 @@ class LocalServicePage(Page):
 
     def _get_logs(self) -> None:
         cluster = self.get_cluster()
-        if not cluster or not _can_launch(cluster):
+        if self._logs_busy or not cluster or not _can_launch(cluster):
             return
-        self._logs_btn.setEnabled(False)
+        self._logs_busy = True
+        self._update_logs_btn_state(cluster)
         shard_names = [s.name for s in cluster.shards]
         # 映射归属要问穿透页的控件状态，在界面线程算好
         nat_owners = {s.name: self.ctx.mapping_owner(cluster, s) for s in cluster.shards}
@@ -4184,6 +4188,7 @@ class LocalServicePage(Page):
 
         def done(result) -> None:
             zip_path, copied = result
+            self._logs_busy = False
             self._update_logs_btn_state(self.get_cluster())
             if copied:
                 dialogs.show_file_location(self.window(), t("local.logs_bundle_title"), zip_path,
@@ -4195,6 +4200,7 @@ class LocalServicePage(Page):
                                       t("local.logs_bundle_path_copied", path=str(zip_path)))
 
         def error(exc: Exception) -> None:
+            self._logs_busy = False
             self._update_logs_btn_state(self.get_cluster())
             dialogs.show_error(self.window(), t("local.logs_bundle_title"), t("local.logs_bundle_failed", error=str(exc)))
 
