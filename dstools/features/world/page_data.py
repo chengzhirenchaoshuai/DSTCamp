@@ -292,7 +292,7 @@ def save_world_page(data: WorldPageData, cluster: Cluster | None = None) -> None
     """保存当前取值。服务器存档写 leveldataoverride.lua；本地存档先写游戏真正读取的各分片
     save/shardindex，再同步写 leveldataoverride.lua 保持一致。本地存档须在游戏关闭时调用。
 
-    传入 ``cluster`` 且保存的是主世界时，再把活动设置同步到存档的其他世界（见 event_sync）。"""
+    传入 ``cluster`` 且保存的是主世界时，再把主世界选项同步到存档的其他世界（见 master_option_sync）。"""
     if not data.can_save or data.path is None:
         raise ValueError(data.local_index_error or "当前世界无法保存")
     from dstools.features.world.builtin_presets import apply_preset_fields
@@ -307,6 +307,6 @@ def save_world_page(data: WorldPageData, cluster: Cluster | None = None) -> None
     save_leveldata(data.preset, data.path, value_sets, edit)
     master = master_shard(cluster) if cluster is not None and data.is_master_world else None
     if master is not None and master.leveldata_path == data.path:
-        from dstools.features.world.event_sync import sync_events
+        from dstools.features.world.master_option_sync import sync_master_options
 
-        sync_events(cluster, master, data.is_server)
+        sync_master_options(cluster, master, data.is_server)
