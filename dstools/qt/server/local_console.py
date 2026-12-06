@@ -280,7 +280,6 @@ class TabCloseButton(QAbstractButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(t("local.console_close_btn"))
         self.setFixedSize(self._SIZE, self._SIZE)
 
     def sizeHint(self) -> QSize:
