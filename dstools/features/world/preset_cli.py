@@ -169,7 +169,7 @@ def cmd_apply(env, args) -> dict:
     note = _check_writable(cluster)
     from dstools.features.local_service.backup_manager import create_backup
     result["backup"] = str(create_backup(cluster.path))
-    page_data.save_world_page(data)
+    page_data.save_world_page(data, cluster)
     if any(key in preset.worldgen for key in changed) and page_data.generation_requires_reset(data):
         note = (note + "；" if note else "") + "改了世界生成项，这个世界已生成过，需要重置世界才会按新设置生成"
     result["note"] = note

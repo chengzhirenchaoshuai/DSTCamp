@@ -492,7 +492,7 @@ class WorldSettingsPage(Page):
                     self.window(), title, t("world.local_save_game_open_confirm", name=data.shard_name)):
                 return False
         try:
-            page_data.save_world_page(data)
+            page_data.save_world_page(data, self.ctx.selected_cluster())
         except (OSError, ValueError, ShardIndexError) as exc:
             dialogs.show_error(self.window(), title, str(exc))
             return False
@@ -650,7 +650,7 @@ class WorldSettingsPage(Page):
         if not dialogs.ask_yes_no(self.window(), title, confirm_text):
             return
         try:
-            page_data.save_world_page(data)
+            page_data.save_world_page(data, self.ctx.selected_cluster())
         except (OSError, ValueError, ShardIndexError) as exc:
             dialogs.show_error(self.window(), title, str(exc))
             return

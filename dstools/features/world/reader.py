@@ -131,6 +131,21 @@ def save_leveldata(preset: WorldPreset, path: Path, value_sets: dict[str, list[s
     _write_text_atomically(path, text)
 
 
+def update_leveldata_overrides(path: Path, values: dict[str, str]) -> bool:
+    """把 values 写进 leveldataoverride.lua 的 overrides（其余内容不变）；值都已相同时不写，返回是否写了。"""
+    from dstools.shared.lua_parser import parse_lua_file, serialize_lua_table
+
+    raw = parse_lua_file(path)
+    overrides = raw.setdefault("overrides", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("leveldataoverride.lua 的 overrides 必须是 Lua table")
+    if all(overrides.get(key) == value for key, value in values.items()):
+        return False
+    overrides.update(values)
+    _write_text_atomically(path, serialize_lua_table(raw))
+    return True
+
+
 def merge_overrides(existing: dict, overrides: list[WorldOverride],
                     value_sets: dict[str, list[str]] | None = None) -> dict:
     """把界面上的取值合并进已有 overrides 表并返回新表（leveldataoverride 与本地存档 shardindex 共用）。"""
