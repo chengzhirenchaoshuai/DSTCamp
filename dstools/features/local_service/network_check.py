@@ -16,8 +16,9 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +35,7 @@ KLEI_TARGETS: tuple[tuple[str, str], ...] = (
 ROUNDS = 3
 _TIMEOUT = 8.0
 _ROUND_GAP = 1.0
+_CANCEL_POLL = 0.2  # 等探测结果时多久看一次是否已停止
 # 日志包只收这么久以内的体检结果，太旧的反映不了出问题时的网络
 REPORT_MAX_AGE_SECONDS = 3 * 24 * 3600
 
@@ -155,11 +157,13 @@ def _progress_text(r: TargetResult, a: Attempt) -> str:
 
 
 def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: int = ROUNDS,
-              on_progress=None) -> list[TargetResult]:
+              on_progress=None, cancel: threading.Event | None = None) -> list[TargetResult] | None:
     """测 Klei 各服务和穿透节点（nodes 为 (说明, 地址, frp 服务端口或 None)），每轮各目标并发，轮与轮之间稍停。
 
     on_progress(text, ok) 实时报告进度：每轮开始一行（ok 为 None），每个目标测完一行（按完成先后）。
-    在调用 run_check 的线程里回调，不在线程池里。"""
+    在调用 run_check 的线程里回调，不在线程池里。
+    cancel 被置位后不再报告进度、不等还没测完的目标，立即返回 None（用户关了体检窗口）。"""
+    cancel = cancel or threading.Event()
     targets = [TargetResult(host, t(key), "klei") for host, key in KLEI_TARGETS]
     seen = set()
     for label, host, port in nodes or ():
@@ -168,22 +172,33 @@ def run_check(nodes: list[tuple[str, str, int | None]] | None = None, rounds: in
             seen.add((host, port))
             targets.append(TargetResult(host, label, "node", port=port))
     report = on_progress or (lambda _text, _ok: None)
-    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+    pool = ThreadPoolExecutor(max_workers=len(targets))
+    try:
         for index in range(rounds):
-            if index:
-                time.sleep(_ROUND_GAP)
+            if index and cancel.wait(_ROUND_GAP):
+                return None
+            if cancel.is_set():
+                return None
             report(t("netcheck.progress_round", index=index + 1, total=rounds), None)
             futures = {pool.submit(_probe_https, x.host) if x.kind == "klei" else pool.submit(_probe_tcp, x.host, x.port): x
                        for x in targets}
             done_attempts = {}
-            for future in as_completed(futures):
-                target = futures[future]
-                done_attempts[id(target)] = attempt = future.result()
-                report(_progress_text(target, attempt), attempt.ok)
+            pending = set(futures)
+            while pending:
+                finished, pending = wait(pending, timeout=_CANCEL_POLL, return_when=FIRST_COMPLETED)
+                if cancel.is_set():
+                    return None
+                for future in finished:
+                    target = futures[future]
+                    done_attempts[id(target)] = attempt = future.result()
+                    report(_progress_text(target, attempt), attempt.ok)
             # 结果按目标顺序存，与完成先后无关
             for target in targets:
                 target.attempts.append(done_attempts[id(target)])
-    return targets
+        return targets
+    finally:
+        # 停止时不等还在连接的目标（最长要等超时），让它们在线程池里自己结束
+        pool.shutdown(wait=not cancel.is_set(), cancel_futures=True)
 
 
 def problems(results: list[TargetResult]) -> list[str]:

@@ -878,13 +878,15 @@ _LOG_TAG_STYLE = {
 class LogDialog(Dialog):
     """实时追加日志的窗口：任务完成前不能关闭，finish() 后才出现"确认"。
 
-    ``closable=True``（如 Steam 更新只是旁观日志）允许提前关闭；``on_cancel`` 额外提供一次性的"取消"按钮。"""
+    ``closable=True``（如 Steam 更新只是旁观日志）允许提前关闭；``on_cancel`` 额外提供一次性的"取消"按钮。
+    两者都给时，完成前用 × 或 Esc 关闭也算取消，on_cancel 只调用一次。"""
 
     def __init__(self, parent, title: str, closable: bool = False, on_cancel=None, cancel_text: str | None = None):
         super().__init__(parent, title, 640)
         self._finished = False
         self._closable = closable
         self._on_cancel = on_cancel
+        self._cancelled = False
         self._view = QTextEdit()
         self._view.setReadOnly(True)
         self._view.setMinimumHeight(280)
@@ -938,6 +940,13 @@ class LogDialog(Dialog):
 
     def _on_cancel_clicked(self) -> None:
         self._cancel_btn.setEnabled(False)  # 防止手滑连点多次重复触发 on_cancel
+        self._cancel_once()
+
+    def _cancel_once(self) -> None:
+        """完成前取消：按钮、×、Esc 不论哪个先到，on_cancel 只调用一次。"""
+        if self._on_cancel is None or self._cancelled or self._finished:
+            return
+        self._cancelled = True
         self._on_cancel()
 
     def append(self, text: str, tag: str | None = None) -> None:
@@ -966,10 +975,12 @@ class LogDialog(Dialog):
 
     def reject(self) -> None:
         if self._finished or self._closable:
+            self._cancel_once()
             super().reject()
 
     def closeEvent(self, event):
         if self._finished or self._closable:
+            self._cancel_once()
             event.accept()
         else:
             event.ignore()

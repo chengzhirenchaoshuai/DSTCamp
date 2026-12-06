@@ -4108,11 +4108,20 @@ class LocalServicePage(Page):
         self._logs_btn.setEnabled(has_logs)
 
     def _run_network_check(self) -> None:
-        """网络体检：后台测 Klei 服务和当前存档的穿透节点，结果显示在日志窗口并保存给日志包。"""
+        """网络体检：后台测 Klei 服务和当前存档的穿透节点，结果显示在日志窗口并保存给日志包。
+        测完前随时能停：点「停止体检」或关掉窗口即停止，半截结果不保存，不覆盖上次完整的体检报告。"""
         cluster = self.get_cluster()
         nodes = self.ctx.tunnel_check_targets(cluster) if cluster and _can_launch(cluster) else []
         self._net_check_btn.setEnabled(False)
-        dialog = dialogs.LogDialog(self.window(), t("local.net_check_title"))
+        cancel = threading.Event()
+
+        def stop() -> None:
+            cancel.set()
+            self._net_check_btn.setEnabled(True)
+            dialog.close()
+
+        dialog = dialogs.LogDialog(self.window(), t("local.net_check_title"), closable=True,
+                                   on_cancel=stop, cancel_text=t("local.net_check_stop_btn"))
         dialog.enable_copy_image()  # 测完可以复制成图片直接发群里
         dialogs.fit_to_screen(dialog, dialogs.DIALOG_WIDTHS["lg"], 620)
         dialog.append(t("local.net_check_running"), "note")
@@ -4120,16 +4129,22 @@ class LocalServicePage(Page):
 
         def work(emit):
             # 每个目标测完就打印一行，测完再在末尾给结论；保存给日志包的仍是完整报告
-            results = network_check.run_check(nodes, on_progress=lambda text, ok: emit((text, ok)))
+            results = network_check.run_check(nodes, on_progress=lambda text, ok: emit((text, ok)), cancel=cancel)
+            if results is None:
+                return None
             network_check.save_report(network_check.format_report(results))
             return network_check.conclusions(results), bool(network_check.problems(results))
 
         def on_line(item) -> None:
+            if cancel.is_set():
+                return
             text, ok = item
             # 轮次是小标题；成功的明细用浅色，失败的标红
             dialog.append(text, "section" if ok is None else "note" if ok else "result_warning")
 
         def done(result) -> None:
+            if cancel.is_set() or result is None:
+                return
             conclusions, has_problem = result
             self._net_check_btn.setEnabled(True)
             dialog.append("")
@@ -4141,6 +4156,8 @@ class LocalServicePage(Page):
             dialog.finish()
 
         def error(exc: Exception) -> None:
+            if cancel.is_set():
+                return
             self._net_check_btn.setEnabled(True)
             dialog.append(t("local.net_check_failed", error=str(exc)), "result_error")
             dialog.finish()

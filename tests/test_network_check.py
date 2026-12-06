@@ -1,5 +1,10 @@
 """网络体检的结论：要分清本机 DNS 不稳、节点域名自己解析不了、连 Klei 时好时坏，后两者换不换节点说法不同。"""
 
+import threading
+import time
+from unittest.mock import patch
+
+from dstools.features.local_service import network_check
 from dstools.features.local_service.network_check import KLEI_TARGETS, Attempt, TargetResult, problems
 from dstools.i18n import t
 from _harness import run  # noqa: E402
@@ -33,6 +38,30 @@ def test_node_down_and_all_ok() -> None:
     dns_only = TargetResult("frp-xxx.natfrp.cloud", "", "node", port=None,
                             attempts=[Attempt(dns_ms=10, dns_ok=True, ok=True)] * 3)
     assert problems(_klei(_OK, _OK, _OK) + [dns_only]) == []
+
+
+def test_cancel_returns_without_waiting_for_slow_probes() -> None:
+    """关掉体检窗口后要马上停：不等还在连接的目标（真实情况最长等 8 秒超时），也不再报告进度。"""
+    cancel = threading.Event()
+    release = threading.Event()
+    lines = []
+
+    def slow(*_args):
+        release.wait(5)
+        return _OK
+
+    def progress(text, ok):
+        lines.append(text)
+        cancel.set()  # 第一轮刚开始就关窗口
+
+    with patch.object(network_check, "_probe_https", slow), patch.object(network_check, "_probe_tcp", slow):
+        start = time.monotonic()
+        result = network_check.run_check([], on_progress=progress, cancel=cancel)
+        elapsed = time.monotonic() - start
+    release.set()
+    assert result is None
+    assert elapsed < 1.5, elapsed
+    assert len(lines) == 1, "停止后不能再报告进度"
 
 
 if __name__ == "__main__":
