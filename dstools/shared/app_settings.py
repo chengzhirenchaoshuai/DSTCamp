@@ -76,6 +76,7 @@ _KEY_TOKEN_SWITCH_AFTER_MINUTES = "token_switch_after_minutes"
 _KEY_MOD_PRESETS = "mod_presets"
 _KEY_DEDICATED_SERVER_EXTRA_ARGS = "dedicated_server_extra_args"
 _KEY_PUBLIC_CONNECT_HOST = "public_connect_host"  # 公网直连代码用的自定义地址（IP 或域名），没有则自动检测
+_KEY_SHOW_PUBLIC_CONNECT = "show_public_connect"  # 本机开服时是否显示公网直连代码，默认不显示
 
 
 def get_settings_dir() -> Path:
@@ -217,6 +218,21 @@ def set_public_connect_host(value: str) -> None:
         data[_KEY_PUBLIC_CONNECT_HOST] = value
     else:
         data.pop(_KEY_PUBLIC_CONNECT_HOST, None)
+    save_settings(data)
+
+
+def get_show_public_connect() -> bool:
+    """本机开服时是否显示公网直连代码。默认不显示：家庭宽带大多没有公网 IP，代码看着正常却连不上；
+    填了自定义地址或本机网卡就有公网 IPv4 时，主页照样显示，不看这个开关。云服务器开服始终显示。"""
+    return bool(load_settings().get(_KEY_SHOW_PUBLIC_CONNECT, False))
+
+
+def set_show_public_connect(value: bool) -> None:
+    data = load_settings()
+    if value:
+        data[_KEY_SHOW_PUBLIC_CONNECT] = True
+    else:
+        data.pop(_KEY_SHOW_PUBLIC_CONNECT, None)
     save_settings(data)
 
 

@@ -81,6 +81,7 @@ from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
     get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_public_connect_host, get_sakura_token,
+    get_show_public_connect,
     get_selfhost_frp_mapping, get_sound_limit_dismissed,
     get_selfhost_frp_server, get_steamcmd_account, get_token_holds, get_token_switch_on_timeout, clear_token_hold, prune_token_holds,
     set_auto_restart_enabled, set_sound_limit_dismissed,
@@ -176,6 +177,15 @@ def _route_source_ip(destination: str) -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.connect((destination, 80))
         return sock.getsockname()[0]
+
+
+def _route_source_is_public() -> bool:
+    """本机默认出口地址本身就是公网 IPv4（电脑直接拨号拿到公网地址、机房主机等）。
+    家庭路由器后面是 192.168 等私网地址，运营商 NAT 拨号是 100.64/10，代理 TUN 是 198.18/15，都不算。"""
+    try:
+        return ipaddress.ip_address(_route_source_ip("8.8.8.8")).is_global
+    except (OSError, ValueError):
+        return False
 
 
 def _fetch_public_ipv4() -> str | None:
@@ -1209,6 +1219,12 @@ class LocalServicePage(Page):
         self._nat_row = _ConnectRow(t("local.nat_connect_label"), t("local.nat_connect_hint"), self._copy_nat_connect)
         for row in (self._lan_row, self._public_row, self._nat_row):
             connect_layout.addWidget(row)
+        # 公网直连那行隐藏、也没开内网穿透时，告诉房主外地朋友怎么进
+        self._remote_hint = QLabel(t("local.remote_join_hint"))
+        self._remote_hint.setProperty("muted", True)
+        self._remote_hint.setWordWrap(True)
+        self._remote_hint.setVisible(False)
+        connect_layout.addWidget(self._remote_hint)
         layout.addWidget(self._connect_row)
         self._connect_row.setVisible(False)
         # 切字号后重算三行列宽，避免大/特大字号下直连代码文字被固定宽度裁剪。
@@ -1224,7 +1240,8 @@ class LocalServicePage(Page):
         status_fm = QFontMetrics(self._lan_row._status.font())
         # 状态列宽要按所有可能出现的状态文案计算，否则"● 疑似代理"这类长文案会被截断
         status_texts = [f"● {t(key)}" for key in (
-            "local.connect_ready", "local.connect_not_ready", "local.connect_proxy_suspected")]
+            "local.connect_ready", "local.connect_not_ready", "local.connect_proxy_suspected",
+            "local.connect_public_started")]
         status_texts += [r._status.text() for r in rows if r._status.text()]
         status_w = max((status_fm.horizontalAdvance(t) for t in status_texts), default=0) + 12
         status_w = max(status_w, 60)
@@ -3714,17 +3731,43 @@ class LocalServicePage(Page):
         custom_host = get_public_connect_host()
         self._public_row.set_hint(t("local.public_custom_hint", host=custom_host) if custom_host
                                   else t(self._connect_text_key("local.public_connect_hint")))
+        # 家庭宽带大多没有公网 IP，查到的出口 IP 外面连不进来：本机开服默认不显示这一行，
+        # 云服务器、填了自定义地址或在设置里开启时才显示；否则等后台确认本机出口就是公网地址再显示
+        wanted = bool(custom_host) or get_show_public_connect() or current_scenario() is UsageScenario.CLOUD
+        self._public_row.setVisible(wanted)
+        self._update_remote_hint()
 
         def done(result):
-            if gen == self._public_gen:
-                codes, ip_available, proxy_suspected = result
-                self._apply_public_result(codes, cluster_key, ip_available, proxy_suspected)
+            if gen != self._public_gen:
+                return
+            if result is None:
+                self._hide_public_row()
+                return
+            self._public_row.setVisible(True)
+            self._update_remote_hint()
+            codes, ip_available, proxy_suspected = result
+            self._apply_public_result(codes, cluster_key, ip_available, proxy_suspected)
 
         def error(_exc):
             if gen == self._public_gen:
+                self._public_row.setVisible(True)
+                self._update_remote_hint()
                 self._connect_failed("public")
 
-        run_async(lambda: self._fetch_public_result(cluster, custom_host), done, error)
+        run_async(lambda: self._fetch_public_result(cluster, custom_host, wanted), done, error)
+
+    def _hide_public_row(self) -> None:
+        """本机出口不是公网地址、用户也没开启：不显示公网直连代码，也不再重试。"""
+        self._public_pending_since = None
+        self._public_retry_due = None
+        self._public_state = "hidden"
+        self._public_code = None
+        self._public_row.setVisible(False)
+        self._update_remote_hint()
+
+    def _update_remote_hint(self) -> None:
+        """公网直连那行没显示、也没有内网穿透代码时，在连接区下方提示外地朋友走大厅或内网穿透。"""
+        self._remote_hint.setVisible(self._public_row.isHidden() and self._nat_state == "nomap")
 
     def _start_nat_fetch(self, cluster) -> None:
         self._nat_gen += 1
@@ -3740,11 +3783,13 @@ class LocalServicePage(Page):
             self._nat_status_key = "nomap"
             self._nat_row.set_status(f"● {t('local.connect_not_ready')}", theme.hex("TEXT_MUTED"), t("local.nat_not_mapped"))
             self._nat_pending_since = None
+            self._update_remote_hint()
             return
         cluster_key = str(cluster.path) if cluster else None
         master = self._master_shard(cluster)
         owner = self.ctx.mapping_owner(cluster, master) if master else None
         self._nat_state = "loading"
+        self._update_remote_hint()
         self._nat_status_key = None
         self._nat_row.set_value(t("local.connect_loading"))
         self._nat_row.set_status("", theme.hex("TEXT_MUTED"))
@@ -3813,7 +3858,10 @@ class LocalServicePage(Page):
             self._start_nat_fetch(cluster)
         self._last_master_ready = ready
 
-    def _fetch_public_result(self, cluster, custom_host: str = ""):
+    def _fetch_public_result(self, cluster, custom_host: str = "", wanted: bool = True):
+        """返回 (代码, 是否取到地址, 是否疑似代理)；不该显示这一行时返回 None。"""
+        if not wanted and not _route_source_is_public():
+            return None
         # 用户设了自定义地址（固定 IP、DDNS 域名）就直接用，不联网查询，也不做代理检测
         public_ip = custom_host or _fetch_public_ipv4()
         codes = None
@@ -3914,7 +3962,9 @@ class LocalServicePage(Page):
                 reason += "\n" + t("local.lan_not_ready_reason")
             self._public_row.set_status(f"● {t('local.connect_proxy_suspected')}", theme.hex("ERROR"), reason)
         elif key == "ready":
-            self._public_row.set_status(f"● {t('local.connect_ready')}", theme.hex("SUCCESS"))
+            # 外面能不能连进来取决于公网 IP 和端口放行，本机测不出来：只说已开服，不亮绿灯「已就绪」
+            self._public_row.set_status(f"● {t('local.connect_public_started')}", theme.hex("TEXT"),
+                                        t("local.public_started_reason"))
         elif key == "lan_only":
             self._public_row.set_status(f"● {t('local.connect_not_ready')}", theme.hex("TEXT_MUTED"), t("local.external_lan_only_reason"))
         elif key == "nostart":
@@ -3930,6 +3980,7 @@ class LocalServicePage(Page):
         mapped = codes is not None
         self._nat_retry_due = None
         self._nat_state = "ok" if mapped else "nomap"
+        self._update_remote_hint()
         self._nat_code = codes[0] if codes else None
         self._nat_row.set_value(codes[1], codes[0]) if codes else self._nat_row.set_value(t("local.nat_not_mapped_short"))
         if not mapped:
@@ -4100,8 +4151,11 @@ class LocalServicePage(Page):
         lines = [f"世界状态：{'、'.join(states) or '无'}"]
         if not self._connect_row.isHidden():
             lines += ["主页连接代码（打包时界面显示，密码已打码，公网地址不写出）：",
-                      "  " + self._lan_row.bundle_line(),
-                      "  " + self._public_row.bundle_line(include_value=False)]
+                      "  " + self._lan_row.bundle_line()]
+            if self._public_row.isHidden():
+                lines.append("  公网直连：未显示（本机出口不是公网地址，设置里也没有开启）")
+            else:
+                lines.append("  " + self._public_row.bundle_line(include_value=False))
             if not self._nat_row.isHidden():  # 云服务器没开映射时这行不显示
                 lines.append("  " + self._nat_row.bundle_line())
         return lines

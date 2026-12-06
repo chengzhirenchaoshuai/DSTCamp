@@ -936,6 +936,8 @@ def test_external_connect_status_rejects_lan_only() -> None:
         # 穿透映射的异步结果首次回填时也要直接显示 LAN 限制，不能先短暂
         # 闪成“已就绪”，等下一次轮询才纠正。
         service._connect_row = SimpleNamespace(isVisible=lambda: True)
+        service._public_row.isHidden = lambda: False
+        service._remote_hint = SimpleNamespace(setVisible=lambda *_args: None)
         service._nat_status_key = None
         service._apply_nat_result(
             ("c_connect('example.com', 11000)", "masked"),
@@ -983,7 +985,9 @@ def test_nat_without_configuration_skips_loading_and_network_thread() -> None:
         service._lan_connect_code = lambda _cluster: None
         service._refresh_lan_status = lambda: None
         silent = SimpleNamespace(set_value=lambda *_args: None, set_status=lambda *_args: None,
-                                 set_hint=lambda *_args: None)
+                                 set_hint=lambda *_args: None, setVisible=lambda *_args: None,
+                                 isHidden=lambda: False)
+        service._remote_hint = SimpleNamespace(setVisible=lambda *_args: None)
         service._lan_row = silent
         service._public_row = silent
         nat_text = []
@@ -1003,6 +1007,21 @@ def test_nat_without_configuration_skips_loading_and_network_thread() -> None:
         assert t("local.connect_not_ready") in nat_status[-1][0]
         assert service._nat_status_key == "nomap"
         assert len(started) == 1, "只应发起公网 IP 查询，不能为穿透代码再起后台任务"
+
+
+def test_public_connect_hidden_unless_wanted_or_public_route() -> None:
+    """本机开服没开启公网直连、出口也不是公网地址时不显示这一行，也不去查公网 IP。"""
+    from dstools.qt.pages import local_service as local_page
+
+    service = _local_page([])
+    with patch.object(local_page, "_fetch_public_ipv4", side_effect=AssertionError("不该查询公网 IP")), \
+            patch.object(local_page, "_route_source_ip", return_value="100.64.3.4"):
+        assert service._fetch_public_result(None, "", wanted=False) is None
+    with patch.object(local_page, "_fetch_public_ipv4", return_value="1.2.3.4"), \
+            patch.object(local_page, "_tun_proxy_detected", return_value=False):
+        with patch.object(local_page, "_route_source_ip", return_value="1.2.3.4"):
+            assert service._fetch_public_result(None, "", wanted=False) == (None, True, False)
+        assert service._fetch_public_result(None, "", wanted=True) == (None, True, False)
 
 
 def test_saved_sakura_token_without_local_mapping_skips_lookup() -> None:

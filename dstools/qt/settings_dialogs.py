@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
+    QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
@@ -21,10 +21,10 @@ from dstools.shared.discovery import auto_klei_root, list_clusters
 from dstools.features.local_service.connect_address import check_public_host
 from dstools.shared.app_settings import (
     get_custom_bg_opacity, get_klei_root_override, get_lite_mode_enabled, get_public_connect_host,
-    get_remind_update_enabled,
+    get_remind_update_enabled, get_show_public_connect,
     set_cache_dir_override,
     set_klei_root_override,
-    set_custom_bg_opacity, set_public_connect_host, set_remind_update_enabled,
+    set_custom_bg_opacity, set_public_connect_host, set_remind_update_enabled, set_show_public_connect,
 )
 from dstools.shared.custom_background import (
     clear_custom_bg_image, get_custom_bg_path, set_custom_bg_image,
@@ -698,8 +698,8 @@ class KleiRootDialog(dialogs.Dialog):
 
 
 class PublicHostDialog(dialogs.Dialog):
-    """公网直连代码的地址：填固定公网 IP 或 DDNS 域名，或恢复自动检测（所有存档共用）。
-    保存后发 ctx.public_connect_host_changed，本地服务器页据此重新生成公网直连代码。"""
+    """公网直连代码的地址：填固定公网 IP 或 DDNS 域名，或恢复自动检测（所有存档共用）；
+    另有「在主页显示公网直连代码」开关（本机开服默认不显示）。保存后发 ctx.public_connect_host_changed，本地服务器页据此重新生成公网直连代码。"""
 
     def __init__(self, window):
         super().__init__(window, t("local.public_host_title"), "md")
@@ -711,6 +711,10 @@ class PublicHostDialog(dialogs.Dialog):
         self.body.addWidget(self._edit)
         self._error = self.error_label()
         self.body.addWidget(self._error)
+        self._show_check = QCheckBox(t("local.public_host_show_check"))
+        self._show_check.setChecked(get_show_public_connect())
+        self.body.addWidget(self._show_check)
+        self.body.addWidget(self.text_label(t("local.public_host_show_note"), muted=True))
         auto_btn = dialogs.style_button(QPushButton(t("local.public_host_auto_btn")), "secondary")
         auto_btn.setAutoDefault(False)
         auto_btn.clicked.connect(lambda: self._save(""))
@@ -733,6 +737,7 @@ class PublicHostDialog(dialogs.Dialog):
 
     def _save(self, value: str) -> None:
         set_public_connect_host(value)
+        set_show_public_connect(self._show_check.isChecked())
         self._window.ctx.public_connect_host_changed.emit()
         self.accept()
 
