@@ -33,7 +33,7 @@ _KEY_CUSTOM_BG_FILENAME = "custom_bg_filename"
 _KEY_CUSTOM_BG_OPACITY = "custom_bg_opacity"
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
-_KEY_SHOW_LOCAL_SAVES = "show_local_saves"  # 存档下拉是否显示本地存档，默认显示
+_KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
 _KEY_LITE_MODE_PROMPTED = "lite_mode_prompted"
 _KEY_CONNECT_CODE_USE_IP = "connect_code_use_ip"
 _DEFAULT_CUSTOM_BG_OPACITY = 0.35
@@ -673,18 +673,18 @@ def set_lite_mode_enabled(value: bool) -> None:
     save_settings(data)
 
 
-def get_show_local_saves() -> bool:
-    """存档下拉是否显示游戏客户端的本地存档（只开专服的人嫌列表太长可以关掉），默认显示。
+def get_hide_local_saves() -> bool:
+    """存档下拉是否隐藏游戏客户端的本地存档（只开专服的人嫌列表太长可以勾上），默认不隐藏。
     只影响下拉列表，本地存档照常参与端口冲突检查、Mod 清理判断等。"""
-    return bool(load_settings().get(_KEY_SHOW_LOCAL_SAVES, True))
+    return bool(load_settings().get(_KEY_HIDE_LOCAL_SAVES, False))
 
 
-def set_show_local_saves(value: bool) -> None:
+def set_hide_local_saves(value: bool) -> None:
     data = load_settings()
     if value:
-        data.pop(_KEY_SHOW_LOCAL_SAVES, None)
+        data[_KEY_HIDE_LOCAL_SAVES] = True
     else:
-        data[_KEY_SHOW_LOCAL_SAVES] = False
+        data.pop(_KEY_HIDE_LOCAL_SAVES, None)
     save_settings(data)
 
 

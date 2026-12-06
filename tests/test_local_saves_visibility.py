@@ -11,10 +11,10 @@ from _harness import run  # noqa: E402
 
 from dstools.models import Cluster, SaveSource
 from dstools.qt.context import AppContext
-from dstools.shared.app_settings import set_show_local_saves
+from dstools.shared.app_settings import set_hide_local_saves
 
 
-def test_hidden_local_saves_keep_running_and_full_list() -> None:
+def test_hidden_local_saves_keep_running() -> None:
     server = Cluster("Server_1", Path("C:/saves/Server_1"))
     idle = Cluster("Cluster_1", Path("C:/klei/123/Cluster_1"), source=SaveSource.LOCAL, account_id="123")
     running = Cluster("Cluster_2", Path("C:/klei/123/Cluster_2"), source=SaveSource.LOCAL, account_id="123")
@@ -23,11 +23,11 @@ def test_hidden_local_saves_keep_running_and_full_list() -> None:
     ctx.manager = SimpleNamespace(running=lambda: [SimpleNamespace(cluster_path=running.path)])
 
     assert ctx.visible_clusters() == [server, idle, running]
-    set_show_local_saves(False)
+    set_hide_local_saves(True)
     try:
         assert ctx.visible_clusters() == [server, running]
     finally:
-        set_show_local_saves(True)
+        set_hide_local_saves(False)
 
 
 if __name__ == "__main__":
