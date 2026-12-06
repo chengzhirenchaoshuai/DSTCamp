@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from dstools import __version__
 from dstools.i18n import get_lang, set_lang, t
-from dstools.models import Platform
+from dstools.models import Platform, SaveSource
 from dstools.qt import dialogs
 from dstools.qt.background import Background
 from dstools.qt.text_halo import TextHaloManager
@@ -43,8 +43,8 @@ from dstools.qt.widgets import (
 )
 from dstools.shared.app_settings import (
     get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
-    get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
-    set_connect_code_use_ip, set_creation_wizard_size, set_lite_mode_enabled, set_lite_mode_prompted, set_minimize_on_close,
+    get_remind_update_enabled, get_show_local_saves, get_window_ornaments_enabled, get_window_position, get_window_size,
+    set_connect_code_use_ip, set_show_local_saves, set_creation_wizard_size, set_lite_mode_enabled, set_lite_mode_prompted, set_minimize_on_close,
     set_window_ornaments_enabled, set_window_position, set_window_size,
 )
 from dstools.shared.resource_paths import bundled_resource_dir
@@ -251,6 +251,7 @@ class MenuStrip(QWidget):
         self._lite_action.setText(t("settings.lite_mode_label"))
         self._scenario_action.setText(t("settings.scenario_label"))
         self._klei_root_action.setText(t("settings.klei_root_menu"))
+        self._show_local_action.setText(t("settings.show_local_saves"))
         self._public_host_action.setText(t("settings.public_host_menu"))
         self._use_ip_action.setText(t("settings.connect_code_use_ip"))
         self._use_ip_action.setToolTip(t("settings.connect_code_use_ip_hint"))
@@ -347,6 +348,11 @@ class MenuStrip(QWidget):
         klei_root.triggered.connect(self._window.show_klei_root_dialog)
         menu.addAction(klei_root)
         self._klei_root_action = klei_root
+        show_local = QAction(t("settings.show_local_saves"), self, checkable=True)
+        show_local.setChecked(get_show_local_saves())
+        show_local.triggered.connect(self._set_show_local_saves)
+        menu.addAction(show_local)
+        self._show_local_action = show_local
         defender = QAction(t("settings.defender_label"), self)
         defender.triggered.connect(self._window.show_defender_dialog)
         menu.addAction(defender)
@@ -378,6 +384,17 @@ class MenuStrip(QWidget):
         menu.addAction(lite)
         self._lite_action = lite
         return menu
+
+    def _set_show_local_saves(self, checked: bool) -> None:
+        ctx = self._window.ctx
+        selected = ctx.selected_cluster()
+        # 选中的本地存档要被隐藏（切走）时，先处理未保存的改动；取消就恢复勾选
+        if (not checked and selected is not None and selected.source == SaveSource.LOCAL
+                and not ctx.cluster_running(selected) and not ctx.confirm_unsaved()):
+            self._show_local_action.setChecked(True)
+            return
+        set_show_local_saves(bool(checked))
+        ctx.local_saves_visibility_changed()
 
     def _set_connect_code_use_ip(self, checked: bool) -> None:
         set_connect_code_use_ip(bool(checked))
@@ -713,7 +730,7 @@ class ClusterBar(QWidget):
             self._account.setVisible(bool(accounts))
             self._cluster.clear()
             selected = self._ctx.selected_cluster()
-            for cluster in self._ctx.clusters():
+            for cluster in self._ctx.visible_clusters():
                 self._cluster.addItem(self._ctx.cluster_text(cluster), cluster)
                 if selected is not None and cluster.path == selected.path:
                     self._cluster.setCurrentIndex(self._cluster.count() - 1)

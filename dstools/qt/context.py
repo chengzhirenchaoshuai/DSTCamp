@@ -10,7 +10,7 @@ from dstools.features.mod.catalog import ModCatalogStore
 from dstools.i18n import t
 from dstools.models import Account, Cluster, Platform, SaveSource
 from dstools.shared.app_settings import (
-    get_last_cluster_path, get_last_platform, get_lobby_accel_enabled,
+    get_last_cluster_path, get_last_platform, get_lobby_accel_enabled, get_show_local_saves,
     set_last_cluster_path, set_last_platform, set_selected_account,
 )
 from dstools.qt.threads import run_async
@@ -104,6 +104,18 @@ class AppContext(QObject):
         return [c for c in self.env.clusters if c.platform == self._platform
                 and (c.source != SaveSource.LOCAL or c.account_id == current_id)]
 
+    def visible_clusters(self) -> list[Cluster]:
+        """存档下拉显示的存档：clusters() 去掉设置里隐藏的本地存档，正在运行的照样显示（免得控制台找不到入口）。
+        只给下拉和选中项用；判断 Mod 是否还有存档在用、端口冲突等仍用 clusters()/env.clusters，不能漏掉隐藏的存档。"""
+        clusters = self.clusters()
+        if get_show_local_saves():
+            return clusters
+        return [c for c in clusters if c.source != SaveSource.LOCAL or self.cluster_running(c)]
+
+    def local_saves_visibility_changed(self) -> None:
+        """设置里切换「显示本地存档」后：选中的本地存档被隐藏时退回第一项，广播刷新下拉和各页。"""
+        self.steam_backend_changed()
+
     # ── 游戏账号 ────────────────────────────────────────────────────────
     def accounts(self) -> list[Account]:
         return [] if self.steamcmd_only() else self.env.accounts_for(self._platform)
@@ -136,7 +148,7 @@ class AppContext(QObject):
 
     def _restore_selection(self, preferred_path: Path | None) -> None:
         """按 path 找回同一个存档（重新扫描后拿到的是新的 Cluster 对象），找不到退回第一项。"""
-        clusters = self.clusters()
+        clusters = self.visible_clusters()
         matched = next((c for c in clusters if preferred_path and c.path == preferred_path), None)
         self._selected = matched or (clusters[0] if clusters else None)
         if self._selected is not None:
@@ -196,9 +208,10 @@ class AppContext(QObject):
         clusters = self.clusters()
         servers = sum(1 for c in clusters if c.source == SaveSource.SERVER)
         local = sum(1 for c in clusters if c.source == SaveSource.LOCAL)
+        local_text = str(local) if get_show_local_saves() else t("status.local_saves_hidden", count=local)
         klei = str(klei_root) if klei_root else t("env.not_found")
         if self.steamcmd_only():
             # 没有游戏客户端：不显示游戏账号和本地存档数
             return f"{t('status.klei')}: {klei}  |  {t('status.clusters')}: {servers}"
         return (f"{t('status.klei')}: {klei}  |  {t('status.user')}: {user_id or '?'}"
-                f"  |  {t('status.clusters')}: {servers}  |  {t('status.local_saves')}: {local}")
+                f"  |  {t('status.clusters')}: {servers}  |  {t('status.local_saves')}: {local_text}")
