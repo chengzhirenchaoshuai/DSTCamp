@@ -1242,8 +1242,7 @@ class LocalServicePage(Page):
         status_fm = QFontMetrics(self._lan_row._status.font())
         # 状态列宽要按所有可能出现的状态文案计算，否则"● 疑似代理"这类长文案会被截断
         status_texts = [f"● {t(key)}" for key in (
-            "local.connect_ready", "local.connect_not_ready", "local.connect_proxy_suspected",
-            "local.connect_public_started")]
+            "local.connect_ready", "local.connect_not_ready", "local.connect_proxy_suspected")]
         status_texts += [r._status.text() for r in rows if r._status.text()]
         status_w = max((status_fm.horizontalAdvance(t) for t in status_texts), default=0) + 12
         status_w = max(status_w, 60)
@@ -3964,9 +3963,9 @@ class LocalServicePage(Page):
                 reason += "\n" + t("local.lan_not_ready_reason")
             self._public_row.set_status(f"● {t('local.connect_proxy_suspected')}", theme.hex("ERROR"), reason)
         elif key == "ready":
-            # 外面能不能连进来取决于公网 IP 和端口放行，本机测不出来：只说已开服，不亮绿灯「已就绪」
-            self._public_row.set_status(f"● {t('local.connect_public_started')}", theme.hex("TEXT"),
-                                        t("local.public_started_reason"))
+            # 这一行只对有公网 IP（或主动开启）的用户显示，开服后照常亮绿灯；悬停说明连不上时查端口放行
+            self._public_row.set_status(f"● {t('local.connect_ready')}", theme.hex("SUCCESS"),
+                                        t("local.public_ready_reason"))
         elif key == "lan_only":
             self._public_row.set_status(f"● {t('local.connect_not_ready')}", theme.hex("TEXT_MUTED"), t("local.external_lan_only_reason"))
         elif key == "nostart":
