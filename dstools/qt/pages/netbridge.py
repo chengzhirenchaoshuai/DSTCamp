@@ -5,14 +5,14 @@
 页面第一次切过来才创建，切走后连接照常保持。
 """
 
-from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from dstools.i18n import t
 from dstools.models import Platform
 from dstools.qt.pages.base import Page
 from dstools.qt.tunnel.netbridge_host_panel import HostPanel
 from dstools.qt.tunnel.netbridge_join import JoinRoomPanel
-from dstools.qt.widgets import Card, section_card
+from dstools.qt.widgets import Card, VScrollArea, section_card
 
 
 class NetbridgePage(Page):
@@ -23,8 +23,13 @@ class NetbridgePage(Page):
         # 外层边框内部全透明，跟其它主页签统一；两块内容卡片各自有底色
         frame = Card(radius=15, alpha=0, border=True)
         outer.addWidget(frame)
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(22, 14, 22, 14)
+        frame_layout = QVBoxLayout(frame)
+        frame_layout.setContentsMargins(22, 14, 22, 14)
+        # 窗口矮时出现滚动条，而不是把各行文字压扁
+        inner = QWidget()
+        frame_layout.addWidget(VScrollArea(inner))
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
         host_card, host_layout = section_card(t("netbridge.host_title"))

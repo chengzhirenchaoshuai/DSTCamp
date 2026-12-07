@@ -173,7 +173,8 @@ class JoinRoomPanel(QWidget):
         # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示
         self.launch_button = dialogs.style_button(QPushButton(), "secondary")
         self.launch_button.clicked.connect(self._launch_game)
-        command_row.addWidget(self.command_label, 1)
+        command_row.addWidget(self.command_label)
+        command_row.addStretch(1)                  # 命令没显示时按钮也保持原宽，靠右
         command_row.addWidget(self.copy_button)
         command_row.addWidget(self.launch_button)
         layout.addLayout(command_row)
