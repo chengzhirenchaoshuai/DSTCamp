@@ -95,7 +95,7 @@ class HostPanel(QWidget):
         tunnel_row = QHBoxLayout()
         self.tunnel_title = _label(wrap=False)
         self.provider_combo = QComboBox()
-        # 按最长一项定宽：否则下拉列表跟着框宽，「自建节点 · 不占名额（已分配 N 个端口）」被截成省略号
+        # 按最长一项定宽：否则下拉列表跟着框宽，较长的一项会被截成省略号
         self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider_combo.activated.connect(self._on_provider_activated)
         self.migrate_button = dialogs.style_button(QPushButton(), "secondary")
