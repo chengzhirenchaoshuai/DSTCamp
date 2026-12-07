@@ -97,17 +97,19 @@ def prepare_lolia_bridge(cluster, node_id: int) -> dict:
 
 
 def delete_lolia_bridge(cluster, tunnel_name: str | None) -> None:
-    """（工作线程）删除桥接隧道和本地 frpc 配置；隧道已不存在时忽略。"""
-    if tunnel_name:
-        try:
-            lolia_api.delete_tunnel(tunnel_name)
-        except lolia_config.LoliaError:
-            if any(x.get("name") == tunnel_name for x in lolia_api.list_tunnels()):
-                raise
+    """（工作线程）删除本地 frpc 配置和桥接隧道；隧道已不存在时忽略。
+
+    先删本地配置：没登录 Lolia（退出了登录）或接口出错时，本地也不留残余，账号上的隧道由调用方提示手动删。"""
+    bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    if not tunnel_name:
+        return
+    if not lolia_api.is_logged_in():
+        raise lolia_config.LoliaError(t("save.delete_mapping_not_logged_in"))
     try:
-        bridge_frpc_config_path(cluster).unlink()
-    except FileNotFoundError:
-        pass
+        lolia_api.delete_tunnel(tunnel_name)
+    except lolia_config.LoliaError:
+        if any(x.get("name") == tunnel_name for x in lolia_api.list_tunnels()):
+            raise
 
 
 def world_ports(cluster) -> tuple[int, ...]:

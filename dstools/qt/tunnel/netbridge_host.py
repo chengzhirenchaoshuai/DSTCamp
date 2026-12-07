@@ -23,6 +23,7 @@ from dstools.features.netbridge.engine import HostBridge
 from dstools.i18n import t
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
+from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 
@@ -94,6 +95,25 @@ class NetbridgeHost(QObject):
         """设置变了（开启/关闭、换了隧道）：停掉后由下一次检查按新设置重新拉起。"""
         self._stop(str(cluster.path))
         self._tick()
+
+    def release_cluster(self, cluster, remote: bool):
+        """存档被删除（或新存档撞上同一路径的旧记录）时：设置立即清掉并停掉桥接，返回在后台删本地 frpc 配置、
+        remote 为 True 时再删账号上的桥接隧道的函数，结果是未能删除的隧道说明列表（同 release_cluster_mappings）。"""
+        settings = app_settings.get_netbridge_host(cluster.path)
+        if settings is None:
+            return None
+        app_settings.set_netbridge_host(cluster.path, None)
+        self._stop(str(cluster.path))
+        tunnel = settings["tunnel"] if remote and settings["provider"] == host_setup.PROVIDER_LOLIA else None
+
+        def work() -> list[str]:
+            try:
+                host_setup.delete_lolia_bridge(cluster, tunnel)
+            except (lolia_config.LoliaError, OSError) as exc:
+                return [remote_failure_item("lolia", [t("netbridge.label")], exc)]
+            return []
+
+        return work
 
     def shutdown(self) -> None:
         for key in list(self._runs):

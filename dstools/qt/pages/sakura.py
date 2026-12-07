@@ -1545,7 +1545,8 @@ class SakuraPage(Page):
         返回在后台停 frpc、删远程隧道的函数，结果是未能从账号上删除的隧道说明列表。"""
         jobs = [job for job in (self._mapping.release_cluster(cluster, remote),
                                 self._lolia.release_cluster(cluster, remote),
-                                self._selfhost.release_cluster(cluster)) if job]
+                                self._selfhost.release_cluster(cluster),
+                                self.ctx.netbridge_host.release_cluster(cluster, remote)) if job]
 
         def work() -> list[str]:
             return [item for job in jobs for item in job()]
