@@ -8,6 +8,7 @@ from _harness import run  # noqa: E402
 
 from dstools.features.netbridge import protocol as p
 from dstools.features.netbridge import ipv6_addr as ip6
+from dstools.features.netbridge import path_state as ps
 from dstools.features.netbridge import room_code as rc
 
 
@@ -95,6 +96,77 @@ def test_stable_ipv6_selection():
         "2408:8459:4ee0:d044:59:8d6f:44f5:77be"]
     assert ip6.pick_stable(cands, wlan)[0] == "2408:8459:4ee0:d044:59:8d6f:44f5:77be"
     assert ip6.pick_stable(cands[:1] + cands[3:6]) == []
+
+
+def _both_alive(link, t):
+    for path in (link.direct, link.relay):
+        link.on_rx(path, t, 40)
+        link.on_pong(path, t, 20)
+
+
+def _run(link, start, end, step=0.25, each=None):
+    t = start
+    while t <= end + 1e-9:
+        if each:
+            each(t)
+        link.update(t)
+        t += step
+
+
+def test_path_switching_rules_from_field_tests():
+    """P0 实测出的规则：游戏自己安静不算劣化；真断了约 1.5 秒退回中继；只认 PONG 恢复、
+    单向收得到不切回；稳定窗口按劣化次数翻倍。"""
+    link = ps.Link()
+    link.candidates = ("2408::1",)
+    _run(link, 0, 3.5, each=lambda t: _both_alive(link, t))
+    assert link.current == ps.DIRECT
+
+    # 下洞穴那一刻：我们在发，专服暂停不回包；补发的确认 PING 有 PONG → 不劣化
+    for _ in range(20):
+        link.on_data_sent(100, 1280)
+    assert link.update(4.8) is True                       # 要求补发确认 PING
+    link.on_rx(link.direct, 4.85, 40)
+    link.on_pong(link.direct, 4.85, 30)
+    _run(link, 5.0, 6.0)
+    assert link.current == ps.DIRECT and not link.direct.degraded
+
+    # 真断了：确认 PING 也没回音 → 退回中继
+    for _ in range(20):
+        link.on_data_sent(100, 1280)
+    _run(link, 6.25, 7.5, each=lambda t: (link.on_rx(link.relay, t, 40), link.on_pong(link.relay, t, 20)))
+    assert link.current == ps.RELAY and link.direct.degraded
+
+    # 单向：对方的包收得到，我们的 PING 没有 PONG → 一直不切回直连
+    _run(link, 7.75, 15, each=lambda t: (link.on_rx(link.direct, t, 40), link.on_rx(link.relay, t, 40),
+                                         link.on_pong(link.relay, t, 20)))
+    assert link.current == ps.RELAY
+
+    # PONG 回来：满 3 秒稳定窗口才切回
+    _run(link, 15.25, 18, each=lambda t: _both_alive(link, t))
+    assert link.current == ps.RELAY
+    _run(link, 18.25, 18.5, each=lambda t: _both_alive(link, t))
+    assert link.current == ps.DIRECT
+
+    # 60 秒内第二次劣化：稳定窗口翻倍到 6 秒
+    for _ in range(20):
+        link.on_data_sent(100, 1280)
+    _run(link, 19.75, 21.5, each=lambda t: link.on_rx(link.relay, t, 40))
+    assert link.current == ps.RELAY
+    assert link.direct.stable_window(21.5) == 6
+
+
+def test_follow_peer_switch_and_ignore_late_relay_packets():
+    """对方游戏包从直连改回中继时跟着切；对方刚改走直连时中继上迟到的包不算。"""
+    link = ps.Link()
+    link.candidates = ("2408::1",)
+    _run(link, 0, 3.5, each=lambda t: _both_alive(link, t))
+    link.on_peer_data(4.0, via_relay=True)                 # 对方还在中继上（两端切换时刻有先后）
+    link.on_peer_data(4.2, via_relay=False)                # 对方切到直连
+    link.on_peer_data(4.5, via_relay=True)                 # 中继上迟到的包
+    link.update(4.5)
+    assert link.current == ps.DIRECT and not link.direct.degraded
+    link.on_peer_data(6.0, via_relay=True)                 # 对方判直连坏了，改回中继
+    assert link.current == ps.RELAY and link.direct.degraded
 
 
 if __name__ == "__main__":
