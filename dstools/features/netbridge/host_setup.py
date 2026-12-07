@@ -4,7 +4,9 @@
 中继口一律等于隧道的远程端口（同 Lolia 游戏映射"本地端口 = 远程端口"），不另外分配：
 - Lolia：远程端口由 Lolia 分配，建隧道要用 OAuth 登录（粘贴配置的方式建不了）；
 - 自建节点：没有分配接口，远程端口在本地记账（与游戏映射同一本账，世界名记作 __netbridge__），
-  要在服务器防火墙放行这个 UDP 端口。
+  要在服务器防火墙放行这个 UDP 端口；
+- 樱花：远程端口由樱花随机分配，建好后把本地端口改成它；frpc 用樱花自己的客户端按 Token:隧道ID 启动，
+  不写本地配置。免费账号只有 2 条隧道，带洞穴的存档开了游戏映射就没有名额了。
 
 隧道相关函数会联网，必须在工作线程调用。
 """
@@ -18,6 +20,7 @@ from dstools.features.frp_selfhost.client import build_frpc_toml
 from dstools.features.lolia import api as lolia_api
 from dstools.features.lolia import config as lolia_config
 from dstools.features.netbridge import room_code
+from dstools.features.sakura import api as sakura_api
 from dstools.i18n import t
 from dstools.shared import app_settings
 from dstools.shared.resource_paths import data_dir
@@ -26,7 +29,10 @@ from dstools.shared.server_ports import stable_path_key
 DEFAULT_DIRECT_PORT = 11010
 PROVIDER_LOLIA = "lolia"
 PROVIDER_SELFHOST = "selfhost"
-PROVIDERS = (PROVIDER_LOLIA, PROVIDER_SELFHOST)
+PROVIDER_SAKURA = "sakura"
+PROVIDERS = (PROVIDER_LOLIA, PROVIDER_SELFHOST, PROVIDER_SAKURA)
+# 樱花账号信息里取不到隧道上限时按免费账号算
+_SAKURA_FALLBACK_MAX_TUNNELS = 2
 # 隧道备注里的"世界名"：参与哈希区分存档，用不可能是真实世界文件夹名的写法
 _BRIDGE_SHARD = "__netbridge__"
 # 桥接 frpc 配置（各种隧道共用一个文件名）放在 Lolia 游戏映射的 frpc 配置目录里
@@ -132,13 +138,65 @@ def selfhost_bridge_port(cluster_path) -> int | None:
     return app_settings.get_selfhost_frp_mapping(cluster_path, _BRIDGE_SHARD)
 
 
+def prepare_sakura_bridge(cluster, node_id: int) -> dict:
+    """（工作线程）在所选樱花节点上建（或复用）这个存档的桥接隧道。
+
+    返回 {"tunnel": 隧道ID, "host": 节点地址, "relay_port"}；Token 缺失、节点不可用、名额不够时抛 ValueError，
+    接口出错抛 SakuraApiError（文案都可直接显示）。同名隧道在别的节点上时迁移过来（隧道 ID 不变）。"""
+    token = app_settings.get_sakura_token()
+    if not token:
+        raise ValueError(t("sakura.token_missing"))
+    user = sakura_api.get_user_info(token)
+    node = sakura_api.list_nodes(token).get(str(node_id))
+    level = (user.get("group") or {}).get("level", 0)
+    if node is None or not sakura_api.node_supports_udp(node) or not sakura_api.node_accepts_new_tunnel(node) \
+            or node.get("vip", 0) > level:
+        raise ValueError(t("netbridge.sakura_node_unavailable", node=(node or {}).get("name") or node_id))
+    name = sakura_api.sanitize_tunnel_name(cluster.path.name, _BRIDGE_SHARD, cluster.source.value,
+                                           cluster.platform.value, cluster_identity=stable_path_key(cluster.path))
+    tunnels = sakura_api.list_tunnels(token)
+    tunnel = next((x for x in tunnels if x.get("name") == name), None)
+    if tunnel is None:
+        max_count = int(user.get("tunnels") or _SAKURA_FALLBACK_MAX_TUNNELS)
+        if len(tunnels) + 1 > max_count:
+            raise ValueError(t("netbridge.sakura_exhausted", max=max_count))
+        tunnel = sakura_api.create_tunnel(token, name=name, type="udp", node=int(node_id), local_ip="127.0.0.1",
+                                          local_port=_PLACEHOLDER_LOCAL_PORT,
+                                          note=f"DSTCamp: {cluster.path.name}/{_BRIDGE_SHARD}")
+    elif sakura_api.tunnel_node_id(tunnel) != int(node_id):
+        sakura_api.migrate_tunnel(token, tunnel["id"], int(node_id))
+        tunnel = next((x for x in sakura_api.list_tunnels(token) if x.get("id") == tunnel["id"]), tunnel)
+    remote = str(tunnel.get("remote") or "")
+    if not remote.isdigit() or not 1 <= int(remote) <= 65535:
+        raise sakura_api.SakuraApiError(f"invalid remote port for {name}: {remote}")
+    sakura_api.edit_tunnel(token, int(tunnel["id"]), local_ip="127.0.0.1", local_port=int(remote))
+    return {"tunnel": int(tunnel["id"]), "host": node.get("host", ""), "relay_port": int(remote)}
+
+
 def delete_bridge(cluster, settings: dict, remote: bool = True) -> None:
-    """（工作线程）按隧道类型删除桥接：本地 frpc 配置、自建节点端口记账，remote 时再删 Lolia 上的隧道。"""
-    if settings.get("provider") == PROVIDER_SELFHOST:
-        bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    """（工作线程）按隧道类型删除桥接：本地 frpc 配置、自建节点端口记账，remote 时再删账号上的隧道
+    （Lolia、樱花）。没登录 Lolia / 没有樱花 Token 时抛出可直接显示的原因，本地照样清掉。"""
+    provider = settings.get("provider")
+    bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    if provider == PROVIDER_SELFHOST:
         app_settings.set_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD, None)
-        return
-    delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None)
+    elif provider == PROVIDER_SAKURA:
+        if remote and settings.get("tunnel"):
+            delete_sakura_bridge(int(settings["tunnel"]))
+    else:
+        delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None)
+
+
+def delete_sakura_bridge(tunnel_id: int) -> None:
+    """（工作线程）删除樱花上的桥接隧道；已在控制台删掉的忽略。"""
+    token = app_settings.get_sakura_token()
+    if not token:
+        raise ValueError(t("save.delete_mapping_not_logged_in"))
+    try:
+        sakura_api.delete_tunnel(token, [tunnel_id])
+    except sakura_api.SakuraApiError:
+        if any(x.get("id") == tunnel_id for x in sakura_api.list_tunnels(token)):
+            raise
 
 
 def delete_lolia_bridge(cluster, tunnel_name: str | None) -> None:

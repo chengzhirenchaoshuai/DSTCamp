@@ -4,8 +4,10 @@
 存档开了好友直连且有世界在运行就确保桥接在跑，所有世界都停了就停掉。无人值守，失败不弹窗：
 原因写进状态（开服页显示）和日志（cache/frpc_log，日志包收录）。
 
-桥接引擎在后台线程运行，状态回调经 post_to_ui 回到界面线程；frpc 由 FrpcManager 管理，
-上次 DSTCamp 退出时遗留的桥接 frpc 会被认领后重启（与 Lolia 游戏映射相同）。
+桥接引擎在后台线程运行，状态回调经 post_to_ui 回到界面线程。Lolia、自建节点的桥接 frpc 按本地配置启动，
+由 FrpcManager 管理，上次 DSTCamp 退出时遗留的会被认领后重启（与 Lolia 游戏映射相同）；樱花用它自己的
+frpc 按 Token:隧道ID 启动，进程记在 _sakura（不用樱花页的 FrpcManager：它停止完成后才移除记录，
+停了马上重启时会把新进程的记录一起删掉）。
 """
 
 import threading
@@ -20,6 +22,9 @@ from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
 from dstools.features.netbridge import host_setup
 from dstools.features.netbridge.engine import HostBridge
+from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
+from dstools.features.sakura.api import SakuraApiError
+from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
 from dstools.i18n import t
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
@@ -30,6 +35,8 @@ from dstools.shared.frpc_log import FrpcOutputLog
 _TICK_MS = 1000
 _FRPC_RETRY_SECONDS = 30      # 桥接 frpc 意外退出后多久自动重试（无人值守，不等用户处理）
 _LOG_SOURCE = "好友直连"
+# 樱花 frpc 的"世界名"：只用于它的日志行标注（日志里显示为"樱花 好友直连"）
+_SAKURA_SHARD = "好友直连"
 
 
 class _Run:
@@ -64,6 +71,7 @@ class NetbridgeHost(QObject):
         super().__init__()
         self.ctx = ctx
         self.frpc = FrpcManager()
+        self._sakura: dict[str, SakuraFrpcProcess] = {}   # 存档路径 -> 樱花桥接 frpc
         self._runs: dict[str, _Run] = {}
         self._tails: dict[str, deque] = {}   # 各桥接 frpc 最后几行输出，退出时据此给出原因
         self._timer = QTimer(self)
@@ -84,8 +92,8 @@ class NetbridgeHost(QObject):
             return {"state": "waiting"}           # 开了但没开服
         if run.error:
             return {"state": "error", "error": run.error}
-        proc = self.frpc.get(self._frpc_key(cluster))
-        if proc is not None and proc.status == FrpcStatus.CRASHED:
+        proc = self.frpc.get(self._frpc_key(cluster)) or self._sakura.get(str(cluster.path))
+        if proc is not None and proc.status in (FrpcStatus.CRASHED, SakuraStatus.CRASHED):
             return {"state": "error", "error": proc.error or "frpc"}
         if run.preparing or not run.snapshot or not run.world_ready:
             return {"state": "starting"}
@@ -108,7 +116,7 @@ class NetbridgeHost(QObject):
         def work() -> list[str]:
             try:
                 host_setup.delete_bridge(cluster, settings, remote)
-            except (lolia_config.LoliaError, OSError) as exc:
+            except (lolia_config.LoliaError, SakuraApiError, ValueError, OSError) as exc:
                 return [remote_failure_item(settings["provider"] or "lolia", [t("netbridge.label")], exc)]
             return []
 
@@ -157,14 +165,24 @@ class NetbridgeHost(QObject):
         if settings["provider"] not in host_setup.PROVIDERS or not settings["relay_port"]:
             self._fail(run, t("netbridge.err_no_tunnel"))
             return
+        sakura = settings["provider"] == host_setup.PROVIDER_SAKURA
         config_path = host_setup.bridge_frpc_config_path(cluster)
-        if not config_path.exists():
-            self._fail(run, t("netbridge.err_config_missing"))
-            return
-        exe = frpc_tool.frpc_exe_path()
-        if not frpc_tool.ensure(exe, lambda: self.restart(cluster)):
-            run.preparing = True               # 发布版不打包 frpc：后台下载完成后再拉起
-            return
+        if sakura:
+            token, health = app_settings.get_sakura_token(), inspect_sakura_frpc()
+            if not token:
+                self._fail(run, t("sakura.token_missing"))
+                return
+            if not health.ready:                # 樱花 frpc 下载、恢复都要用户在樱花页操作，这里只报原因
+                self._fail(run, t("netbridge.err_sakura_frpc"))
+                return
+        else:
+            if not config_path.exists():
+                self._fail(run, t("netbridge.err_config_missing"))
+                return
+            exe = frpc_tool.frpc_exe_path()
+            if not frpc_tool.ensure(exe, lambda: self.restart(cluster)):
+                run.preparing = True               # 发布版不打包 frpc：后台下载完成后再拉起
+                return
         try:
             run.bridge = HostBridge(bytes.fromhex(settings["key"]), settings["relay_port"],
                                     host_setup.world_ports(cluster), direct_port=settings["direct_port"],
@@ -175,6 +193,12 @@ class NetbridgeHost(QObject):
             return
         run.thread = threading.Thread(target=run.bridge.run, name=f"netbridge-{cluster.path.name}", daemon=True)
         run.thread.start()
+        if sakura:
+            proc = SakuraFrpcProcess(cluster.path, _SAKURA_SHARD, health.path, token, settings["tunnel"])
+            proc.start()
+            self._sakura[key] = proc
+            self.changed.emit(key)
+            return
         run.preparing = True
         frpc_key = self._frpc_key(cluster)
         host = settings["host"]
@@ -203,15 +227,17 @@ class NetbridgeHost(QObject):
     def _watch_frpc(self) -> None:
         """收走 frpc 输出（只留最后几行）、发现意外退出、到时自动重试。"""
         now = time.monotonic()
-        for proc in self.frpc.processes():
-            tail = self._tails.setdefault(str(proc.cluster_path), deque(maxlen=30))
+        procs = [(proc, str(proc.cluster_path.parent), FrpcStatus) for proc in self.frpc.processes()]
+        procs += [(proc, key, SakuraStatus) for key, proc in self._sakura.items()]
+        for proc, key, status in procs:
+            tail = self._tails.setdefault(key, deque(maxlen=30))
             tail.extend(proc.read_available_lines())
-            if proc.proc is not None and proc.status == FrpcStatus.RUNNING \
+            if proc.proc is not None and proc.status == status.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
-                proc.status = FrpcStatus.CRASHED
+                proc.status = status.CRASHED
                 reason = lolia_config.frpc_failure_reason(list(tail)) or frpc_diagnosis.tunnel_hint(tail, exited=True)
                 proc.error = t("sakura.frpc_exited", code=code) + (f"：{reason}" if reason else "")
-                run = self._runs.get(str(proc.cluster_path.parent))
+                run = self._runs.get(key)
                 if run is not None:
                     run.crashed_at = now
                     self.changed.emit(str(run.cluster.path))
@@ -242,10 +268,15 @@ class NetbridgeHost(QObject):
         if run.bridge is not None:
             run.bridge.stop()                   # 引擎线程退出时给玩家发 BYE
         frpc_key = self._frpc_key(run.cluster)
+        sakura = self._sakura.pop(key, None)
         if blocking:
             if run.thread is not None:
                 run.thread.join(2)
             self.frpc.stop_blocking(frpc_key)
+            if sakura is not None:
+                sakura.stop_blocking()
         else:
             self.frpc.stop(frpc_key)
+            if sakura is not None:
+                threading.Thread(target=sakura.stop_blocking, daemon=True).start()
         self.changed.emit(key)

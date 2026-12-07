@@ -1,8 +1,8 @@
 """开服页"连接代码"区里的「好友直连」一行：开启/关闭、复制房间码、显示运行状态。
 
 行控件沿用开服页的 _ConnectRow（标题 + 值 + 状态），这里只往行尾加一个开关按钮并负责逻辑：
-- 开启：桥接隧道跟这个存档的游戏映射用同一种穿透（没开游戏映射时按已配置的：Lolia 优先，其次自建节点）。
-  Lolia 要先登录、选好节点；自建节点要先配置好服务器。确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
+- 开启：桥接隧道跟这个存档的游戏映射用同一种穿透（没开游戏映射时按已配置的：Lolia、自建节点、樱花依次）。
+  Lolia 要先登录、选好节点；自建节点要先配置好服务器；樱花要有 Token、选好节点（免费账号名额常不够）。确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
 - 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变。
 - 点值：开启时复制房间码（后台把节点地址解析成 IP，玩家电脑就不用解析节点域名），未开启时等同点"开启"。
 房间码等同进房凭证，界面上不显示内容，只能点击复制。
@@ -140,6 +140,8 @@ class NetbridgeRowController(QObject):
             return host_setup.PROVIDER_LOLIA
         if app_settings.get_selfhost_frp_server():
             return host_setup.PROVIDER_SELFHOST
+        if app_settings.get_sakura_token():
+            return host_setup.PROVIDER_SAKURA
         return None
 
     def _set_busy(self, busy: bool) -> None:
@@ -163,6 +165,11 @@ class NetbridgeRowController(QObject):
             if node_id is None:
                 self._goto_lolia("netbridge.need_lolia_node")
                 return
+        elif provider == host_setup.PROVIDER_SAKURA:
+            node_id = app_settings.get_sakura_last_node_id()
+            if not app_settings.get_sakura_token() or node_id is None:
+                self._goto_lolia("netbridge.need_sakura")
+                return
         elif not app_settings.get_selfhost_frp_server():
             self._goto_lolia("netbridge.need_selfhost")
             return
@@ -176,6 +183,8 @@ class NetbridgeRowController(QObject):
             settings = host_setup.ensure_host_settings(cluster)
             if provider == host_setup.PROVIDER_LOLIA:
                 return settings, host_setup.prepare_lolia_bridge(cluster, node_id)
+            if provider == host_setup.PROVIDER_SAKURA:
+                return settings, host_setup.prepare_sakura_bridge(cluster, node_id)
             return settings, host_setup.prepare_selfhost_bridge(cluster, _selfhost_used_ports(),
                                                                 _local_world_ports(server_clusters))
 
