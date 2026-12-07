@@ -63,6 +63,7 @@ _KEY_LOLIA_SOURCES = "lolia_sources"
 _KEY_LOLIA_LAST_NODE = "lolia_last_node_id"
 _KEY_LOLIA_CLIENT_ID = "lolia_oauth_client_id"
 _KEY_LOLIA_MAPPINGS = "lolia_mappings"
+_KEY_NETBRIDGE_HOSTS = "netbridge_hosts"  # {存档路径: 好友直连房主设置}，见 get_netbridge_host
 _KEY_LOBBY_ACCEL_ENABLED = "lobby_accel_enabled"
 _KEY_LOBBY_ACCEL_MIHOMO_PATH = "lobby_accel_mihomo_path"
 _KEY_LOBBY_ACCEL_MIHOMO_SHA256 = "lobby_accel_mihomo_sha256"
@@ -852,6 +853,48 @@ def set_lolia_mapping(cluster_path: Path, shard_name: str, remote_port: int | No
         mappings.pop(key, None)
     data[_KEY_LOLIA_MAPPINGS] = mappings
     save_settings(data)
+
+
+def get_netbridge_host(cluster_path: Path) -> dict | None:
+    """存档的好友直连（房间码）房主设置；从没开过返回 None。
+
+    {"enabled": bool, "key": 32 位十六进制房间密钥, "direct_port": 直连端口,
+     "provider": 桥接隧道所在穿透（目前只有 "lolia"）或 None, "tunnel": 隧道名, "host": 节点地址,
+     "relay_port": 中继口（= 隧道远程端口）}。密钥在关闭后保留，重新开启时房间码不变。"""
+    raw = (load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}).get(str(cluster_path))
+    if not isinstance(raw, dict):
+        return None
+    try:
+        key = str(raw["key"])
+        bytes.fromhex(key)
+        relay = raw.get("relay_port")
+        return {"enabled": bool(raw.get("enabled")), "key": key, "direct_port": int(raw["direct_port"]),
+                "provider": raw.get("provider") or None, "tunnel": raw.get("tunnel") or None,
+                "host": str(raw.get("host") or ""), "relay_port": int(relay) if relay else None}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def set_netbridge_host(cluster_path: Path, value: dict | None) -> None:
+    data = load_settings()
+    hosts = data.get(_KEY_NETBRIDGE_HOSTS) or {}
+    if value is None:
+        hosts.pop(str(cluster_path), None)
+    else:
+        hosts[str(cluster_path)] = dict(value)
+    data[_KEY_NETBRIDGE_HOSTS] = hosts
+    save_settings(data)
+
+
+def get_netbridge_direct_ports() -> dict[str, int]:
+    """各存档已分配的好友直连直连端口（分配新端口时避开）。"""
+    result = {}
+    for path, raw in (load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}).items():
+        try:
+            result[path] = int(raw["direct_port"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return result
 
 
 def get_lolia_client_id() -> str | None:
