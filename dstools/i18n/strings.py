@@ -913,6 +913,9 @@ STRINGS = {
         "lolia.select_node_first": "请先选择节点",
         "lolia.qq_required": "这个 Lolia 账号还没绑定 QQ，Lolia 要求绑定后才能创建隧道，请先到控制台绑定。",
         "lolia.tunnels_exhausted": "隧道数量不足：还需要新建 {need} 条，账号已用 {used}/{max}。",
+        "netbridge.err_no_tunnel": "桥接隧道还没建好，请关闭好友直连后重新开启",
+        "netbridge.err_config_missing": "桥接隧道的 frpc 配置丢失，请关闭好友直连后重新开启",
+        "netbridge.err_relay_port": "中继端口 {port} 被占用：{detail}",
         "lolia.setup_step_creating": "{shard}: 正在创建/复用隧道…",
         "lolia.disable_confirm_msg_oauth": "这会删除 Lolia 上 DSTCamp 自动创建的隧道，下次开启默认会自动分配新端口，直连代码也会变。\n\n"
                                            "当前远程端口：{ports}\n想沿用这些端口，重新开启时把它们填回去即可（期间被别人占用就用不了）。\n\n"
@@ -3166,6 +3169,9 @@ STRINGS = {
         "lolia.select_node_first": "Please choose a node first",
         "lolia.qq_required": "This Lolia account has no QQ bound. Lolia requires binding QQ before creating tunnels -- please do it on the dashboard first.",
         "lolia.tunnels_exhausted": "Not enough tunnels: {need} more needed, account has used {used}/{max}.",
+        "netbridge.err_no_tunnel": "The bridge tunnel is not set up yet. Turn friend direct connect off and on again",
+        "netbridge.err_config_missing": "The bridge tunnel's frpc config is missing. Turn friend direct connect off and on again",
+        "netbridge.err_relay_port": "Relay port {port} is in use: {detail}",
         "lolia.setup_step_creating": "{shard}: creating/reusing tunnel...",
         "lolia.disable_confirm_msg_oauth": "This deletes the tunnels DSTCamp created on Lolia. Next time new ports are assigned by default, so the direct-connect code changes too.\n\n"
                                            "Current remote ports: {ports}\nTo keep them, enter them again when you re-enable mapping (unless someone else takes them in the meantime).\n\n"

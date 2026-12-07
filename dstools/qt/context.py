@@ -58,6 +58,8 @@ class AppContext(QObject):
         # 内网穿透页接管：删除存档（remote=True）或新存档撞上残留记录（remote=False）时关闭这个存档的全部映射，
         # 本地记录立即清掉，返回在后台停 frpc、删远程隧道的函数（结果是未能删除的隧道说明列表）
         self.release_cluster_mappings = lambda cluster, remote: (lambda: [])
+        # 好友直连（房间码）房主侧运行管理（qt/tunnel/netbridge_host.NetbridgeHost），主窗口创建
+        self.netbridge_host = None
         # 跨页共享的已安装 Mod 元数据快照（图标/路径/解析结果，不含每存档的启用状态）。
         self.mod_catalog = ModCatalogStore()
         # Mod 页尚未保存的启用集合预览，供世界设置页即时显示"来自 Mod"的设置；None 表示按磁盘已保存内容

@@ -820,6 +820,9 @@ class MainWindow(QWidget):
         root.addLayout(status_row)
 
         self.pages: dict[str, QWidget] = {}
+        # 好友直连房主侧：随开服自动拉起，页面构造时就要能查状态，所以先于页面创建
+        from dstools.qt.tunnel.netbridge_host import NetbridgeHost
+        ctx.netbridge_host = NetbridgeHost(ctx)
         self._build_pages()
         self.tabbar.current_changed.connect(self._on_tab_changed)
         ctx.cluster_changed.connect(self._on_cluster_changed)
