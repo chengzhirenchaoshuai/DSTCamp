@@ -1,9 +1,9 @@
-"""好友直连玩家侧：主窗口菜单条的「加入房间」。
+"""好友直连玩家侧：「好友直连」页签的「加入好友房间」。
 
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
-  窗口关掉连接照常保持，点「断开」或退出 DSTCamp 时才停。
-- JoinRoomDialog：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令。非模态，
-  玩家可以开着它继续用主窗口。不依赖存档、专服，没装专服也能用。
+  切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
+- JoinRoomPanel：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令 / 启动游戏。
+  不依赖存档、专服，没装专服也能用。
 
 本机监听地址固定用 127.0.0.2：玩家自己开着专服时世界端口已被占（专服绑 0.0.0.0、没有独占绑定，
 桥接绑 127.0.0.1 时未必报错，却可能抢走发给本机专服的包）；127.0.0.2 与专服共存、进服和下洞穴已实测可行。
@@ -16,7 +16,7 @@ from collections import deque
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
 from dstools.features.netbridge import path_state, room_code
@@ -129,58 +129,84 @@ class PlayerSession(QObject):
 _DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_checksum", "version": "netjoin.err_version"}
 
 
-class JoinRoomDialog(dialogs.Dialog):
-    """加入房间弹窗（非模态）。只负责显示和操作 PlayerSession，关掉窗口不断开连接。"""
+def _label(muted: bool = False, wrap: bool = True) -> QLabel:
+    label = QLabel()
+    label.setWordWrap(wrap)
+    label.setFont(theme.font("FONT_SIZE_SM"))
+    label.setProperty("muted", muted)
+    return label
 
-    def __init__(self, parent, session: PlayerSession, is_steam=lambda: True):
-        super().__init__(parent, t("netjoin.title"), "md")
-        self.setModal(False)
+
+class JoinRoomPanel(QWidget):
+    """「好友直连」页签的「加入好友房间」卡片内容。只负责显示和操作 PlayerSession，切页签不断开连接。"""
+
+    def __init__(self, session: PlayerSession, is_steam=lambda: True, parent=None):
+        super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
-        self.body.addWidget(self.text_label(t("netjoin.intro")))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self.intro_label = _label(muted=True)
+        layout.addWidget(self.intro_label)
 
         code_row = QHBoxLayout()
         self.code_edit = QLineEdit()
         self.code_edit.setPlaceholderText(room_code.PREFIX + "…")
         self.code_edit.returnPressed.connect(self._on_connect)
-        self.connect_button = QPushButton(t("netjoin.connect_btn"))
+        self.connect_button = QPushButton()
         self.connect_button.clicked.connect(self._on_connect)
         code_row.addWidget(self.code_edit, 1)
         code_row.addWidget(self.connect_button)
-        self.body.addLayout(code_row)
-        self.error = self.error_label()
+        layout.addLayout(code_row)
+        self.error = _label()
         self.error.hide()
-        self.body.addWidget(self.error)
+        layout.addWidget(self.error)
 
-        self.status_label = self.text_label("")
-        self.body.addWidget(self.status_label)
+        self.status_label = _label()
+        layout.addWidget(self.status_label)
         command_row = QHBoxLayout()
-        self.command_label = self.text_label("", wrap=False)
+        self.command_label = _label(wrap=False)
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-        self.copy_button = dialogs.style_button(QPushButton(t("netjoin.copy_btn")), "secondary")
+        self.copy_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_button.clicked.connect(self._copy_command)
         # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示
-        self.launch_button = dialogs.style_button(QPushButton(t("netjoin.launch_btn")), "secondary")
+        self.launch_button = dialogs.style_button(QPushButton(), "secondary")
         self.launch_button.clicked.connect(self._launch_game)
         command_row.addWidget(self.command_label, 1)
         command_row.addWidget(self.copy_button)
         command_row.addWidget(self.launch_button)
-        self.body.addLayout(command_row)
-        self.body.addWidget(self.text_label(t("netjoin.keep_hint"), muted=True))
+        layout.addLayout(command_row)
 
-        copy_log = dialogs.style_button(QPushButton(t("netjoin.copy_log_btn")), "secondary")
-        copy_log.setAutoDefault(False)
-        copy_log.clicked.connect(self._copy_log)
-        self.add_footer([self.back_button(), copy_log])
+        bottom_row = QHBoxLayout()
+        self.keep_label = _label(muted=True)
+        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
+        self.copy_log_button.clicked.connect(self._copy_log)
+        bottom_row.addWidget(self.keep_label, 1)
+        bottom_row.addWidget(self.copy_log_button)
+        layout.addLayout(bottom_row)
 
         session.changed.connect(self._refresh)
         theme.changed.connect(self._refresh)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.intro_label.setText(t("netjoin.intro"))
+        self.copy_button.setText(t("netjoin.copy_btn"))
+        self.launch_button.setText(t("netjoin.launch_btn"))
+        self.keep_label.setText(t("netjoin.keep_hint"))
+        self.copy_log_button.setText(t("netjoin.copy_log_btn"))
         self._refresh()
+
+    def showEvent(self, event) -> None:
+        self.launch_button.setVisible(bool(self._is_steam()))   # 平台可能在别的页签切换过
+        super().showEvent(event)
 
     # ---- 操作 ----
     def _on_connect(self) -> None:
         if self.session.running:
-            if self._joined() and not dialogs.ask_yes_no(self, t("netjoin.title"), t("netjoin.disconnect_confirm")):
+            if self._joined() and not dialogs.ask_yes_no(self.window(), t("netjoin.title"),
+                                                         t("netjoin.disconnect_confirm")):
                 return
             self.session.stop()
             return
@@ -203,7 +229,7 @@ class JoinRoomDialog(dialogs.Dialog):
         if self.session.code is None:
             return
         QGuiApplication.clipboard().setText(connect_command(self.session.code))
-        dialogs.show_toast(self, t("netjoin.copied"), near=self.copy_button)
+        dialogs.show_toast(self.window(), t("netjoin.copied"), near=self.copy_button)
 
     def _launch_game(self) -> None:
         # 游戏已在运行时 Steam 只会把它切到前台，不会再开一个
@@ -213,15 +239,11 @@ class JoinRoomDialog(dialogs.Dialog):
             self._show_error(t("netjoin.launch_failed", detail=e.strerror or e))
             return
         self._show_error("")
-        dialogs.show_toast(self, t("netjoin.launch_sent"), near=self.launch_button)
-
-    def showEvent(self, event) -> None:
-        self.launch_button.setVisible(bool(self._is_steam()))
-        super().showEvent(event)
+        dialogs.show_toast(self.window(), t("netjoin.launch_sent"), near=self.launch_button)
 
     def _copy_log(self) -> None:
         QGuiApplication.clipboard().setText(self.session.log_text())
-        dialogs.show_toast(self, t("netjoin.log_copied"))
+        dialogs.show_toast(self.window(), t("netjoin.log_copied"), near=self.copy_log_button)
 
     # ---- 显示 ----
     def _joined(self) -> bool:
@@ -229,6 +251,7 @@ class JoinRoomDialog(dialogs.Dialog):
 
     def _show_error(self, text: str) -> None:
         self.error.setText(text)
+        self.error.setStyleSheet(f"color: {theme.hex('ERROR')};")
         self.error.setVisible(bool(text))
 
     def _set_status(self, text: str, color_key: str | None) -> None:
@@ -243,6 +266,9 @@ class JoinRoomDialog(dialogs.Dialog):
         joined = self._joined()
         self.copy_button.setEnabled(running and joined)
         self.command_label.setText(connect_command(session.code, hide_password=True) if running else "")
+        self.command_label.setVisible(running)
+        if self.error.isVisible():
+            self.error.setStyleSheet(f"color: {theme.hex('ERROR')};")
         if not running:
             self._set_status(t("netjoin.status_idle"), None)
         elif not joined:

@@ -99,6 +99,20 @@ class NetbridgeHost(QObject):
             return {"state": "starting"}
         return {"state": "running", **run.snapshot}
 
+    def bundle_line(self, cluster) -> str:
+        """日志包里的一行状态（中文，给群机器人和开发者看）；不写房间码和节点地址。"""
+        settings = app_settings.get_netbridge_host(cluster.path)
+        status = self.status(cluster)
+        state = status["state"]
+        if state == "off":
+            return "好友直连：未开启"
+        text = f"好友直连：{settings['provider']} 隧道，状态 {state}"
+        if state == "running":
+            text += f"，直连 {status.get('direct', 0)} · 中继 {status.get('relay', 0)}"
+        elif state == "error":
+            text += f"（{status.get('error', '')}）"
+        return text
+
     def restart(self, cluster) -> None:
         """设置变了（开启/关闭、换了隧道）：停掉后由下一次检查按新设置重新拉起。"""
         self._stop(str(cluster.path))

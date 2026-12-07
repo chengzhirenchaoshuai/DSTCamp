@@ -31,6 +31,7 @@ from dstools.qt.context import AppContext
 from dstools.qt.ornaments import WindowOrnaments, paint_frame_accent
 from dstools.qt.pages.local_service import LocalServicePage
 from dstools.qt.pages.mod import ModPage
+from dstools.qt.pages.netbridge import NetbridgePage
 from dstools.qt.pages.sakura import SakuraPage
 from dstools.qt.pages.save_info import SaveInfoPage
 from dstools.qt.pages.server_config import ServerConfigPage
@@ -50,7 +51,7 @@ from dstools.shared.app_settings import (
 from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.single_instance import activate_message_id, version_code
 
-TAB_KEYS = ["local", "world", "mods", "server", "saves", "sakura"]
+TAB_KEYS = ["local", "world", "mods", "server", "saves", "sakura", "netbridge"]
 _EAGER_PAGE_KEYS = ("local", "sakura")  # 带后台监督逻辑、启动就要建好的页
 _SM_REMOTESESSION = 0x1000
 
@@ -221,14 +222,6 @@ class MenuStrip(QWidget):
         about_button.clicked.connect(self._window.show_about_dialog)
         self._buttons["menu.about"] = about_button
         self._layout.addWidget(about_button)
-        # 好友直连玩家入口：不依赖存档和专服，放在菜单条上随时能点；连接中按钮文字随之变化
-        join_button = QPushButton()
-        join_button.setFlat(True)
-        join_button.setFixedHeight(26)
-        join_button.clicked.connect(self._window.show_join_room_dialog)
-        self._join_button = join_button
-        self._layout.addWidget(join_button)
-        self._window.ctx.netbridge_player.changed.connect(self._update_join_text)
         self._layout.addStretch()
         self.setFixedHeight(31)
         theme.changed.connect(self.update)
@@ -246,7 +239,6 @@ class MenuStrip(QWidget):
     def retranslate(self) -> None:
         for key, button in self._buttons.items():
             button.setText(t(key))
-        self._update_join_text()
         self._refresh_action.setText(t("app.refresh"))
         self._clear_cache_action.setText(t("app.clear_cache_dir"))
         self._vcredist_action.setText(t("app.install_vcredist"))
@@ -269,11 +261,6 @@ class MenuStrip(QWidget):
         self._lang_menu.setTitle(t("settings.language_label"))
         self._lang_actions["zh"].setText(t("menu.lang_zh"))
         self._lang_actions["en"].setText(t("menu.lang_en"))
-
-    def _update_join_text(self) -> None:
-        session = self._window.ctx.netbridge_player
-        status = session.status or {}
-        self._join_button.setText(t("netjoin.menu_connected" if status.get("joined") else "menu.join_room"))
 
     def _file_menu(self) -> QMenu:
         menu = FrostedMenu(self)
@@ -805,10 +792,6 @@ class MainWindow(QWidget):
         root.setContentsMargins(2, 2, 2, 2)
         root.setSpacing(0)
         self.titlebar = TitleBar(self)
-        # 好友直连玩家侧连接：菜单条上的「加入房间」按钮要跟随它的状态，所以先于菜单条创建
-        from dstools.qt.tunnel.netbridge_join import PlayerSession
-        ctx.netbridge_player = PlayerSession(self)
-        self._join_dialog = None
         self.menu_strip = MenuStrip(self)
         # 主页签显式比子页签（FONT_SIZE_BASE）大一档，保持"主页签 > 子页签 > 正文"的层级
         self.tabbar = PillTabBar([t(f"tab.{key}") for key in TAB_KEYS], font_size_key="FONT_SIZE_MD", bold=True)
@@ -840,7 +823,10 @@ class MainWindow(QWidget):
         self.pages: dict[str, QWidget] = {}
         # 好友直连房主侧：随开服自动拉起，页面构造时就要能查状态，所以先于页面创建
         from dstools.qt.tunnel.netbridge_host import NetbridgeHost
+        from dstools.qt.tunnel.netbridge_join import PlayerSession
         ctx.netbridge_host = NetbridgeHost(ctx)
+        # 好友直连玩家侧连接：不随「好友直连」页签创建，切页签、页面还没建时都不影响
+        ctx.netbridge_player = PlayerSession(self)
         self._build_pages()
         self.tabbar.current_changed.connect(self._on_tab_changed)
         ctx.cluster_changed.connect(self._on_cluster_changed)
@@ -886,6 +872,7 @@ class MainWindow(QWidget):
         page_cls = {
             "local": LocalServicePage, "world": WorldSettingsPage, "mods": ModPage,
             "server": ServerConfigPage, "saves": SaveInfoPage, "sakura": SakuraPage,
+            "netbridge": NetbridgePage,
         }[key]
         return page_cls(self.ctx)
 
@@ -1047,16 +1034,6 @@ class MainWindow(QWidget):
         from dstools.qt.settings_dialogs import CacheDirDialog
 
         CacheDirDialog(self).exec()
-
-    def show_join_room_dialog(self) -> None:
-        """加入房间弹窗只建一个，关掉后再点就是重新显示（连接在 PlayerSession 里，与窗口无关）。"""
-        from dstools.qt.tunnel.netbridge_join import JoinRoomDialog
-        if self._join_dialog is None:
-            self._join_dialog = JoinRoomDialog(self, self.ctx.netbridge_player,
-                                               lambda: self.ctx.platform == Platform.STEAM)
-        self._join_dialog.show()
-        self._join_dialog.raise_()
-        self._join_dialog.activateWindow()
 
     def show_about_dialog(self) -> None:
         from dstools.qt.settings_dialogs import AboutDialog
