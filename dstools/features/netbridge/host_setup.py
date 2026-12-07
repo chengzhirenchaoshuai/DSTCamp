@@ -104,7 +104,7 @@ def prepare_lolia_bridge(cluster, node_id: int) -> dict:
                 lolia_api.delete_tunnel(old["name"])
             except lolia_config.LoliaError:
                 pass                     # 删不掉的旧隧道只是多占名额，不影响使用
-    return {"tunnel": tunnel["name"], "host": host, "relay_port": port}
+    return {"tunnel": tunnel["name"], "host": host, "relay_port": port, "node": int(node_id)}
 
 
 def prepare_selfhost_bridge(cluster, server_used_ports=frozenset(), local_used_ports=frozenset()) -> dict:
@@ -130,7 +130,7 @@ def prepare_selfhost_bridge(cluster, server_used_ports=frozenset(), local_used_p
     path = bridge_frpc_config_path(cluster)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
-    return {"tunnel": None, "host": server["host"], "relay_port": port}
+    return {"tunnel": None, "host": server["host"], "relay_port": port, "node": None}
 
 
 def selfhost_bridge_port(cluster_path) -> int | None:
@@ -170,21 +170,68 @@ def prepare_sakura_bridge(cluster, node_id: int) -> dict:
     if not remote.isdigit() or not 1 <= int(remote) <= 65535:
         raise sakura_api.SakuraApiError(f"invalid remote port for {name}: {remote}")
     sakura_api.edit_tunnel(token, int(tunnel["id"]), local_ip="127.0.0.1", local_port=int(remote))
-    return {"tunnel": int(tunnel["id"]), "host": node.get("host", ""), "relay_port": int(remote)}
+    return {"tunnel": int(tunnel["id"]), "host": node.get("host", ""), "relay_port": int(remote), "node": int(node_id)}
 
 
-def delete_bridge(cluster, settings: dict, remote: bool = True) -> None:
+def delete_bridge(cluster, settings: dict, remote: bool = True, keep_config: bool = False) -> None:
     """（工作线程）按隧道类型删除桥接：本地 frpc 配置、自建节点端口记账，remote 时再删账号上的隧道
-    （Lolia、樱花）。没登录 Lolia / 没有樱花 Token 时抛出可直接显示的原因，本地照样清掉。"""
+    （Lolia、樱花）。没登录 Lolia / 没有樱花 Token 时抛出可直接显示的原因，本地照样清掉。
+
+    keep_config：换隧道类型时清理旧隧道用——各类型共用一个配置文件，新隧道已经写好了，不能删。"""
     provider = settings.get("provider")
-    bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    if not keep_config:
+        bridge_frpc_config_path(cluster).unlink(missing_ok=True)
     if provider == PROVIDER_SELFHOST:
         app_settings.set_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD, None)
     elif provider == PROVIDER_SAKURA:
         if remote and settings.get("tunnel"):
             delete_sakura_bridge(int(settings["tunnel"]))
     else:
-        delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None)
+        delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None, keep_config)
+
+
+def provider_status(provider: str, tunnel=None) -> dict:
+    """（工作线程）一种隧道在当前账号/服务器上的情况，供"牵线隧道"下拉框显示：
+    {"ready": 能否直接开启, "reason": 不能时的原因, "used"/"max": 已用/上限条数（自建节点 max 为 None，
+    used 是已分配的端口数）, "node_id"/"node_name": 隧道页当前选的节点, "bridge_node": 给了 tunnel（桥接隧道
+    名或 ID）时它实际所在的节点（早期设置没记节点，靠它判断要不要迁移）}。查询失败时 ready 为 False、reason 为错误。"""
+    try:
+        if provider == PROVIDER_LOLIA:
+            if not lolia_api.is_logged_in():
+                return {"ready": False, "reason": t("netbridge.reason_not_logged_in")}
+            user, tunnels, nodes = lolia_api.get_user_info(), lolia_api.list_tunnels(), lolia_api.list_nodes()
+            node_id = app_settings.get_lolia_last_node_id()
+            node = next((n for n in nodes if str(n.get("id")) == str(node_id)), None)
+            bridge = next((x for x in tunnels if tunnel and x.get("name") == tunnel), None)
+            return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
+                    "used": len(tunnels), "max": int(user.get("max_tunnel_count") or 0),
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
+                    "bridge_node": _int_or_none((bridge or {}).get("node_id"))}
+        if provider == PROVIDER_SAKURA:
+            token = app_settings.get_sakura_token()
+            if not token:
+                return {"ready": False, "reason": t("netbridge.reason_no_token")}
+            user, tunnels = sakura_api.get_user_info(token), sakura_api.list_tunnels(token)
+            node_id = app_settings.get_sakura_last_node_id()
+            node = sakura_api.list_nodes(token).get(str(node_id)) if node_id is not None else None
+            bridge = next((x for x in tunnels if tunnel and str(x.get("id")) == str(tunnel)), None)
+            return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
+                    "used": len(tunnels), "max": int(user.get("tunnels") or _SAKURA_FALLBACK_MAX_TUNNELS),
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
+                    "bridge_node": sakura_api.tunnel_node_id(bridge) if bridge else None}
+        if not app_settings.get_selfhost_frp_server():
+            return {"ready": False, "reason": t("netbridge.reason_not_configured")}
+        return {"ready": True, "reason": "", "used": len(app_settings.get_all_selfhost_frp_ports()), "max": None,
+                "node_id": None, "node_name": ""}
+    except Exception as exc:                      # 网络、接口错误都只影响显示，原样给出原因
+        return {"ready": False, "reason": str(exc) or type(exc).__name__}
+
+
+def _int_or_none(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def delete_sakura_bridge(tunnel_id: int) -> None:
@@ -199,11 +246,12 @@ def delete_sakura_bridge(tunnel_id: int) -> None:
             raise
 
 
-def delete_lolia_bridge(cluster, tunnel_name: str | None) -> None:
+def delete_lolia_bridge(cluster, tunnel_name: str | None, keep_config: bool = False) -> None:
     """（工作线程）删除本地 frpc 配置和桥接隧道；隧道已不存在时忽略。
 
     先删本地配置：没登录 Lolia（退出了登录）或接口出错时，本地也不留残余，账号上的隧道由调用方提示手动删。"""
-    bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    if not keep_config:
+        bridge_frpc_config_path(cluster).unlink(missing_ok=True)
     if not tunnel_name:
         return
     if not lolia_api.is_logged_in():

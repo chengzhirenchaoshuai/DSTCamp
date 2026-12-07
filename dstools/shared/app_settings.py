@@ -859,8 +859,9 @@ def get_netbridge_host(cluster_path: Path) -> dict | None:
     """存档的好友直连（房间码）房主设置；从没开过返回 None。
 
     {"enabled": bool, "key": 32 位十六进制房间密钥, "direct_port": 直连端口,
-     "provider": 桥接隧道所在穿透（目前只有 "lolia"）或 None, "tunnel": 隧道名, "host": 节点地址,
-     "relay_port": 中继口（= 隧道远程端口）}。密钥在关闭后保留，重新开启时房间码不变。"""
+     "provider": 桥接隧道所在穿透（"lolia"/"selfhost"/"sakura"）或 None, "tunnel": 隧道名或 ID, "host": 节点地址,
+     "relay_port": 中继口（= 隧道远程端口）, "node": 节点 ID（自建节点和早期记录为 None）}。
+    密钥在关闭后保留，重新开启时房间码不变。"""
     raw = (load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}).get(str(cluster_path))
     if not isinstance(raw, dict):
         return None
@@ -870,7 +871,8 @@ def get_netbridge_host(cluster_path: Path) -> dict | None:
         relay = raw.get("relay_port")
         return {"enabled": bool(raw.get("enabled")), "key": key, "direct_port": int(raw["direct_port"]),
                 "provider": raw.get("provider") or None, "tunnel": raw.get("tunnel") or None,
-                "host": str(raw.get("host") or ""), "relay_port": int(relay) if relay else None}
+                "host": str(raw.get("host") or ""), "relay_port": int(relay) if relay else None,
+                "node": int(raw["node"]) if raw.get("node") is not None else None}
     except (KeyError, TypeError, ValueError):
         return None
 

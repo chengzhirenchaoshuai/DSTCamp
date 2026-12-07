@@ -1,16 +1,20 @@
-"""「好友直连」页签的「我开房」卡片：开启/关闭、复制房间码、显示运行状态和已连接的好友。
+"""「好友直连」页签的「我开房」卡片：开启/关闭、牵线隧道选择与迁移、复制房间码、运行状态和已连接的好友。
 
 跟着主窗口当前选的存档走；只有服务器存档能开房。
-- 开启：桥接隧道跟这个存档的游戏映射用同一种穿透（没开游戏映射时按已配置的：Lolia、自建节点、樱花依次）。
-  Lolia 要先登录、选好节点；自建节点要先配置好服务器；樱花要有 Token、选好节点（免费账号名额常不够）。
-  确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
-- 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变。
+- 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
+  没开启时选的是"开启时用哪种"，默认跟这个存档的游戏映射同一种（没开游戏映射时按已配置的：Lolia、自建节点、
+  樱花依次）；已开启时换一种就是迁移：先建好新隧道，成功后再删旧的（房间码随之改变）。
+  Lolia、樱花用「内网穿透」页当前选的节点；桥接隧道不在那个节点上时显示「迁到当前节点」。
+- 开启：确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
+- 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变（换了隧道类型或节点除外）。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
 """
 
+import time
+
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.lolia import api as lolia_api
 from dstools.features.netbridge import host_setup, path_state
@@ -23,6 +27,8 @@ from dstools.shared import app_settings
 
 # 页面显示时多久刷新一次好友列表（延迟每秒都在变，NetbridgeHost 只在人数变化时发信号）
 _PLAYERS_REFRESH_MS = 2000
+# 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
+_OVERVIEW_TTL_S = 60
 
 
 def _selfhost_used_ports() -> frozenset:
@@ -61,6 +67,10 @@ class HostPanel(QWidget):
         self._cluster = None
         self._busy = False
         self._codes: dict[str, str] = {}     # 存档路径 -> 已生成的房间码（解析节点 IP 可能要几秒）
+        self._choice: str | None = None      # 没开启时下拉框选的隧道类型（用户选过才有）
+        self._overview: dict[str, dict] = {}  # 隧道类型 -> host_setup.provider_status() 的结果
+        self._overview_at = 0.0
+        self._overview_gen = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -81,14 +91,31 @@ class HostPanel(QWidget):
         status_row.addWidget(self.status_label, 1)
         status_row.addWidget(self.toggle_button)
         body.addLayout(status_row)
-        self.tunnel_label = _label(muted=True)
-        body.addWidget(self.tunnel_label)
+
+        tunnel_row = QHBoxLayout()
+        self.tunnel_title = _label(wrap=False)
+        self.provider_combo = QComboBox()
+        self.provider_combo.activated.connect(self._on_provider_activated)
+        self.migrate_button = dialogs.style_button(QPushButton(), "secondary")
+        self.migrate_button.clicked.connect(self._on_migrate)
+        self.refresh_button = dialogs.style_button(QPushButton(), "secondary")
+        self.refresh_button.clicked.connect(lambda: self._load_overview(force=True))
+        tunnel_row.addWidget(self.tunnel_title)
+        tunnel_row.addWidget(self.provider_combo)
+        tunnel_row.addWidget(self.migrate_button)
+        tunnel_row.addWidget(self.refresh_button)
+        tunnel_row.addStretch(1)
+        body.addLayout(tunnel_row)
+        self.desc_label = _label(muted=True)
+        body.addWidget(self.desc_label)
+
         code_row = QHBoxLayout()
         self.code_label = _label(wrap=False)
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_button.clicked.connect(self._copy_code)
-        code_row.addWidget(self.code_label, 1)
+        code_row.addWidget(self.code_label)
         code_row.addWidget(self.copy_button)
+        code_row.addStretch(1)
         body.addLayout(code_row)
         self.players_label = _label()
         body.addWidget(self.players_label)
@@ -106,7 +133,12 @@ class HostPanel(QWidget):
 
     # ---- 对外 ----
     def set_cluster(self, cluster) -> None:
+        changed = cluster is not self._cluster
         self._cluster = cluster
+        if changed:
+            self._choice = None
+            if self.isVisible():
+                self._load_overview(force=True)      # 桥接隧道所在节点按存档查
         self.refresh()
 
     def retranslate(self) -> None:
@@ -114,10 +146,13 @@ class HostPanel(QWidget):
         self.code_label.setText(t("netbridge.code_label"))   # 房间码是进房凭证，界面上不显示内容
         self.hint_label.setText(t("netbridge.hint"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
+        self.tunnel_title.setText(t("netbridge.tunnel_title"))
+        self.refresh_button.setText(t("netbridge.refresh_quota_btn"))
         self.refresh()
 
     def showEvent(self, event) -> None:
         self._timer.start()
+        self._load_overview()
         self.refresh()
         super().showEvent(event)
 
@@ -125,9 +160,51 @@ class HostPanel(QWidget):
         self._timer.stop()
         super().hideEvent(event)
 
+    # ---- 名额用量 ----
+    def _load_overview(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self._overview and now - self._overview_at < _OVERVIEW_TTL_S:
+            return
+        self._overview_at = now
+        self._overview_gen += 1
+        gen = self._overview_gen
+        self._overview = {}
+        self.refresh()
+        settings = self._settings()
+        bridge = (settings["provider"], settings["tunnel"]) if settings and settings["enabled"] else (None, None)
+
+        def work():
+            return {p: host_setup.provider_status(p, bridge[1] if p == bridge[0] else None)
+                    for p in host_setup.PROVIDERS}
+
+        def done(result) -> None:
+            if gen == self._overview_gen:
+                self._overview = result
+                self.refresh()
+
+        run_async(work, done, lambda _exc: None)
+
+    def _quota_text(self, provider: str, current: bool) -> str:
+        status = self._overview.get(provider)
+        if status is None:
+            return t("netbridge.quota_loading")
+        if not status["ready"] and status.get("used") is None:
+            return status["reason"]
+        if status.get("max") is None:
+            return t("netbridge.quota_selfhost", used=status["used"])
+        text = t("netbridge.quota_used", used=status["used"], max=status["max"])
+        if status["used"] >= status["max"] and not current:
+            text += t("netbridge.quota_full")
+        return text
+
     # ---- 显示 ----
     def _settings(self):
         return app_settings.get_netbridge_host(self._cluster.path) if self._cluster else None
+
+    def _selected_provider(self, settings) -> str | None:
+        if settings and settings["enabled"] and settings["provider"]:
+            return settings["provider"]
+        return self._choice or self._pick_provider(self._cluster)
 
     def refresh(self) -> None:
         cluster = self._cluster
@@ -143,16 +220,46 @@ class HostPanel(QWidget):
         self.toggle_button.setText(t("netbridge.busy") if self._busy else
                                    t("netbridge.disable_btn") if enabled else t("netbridge.enable_btn"))
         self.toggle_button.setEnabled(not self._busy)
+        self.provider_combo.setEnabled(not self._busy)
         self.copy_button.setEnabled(enabled and not self._busy)
-        self.tunnel_label.setVisible(enabled)
         self.code_label.setVisible(enabled)
         self.copy_button.setVisible(enabled)
-        if enabled:
-            self.tunnel_label.setText(t("netbridge.tunnel_label",
-                                        provider=t(f"netbridge.provider_{settings['provider']}")))
+        self._fill_providers(settings, enabled)
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
         self._show_players(status)
+
+    def _fill_providers(self, settings, enabled: bool) -> None:
+        selected = self._selected_provider(settings)
+        combo = self.provider_combo
+        texts = [f"{t(f'netbridge.provider_{p}')} · "
+                 f"{self._quota_text(p, enabled and p == settings['provider'])}" for p in host_setup.PROVIDERS]
+        index = host_setup.PROVIDERS.index(selected) if selected in host_setup.PROVIDERS else -1
+        # 只在内容变了时重建：好友列表每 2 秒刷新一次，每次都重建会把正在展开的下拉列表关掉
+        if [combo.itemText(i) for i in range(combo.count())] != texts or combo.currentIndex() != index:
+            combo.blockSignals(True)
+            combo.clear()
+            for provider, text in zip(host_setup.PROVIDERS, texts):
+                combo.addItem(text, provider)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        # 说明：这种隧道占什么、节点在哪换；已开启且桥接隧道不在隧道页当前选的节点上时提供迁移
+        status = self._overview.get(selected) or {}
+        lines = [t(f"netbridge.desc_{selected}")] if selected else [t("netbridge.desc_none")]
+        node_name = status.get("node_name")
+        if node_name:
+            lines.append(t("netbridge.desc_node", node=node_name))
+        if status and not status.get("ready") and status.get("reason") and status.get("used") is not None:
+            lines.append(status["reason"])
+        bridge_node = (settings.get("node") or status.get("bridge_node")) if enabled else None
+        migrate = (selected != host_setup.PROVIDER_SELFHOST and status.get("node_id") is not None
+                   and bridge_node is not None and int(status["node_id"]) != int(bridge_node))
+        if migrate:
+            lines.append(t("netbridge.desc_node_moved"))
+            self.migrate_button.setText(t("netbridge.migrate_btn", node=node_name))
+        self.migrate_button.setVisible(migrate)
+        self.migrate_button.setEnabled(not self._busy)
+        self.desc_label.setText("\n".join(lines))
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
         self.status_label.setText(f"● {text}")
@@ -200,20 +307,11 @@ class HostPanel(QWidget):
     def _on_config_saved(self, cluster) -> None:
         self._codes.pop(str(cluster.path), None)        # 服务器密码、端口可能变了
 
-    # ---- 开启 / 关闭 ----
-    def _on_toggle(self) -> None:
-        settings = self._settings()
-        if settings and settings["enabled"]:
-            self._disable(settings)
-        else:
-            self._enable()
-
-    def _goto_tunnel_tab(self, text_key: str) -> None:
-        if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t(text_key)):
-            self.ctx.goto_tab("sakura")
-
+    # ---- 选择隧道类型 ----
     def _pick_provider(self, cluster) -> str | None:
-        """跟游戏映射用同一种穿透；没开游戏映射时按已配置的选。"""
+        """默认跟游戏映射用同一种穿透；没开游戏映射时按已配置的选。"""
+        if cluster is None:
+            return None
         owners = {self.ctx.mapping_owner(cluster, shard) for shard in cluster.shards}
         for provider in host_setup.PROVIDERS:
             if provider in owners:
@@ -226,39 +324,60 @@ class HostPanel(QWidget):
             return host_setup.PROVIDER_SAKURA
         return None
 
-    def _set_busy(self, busy: bool) -> None:
-        self._busy = busy
+    def _on_provider_activated(self, index: int) -> None:
+        provider = self.provider_combo.itemData(index)
+        settings = self._settings()
+        if settings and settings["enabled"]:
+            if provider != settings["provider"]:
+                self._switch(provider)
+            return
+        self._choice = provider
         self.refresh()
 
-    def _enable(self) -> None:
-        cluster = self._cluster
-        if cluster is None or self._busy:
-            return
-        provider = self._pick_provider(cluster)
+    def _on_migrate(self) -> None:
+        settings = self._settings()
+        if settings and settings["enabled"]:
+            self._switch(settings["provider"], migrate=True)
+
+    # ---- 开启 / 关闭 / 迁移 ----
+    def _on_toggle(self) -> None:
+        settings = self._settings()
+        if settings and settings["enabled"]:
+            self._disable(settings)
+        else:
+            self._enable()
+
+    def _goto_tunnel_tab(self, text_key: str) -> None:
+        if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t(text_key)):
+            self.ctx.goto_tab("sakura")
+
+    def _check_ready(self, provider: str | None):
+        """开启/迁移前检查这种隧道能不能用：返回 (能用, 节点ID)；不能用时已提示去隧道页处理。"""
         if provider is None:
             self._goto_tunnel_tab("netbridge.need_tunnel")
-            return
-        node_id = None
+            return False, None
         if provider == host_setup.PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
                 self._goto_tunnel_tab("netbridge.need_lolia_login")
-                return
+                return False, None
             node_id = app_settings.get_lolia_last_node_id()
             if node_id is None:
                 self._goto_tunnel_tab("netbridge.need_lolia_node")
-                return
-        elif provider == host_setup.PROVIDER_SAKURA:
+                return False, None
+            return True, node_id
+        if provider == host_setup.PROVIDER_SAKURA:
             node_id = app_settings.get_sakura_last_node_id()
             if not app_settings.get_sakura_token() or node_id is None:
                 self._goto_tunnel_tab("netbridge.need_sakura")
-                return
-        elif not app_settings.get_selfhost_frp_server():
+                return False, None
+            return True, node_id
+        if not app_settings.get_selfhost_frp_server():
             self._goto_tunnel_tab("netbridge.need_selfhost")
-            return
-        if not dialogs.ask_yes_no(self.window(), t("netbridge.label"),
-                                  t("netbridge.enable_confirm", where=t(f"netbridge.where_{provider}"))):
-            return
-        self._set_busy(True)
+            return False, None
+        return True, None
+
+    def _prepare_work(self, cluster, provider: str, node_id):
+        """返回在工作线程里建好桥接隧道的函数（结果为 (设置, 隧道信息)）。"""
         server_clusters = [c for c in self.ctx.env.clusters if c.source == SaveSource.SERVER]
 
         def work():
@@ -270,21 +389,78 @@ class HostPanel(QWidget):
             return settings, host_setup.prepare_selfhost_bridge(cluster, _selfhost_used_ports(),
                                                                 _local_world_ports(server_clusters))
 
+        return work
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.refresh()
+
+    def _after_bridge_built(self, cluster, provider: str) -> None:
+        self._codes.pop(str(cluster.path), None)
+        self._set_busy(False)
+        self.ctx.netbridge_host.restart(cluster)
+        self._load_overview(force=True)
+        if provider == host_setup.PROVIDER_SELFHOST:
+            self.ctx.check_selfhost_firewall(cluster)   # 服务器防火墙没放行桥接端口时提示放行
+
+    def _enable(self) -> None:
+        cluster = self._cluster
+        if cluster is None or self._busy:
+            return
+        provider = self._selected_provider(self._settings())
+        ok, node_id = self._check_ready(provider)
+        if not ok:
+            return
+        if not dialogs.ask_yes_no(self.window(), t("netbridge.label"),
+                                  t("netbridge.enable_confirm", where=t(f"netbridge.where_{provider}"))):
+            return
+        self._set_busy(True)
+
         def done(result) -> None:
             settings, info = result
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
-            self._codes.pop(str(cluster.path), None)
-            self._set_busy(False)
-            self.ctx.netbridge_host.restart(cluster)
-            if provider == host_setup.PROVIDER_SELFHOST:
-                self.ctx.check_selfhost_firewall(cluster)   # 服务器防火墙没放行桥接端口时提示放行
+            self._choice = None
+            self._after_bridge_built(cluster, provider)
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
             dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.enable_failed", detail=exc))
 
-        run_async(work, done, error)
+        run_async(self._prepare_work(cluster, provider, node_id), done, error)
+
+    def _switch(self, provider: str, migrate: bool = False) -> None:
+        """已开启时换隧道类型（或迁到隧道页当前选的节点）：先建新隧道，成功后改设置、重启桥接，再删旧隧道。"""
+        cluster = self._cluster
+        if cluster is None or self._busy:
+            return
+        ok, node_id = self._check_ready(provider)
+        text = (t("netbridge.migrate_confirm") if migrate
+                else t("netbridge.switch_confirm", where=t(f"netbridge.where_{provider}")))
+        if not ok or not dialogs.ask_yes_no(self.window(), t("netbridge.label"), text):
+            self.refresh()                                  # 下拉框退回当前隧道
+            return
+        self._set_busy(True)
+
+        def done(result) -> None:
+            settings, info = result
+            old = dict(settings)
+            settings.update(enabled=True, provider=provider, **info)
+            app_settings.set_netbridge_host(cluster.path, settings)
+            self._after_bridge_built(cluster, provider)
+            # 同一种隧道迁移时旧隧道已处理（Lolia 建新删旧，樱花原隧道迁移）；换类型才删旧的。
+            # Lolia、自建节点共用一个 frpc 配置文件：新隧道是这两种时配置已写好，清理旧隧道时不能删
+            if old["provider"] and old["provider"] != provider:
+                keep = provider != host_setup.PROVIDER_SAKURA
+                run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: None,
+                          lambda exc: dialogs.show_warning(self.window(), t("netbridge.label"),
+                                                           t("netbridge.disable_failed", detail=exc)))
+
+        def error(exc: Exception) -> None:
+            self._set_busy(False)
+            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.switch_failed", detail=exc))
+
+        run_async(self._prepare_work(cluster, provider, node_id), done, error)
 
     def _disable(self, settings: dict) -> None:
         cluster = self._cluster
@@ -292,8 +468,9 @@ class HostPanel(QWidget):
                                   danger=True):
             return
         old = dict(settings)
-        # 先改设置并停掉桥接：删隧道失败也不再随开服启动
-        settings.update(enabled=False, provider=None, tunnel=None, host="", relay_port=None)
+        # 先改设置并停掉桥接：删隧道失败也不再随开服启动；下拉框保持刚才用的类型
+        self._choice = old["provider"]
+        settings.update(enabled=False, provider=None, tunnel=None, host="", relay_port=None, node=None)
         app_settings.set_netbridge_host(cluster.path, settings)
         self._codes.pop(str(cluster.path), None)
         self.ctx.netbridge_host.restart(cluster)
@@ -301,6 +478,7 @@ class HostPanel(QWidget):
 
         def done(_result) -> None:
             self._set_busy(False)
+            self._load_overview(force=True)
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
