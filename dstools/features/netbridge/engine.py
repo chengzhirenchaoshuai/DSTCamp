@@ -1,0 +1,566 @@
+"""桥接引擎：房主与玩家两端的套接字收发与事件循环（单线程 select）。
+
+- 房主（HostBridge）：中继口 127.0.0.1:<中继端口> 由一条 frp UDP 隧道映射到公网节点；直连口绑定本机稳定
+  IPv6。每个玩家按玩家 ID 区分，每个（玩家, 世界端口, 客户端源端口）对应一个本地 UDP 会话，转发给专服。
+- 玩家（PlayerBridge）：只知道房间码里的中继地址。经中继 JOIN，拿到房主 IPv6 与世界端口后同时打洞；
+  在 <监听地址>:<各世界端口>（与房主同号：下洞穴时客户端按进服 IP + 目标世界端口重连）收游戏的包。
+
+run() 阻塞运行直到 stop()，由调用方放进后台线程；日志与状态回调都在引擎线程里调用，界面要经
+post_to_ui 转到界面线程。日志用英文、IPv6 打码（日志包会被用户发到群里）。
+"""
+
+import ipaddress
+import secrets
+import select
+import socket
+import sys
+import threading
+import time
+
+from dstools.features.netbridge import ipv6_addr
+from dstools.features.netbridge import path_state as ps
+from dstools.features.netbridge import protocol as p
+
+ADDR_CHECK_INTERVAL = 5.0       # 本机稳定 IPv6 检测间隔（后台线程，不阻塞收发）
+JOIN_INTERVAL = 0.5
+SESSION_IDLE = 120.0
+STATUS_INTERVAL = 1.0
+DIRECT_PORT_TRIES = 20          # 直连端口被占用时往后试几个（端口经 JOIN/ACK 告诉对方，不必固定）
+_SELECT_TIMEOUT = 0.1
+
+
+def mask_ipv6(addr: str) -> str:
+    """日志里的 IPv6 只留前两段（能看出运营商、看不出具体用户）。"""
+    parts = str(addr).split(":")
+    return ":".join(parts[:2]) + ":…" if len(parts) > 2 else str(addr)
+
+
+def _udp(family: int, addr: tuple) -> socket.socket:
+    s = socket.socket(family, socket.SOCK_DGRAM)
+    if sys.platform == "win32":
+        try:
+            # 收到 ICMP 端口不可达后 recvfrom 会抛 ConnectionResetError，关掉这个行为
+            s.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except (AttributeError, OSError):
+            pass
+    try:
+        s.bind(addr)
+    except OSError:
+        s.close()
+        raise
+    s.setblocking(False)
+    return s
+
+
+def _norm_ip(raw: str) -> str:
+    return str(ipaddress.ip_address(raw.split("%")[0]))
+
+
+class _BridgeBase:
+    def __init__(self, key: bytes, direct_port: int, bind: str, log, on_status, detect):
+        self.key = key
+        self.direct_port = direct_port
+        self.bind = bind                   # "auto"、"none" 或指定的 IPv6
+        self.log = log or (lambda _text: None)
+        self.on_status = on_status
+        self._detect = detect or ipv6_addr.stable_ipv6
+        self.local_addrs: list[str] = []
+        self.direct_sock: socket.socket | None = None
+        self._latest_addrs = None          # 检测线程最近一次的结果（整体替换，主循环只读）
+        self._stop = threading.Event()
+        self._next_status = 0.0
+
+    # ---- 直连口 ----
+    def _detect_addrs(self) -> list[str]:
+        if self.bind == "none":
+            return []
+        if self.bind == "auto":
+            return self._detect()
+        return [_norm_ip(self.bind)]
+
+    def _watch_addrs(self) -> None:
+        while not self._stop.wait(ADDR_CHECK_INTERVAL):
+            try:
+                self._latest_addrs = self._detect_addrs()
+            except Exception as e:        # 检测失败不影响收发，下一轮再试
+                self.log(f"address check failed: {e}")
+
+    def _rebind(self, addrs: list[str]) -> bool:
+        """只绑定一个地址：回包源地址必须是对方发往的地址。地址没变返回 False。"""
+        want = list(addrs[:1])
+        if want == self.local_addrs and (self.direct_sock is not None or not want):
+            return False
+        if self.direct_sock is not None:
+            self.direct_sock.close()
+            self.direct_sock = None
+        self.local_addrs = []
+        if want:
+            for port in range(self.direct_port, self.direct_port + DIRECT_PORT_TRIES):
+                try:
+                    self.direct_sock = _udp(socket.AF_INET6, (want[0], port, 0, 0))
+                except OSError:
+                    continue
+                self.direct_port = port
+                self.local_addrs = want
+                break
+            else:
+                self.log(f"direct port {self.direct_port}+ all busy, relay only")
+        return True
+
+    def _check_addrs(self) -> None:
+        addrs = self._latest_addrs
+        if addrs is None:
+            return
+        self._latest_addrs = None
+        # 已绑定的地址还在就不动：同时有网线和热点时不来回换
+        if self.local_addrs and self.local_addrs[0] in addrs and self.direct_sock is not None:
+            return
+        old = self.local_addrs
+        if self._rebind(addrs):
+            new = self.local_addrs
+            self.log(f"local IPv6 changed {[mask_ipv6(a) for a in old] or 'none'} -> "
+                     f"{[mask_ipv6(a) for a in new] or 'none (relay only)'}")
+            self._on_addr_changed()
+
+    def _on_addr_changed(self) -> None:
+        pass
+
+    def _send(self, link: ps.Link, path: ps.Path, sock, ptype: int, pid: int, body: bytes = b"", addr=None):
+        addr = addr or path.addr
+        if sock is None or addr is None:
+            return
+        pkt = p.seal(self.key, ptype, pid, body)
+        try:
+            sock.sendto(pkt, addr)
+        except OSError:
+            return
+        path.note_tx(time.monotonic(), len(pkt))
+
+    def _keepalive(self, link: ps.Link, relay_sock, pid: int, now: float, relay_ping: bool = True) -> None:
+        d = link.direct
+        if link.update(now) or link.direct_ping_due(now):
+            d.last_ping = now
+            self._send(link, d, self.direct_sock, p.PING, pid, p.encode_ping(p.PATH_DIRECT, time.perf_counter()))
+        elif link.hello_due(now):
+            for a in link.candidates:
+                self._send(link, d, self.direct_sock, p.HELLO, pid, b"", (a, link.peer_port, 0, 0))
+        if relay_ping and link.relay_ping_due(now):
+            link.relay.last_ping = now
+            self._send(link, link.relay, relay_sock, p.PING, pid, p.encode_ping(p.PATH_RELAY, time.perf_counter()))
+
+    def _ping_pong(self, link: ps.Link, path: ps.Path, pkt: p.Packet, reply) -> None:
+        if pkt.ptype == p.PING:
+            reply(p.PONG, pkt.body)
+        elif pkt.ptype == p.PONG:
+            ping = p.decode_ping(pkt.body)
+            if ping:
+                link.on_pong(path, time.monotonic(), (time.perf_counter() - ping[1]) * 1000)
+
+    def _send_data(self, link: ps.Link, relay_sock, pid: int, game_port: int, client_port: int, payload: bytes):
+        wire = p.wire_size(len(payload))
+        link.on_data_sent(wire, p.IPV6_MIN_MTU)
+        body = p.encode_data(game_port, client_port, payload)
+        if link.current == ps.DIRECT:
+            self._send(link, link.direct, self.direct_sock, p.DATA, pid, body)
+        else:
+            self._send(link, link.relay, relay_sock, p.DATA, pid, body)
+
+    @staticmethod
+    def _path_status(link: ps.Link) -> dict:
+        def rtt(path):
+            v = path.avg_rtt()
+            return round(v) if v is not None else None
+        return {"path": link.current, "switches": link.switches,
+                "direct_rtt_ms": rtt(link.direct) if link.direct.rtts else None,
+                "relay_rtt_ms": rtt(link.relay) if link.relay.rtts else None,
+                "relay_bytes": link.relay.bytes_rx + link.relay.bytes_tx,
+                "oversize": link.oversize, "max_wire": link.max_wire}
+
+    # ---- 运行 ----
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        try:
+            self._rebind(self._detect_addrs())
+            if self.direct_sock is None:
+                self.log("no stable IPv6, relay only")
+            else:
+                self.log(f"direct [{mask_ipv6(self.local_addrs[0])}]:{self.direct_port}")
+            if self.bind != "none":
+                threading.Thread(target=self._watch_addrs, daemon=True).start()
+            self._started()
+            while not self._stop.is_set():
+                socks = self._sockets()
+                readable = select.select(socks, [], [], _SELECT_TIMEOUT)[0] if socks else []
+                if not socks:
+                    self._stop.wait(_SELECT_TIMEOUT)
+                for s in readable:
+                    self._readable(s)
+                now = time.monotonic()
+                self._check_addrs()
+                self._tick(now)
+                if self.on_status and now >= self._next_status:
+                    self._next_status = now + STATUS_INTERVAL
+                    self.on_status(self.status())
+        finally:
+            self._shutdown()
+            for s in self._sockets():
+                s.close()
+            self.direct_sock = None
+            self.log("stopped")
+
+    # 子类实现
+    def _started(self): ...
+    def _sockets(self) -> list: ...
+    def _readable(self, s): ...
+    def _tick(self, now: float): ...
+    def _shutdown(self): ...
+    def status(self) -> dict: ...
+
+
+class HostBridge(_BridgeBase):
+    """房主桥接：开服时随专服启动。中继口绑定失败（端口被占用）会在构造时抛 OSError。"""
+
+    def __init__(self, key: bytes, relay_port: int, world_ports, *, target_ip: str = "127.0.0.1",
+                 direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None):
+        super().__init__(key, direct_port, bind, log, on_status, detect)
+        self.world_ports = tuple(world_ports)
+        self.target_ip = target_ip
+        self.relay_sock = _udp(socket.AF_INET, ("127.0.0.1", relay_port))
+        self.players: dict[int, ps.Link] = {}
+        self.sessions: dict[tuple, list] = {}       # (玩家ID, 世界端口, 客户端端口) -> [套接字, 最后活动]
+        self._session_key: dict[socket.socket, tuple] = {}
+
+    def _who(self, pid: int) -> str:
+        return f"player {pid:08x}"
+
+    def _new_link(self, pid: int) -> ps.Link:
+        who = self._who(pid)
+        return ps.Link(lambda text: self.log(f"{who} {text}"))
+
+    def _send_ack(self, link: ps.Link, pid: int) -> None:
+        body = p.encode_endpoint(self.local_addrs if self.direct_sock else [], self.direct_port, self.world_ports)
+        self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
+
+    def _on_addr_changed(self) -> None:
+        now = time.monotonic()
+        for pid, link in self.players.items():     # 经中继补发 ACK，告诉玩家新地址
+            link.reset_direct(now, "host address changed")
+            self._send_ack(link, pid)
+
+    def _drop(self, pid: int, why: str) -> None:
+        link = self.players.pop(pid, None)
+        if link:
+            self.log(f"{self._who(pid)} gone ({why})")
+        for key in [k for k in self.sessions if k[0] == pid]:
+            sock, _ = self.sessions.pop(key)
+            self._session_key.pop(sock, None)
+            sock.close()
+
+    def _sockets(self) -> list:
+        socks = [self.relay_sock] + list(self._session_key)
+        return socks + ([self.direct_sock] if self.direct_sock else [])
+
+    def _readable(self, s) -> None:
+        if s is self.relay_sock:
+            self._on_relay()
+        elif s is self.direct_sock:
+            self._on_direct()
+        else:
+            self._on_session(s)
+
+    def _on_relay(self) -> None:
+        while True:
+            try:
+                data, addr = self.relay_sock.recvfrom(65535)
+            except OSError:
+                return
+            pkt = p.open_packet(self.key, data)
+            if pkt is None:
+                continue
+            now = time.monotonic()
+            link = self.players.get(pkt.player_id)
+            if pkt.ptype == p.JOIN:
+                ep = p.decode_endpoint(pkt.body)
+                if ep is None:
+                    continue
+                if link is None:
+                    link = self.players[pkt.player_id] = self._new_link(pkt.player_id)
+                    self.log(f"{self._who(pkt.player_id)} join v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
+                link.set_peer(ep.addrs, ep.direct_port, now, "player address changed")
+                link.relay.addr = addr
+                link.on_rx(link.relay, now, len(data))
+                self._send_ack(link, pkt.player_id)
+                continue
+            if link is None:
+                # 认证通过但不认识（如房主刚重启）：回 BYE 让玩家立即重新 JOIN，不用等中继超时
+                if pkt.ptype != p.BYE:
+                    try:
+                        self.relay_sock.sendto(p.seal(self.key, p.BYE, pkt.player_id), addr)
+                    except OSError:
+                        pass
+                continue
+            link.relay.addr = addr                 # frpc 的本地端口可能因会话重建而变
+            link.on_rx(link.relay, now, len(data))
+            self._dispatch(link, link.relay, pkt, now, lambda t, b, l=link, i=pkt.player_id:
+                           self._send(l, l.relay, self.relay_sock, t, i, b))
+
+    def _on_direct(self) -> None:
+        while True:
+            try:
+                data, addr = self.direct_sock.recvfrom(65535)
+            except (OSError, AttributeError):
+                return
+            pkt = p.open_packet(self.key, data)
+            if pkt is None:
+                continue
+            link = self.players.get(pkt.player_id)
+            try:
+                ip = _norm_ip(addr[0])
+            except ValueError:
+                continue
+            if link is None or ip not in link.candidates or addr[1] != link.peer_port:
+                continue                           # 直连只接受 JOIN 里报告过的地址
+            now = time.monotonic()
+            link.direct.addr = (ip, addr[1], 0, 0)
+            link.on_rx(link.direct, now, len(data))
+            self._dispatch(link, link.direct, pkt, now, lambda t, b, l=link, i=pkt.player_id:
+                           self._send(l, l.direct, self.direct_sock, t, i, b))
+
+    def _dispatch(self, link: ps.Link, path: ps.Path, pkt: p.Packet, now: float, reply) -> None:
+        if pkt.ptype in (p.PING, p.PONG):
+            self._ping_pong(link, path, pkt, reply)
+        elif pkt.ptype == p.DATA:
+            data = p.decode_data(pkt.body)
+            if data:
+                link.on_peer_data(now, via_relay=path is link.relay)
+                self._deliver(pkt.player_id, *data, now)
+        elif pkt.ptype == p.BYE:
+            self._drop(pkt.player_id, "bye")
+
+    def _deliver(self, pid: int, game_port: int, client_port: int, payload: bytes, now: float) -> None:
+        if game_port not in self.world_ports:
+            return
+        key = (pid, game_port, client_port)
+        entry = self.sessions.get(key)
+        if entry is None:
+            sock = _udp(socket.AF_INET, ("127.0.0.1", 0))
+            sock.connect((self.target_ip, game_port))
+            entry = self.sessions[key] = [sock, now]
+            self._session_key[sock] = key
+        entry[1] = now
+        try:
+            entry[0].send(payload)
+        except OSError:
+            pass
+
+    def _on_session(self, sock) -> None:
+        key = self._session_key.get(sock)
+        link = self.players.get(key[0]) if key else None
+        if link is None:
+            return
+        while True:
+            try:
+                payload = sock.recv(65535)
+            except OSError:
+                return
+            self.sessions[key][1] = time.monotonic()
+            self._send_data(link, self.relay_sock, *key, payload)
+
+    def _tick(self, now: float) -> None:
+        for pid, link in list(self.players.items()):
+            if not link.relay.usable(now) and not link.direct.usable(now):
+                self._drop(pid, "timeout")
+                continue
+            self._keepalive(link, self.relay_sock, pid, now)
+        for key, (sock, last) in list(self.sessions.items()):
+            if now - last > SESSION_IDLE:
+                sock.close()
+                del self.sessions[key]
+                self._session_key.pop(sock, None)
+
+    def _shutdown(self) -> None:
+        for pid, link in self.players.items():
+            self._send(link, link.relay, self.relay_sock, p.BYE, pid)
+            self._send(link, link.direct, self.direct_sock, p.BYE, pid)
+
+    def status(self) -> dict:
+        players = [dict(id=f"{pid:08x}", **self._path_status(link)) for pid, link in self.players.items()]
+        return {"direct_ready": self.direct_sock is not None, "players": players,
+                "direct": sum(1 for x in players if x["path"] == ps.DIRECT),
+                "relay": sum(1 for x in players if x["path"] == ps.RELAY)}
+
+
+def _resolve_relay(host: str) -> str | None:
+    """中继节点地址：IP 直接用；域名先系统 DNS，失败再问公共 DNS（部分用户解析不了节点域名）。"""
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    from dstools.shared.host_resolve import doh_resolve, system_resolve
+
+    ips = system_resolve(host) or doh_resolve(host)
+    return ips[0] if ips else None
+
+
+class PlayerBridge(_BridgeBase):
+    """玩家桥接：粘贴房间码后启动。本地端口被占用（本机开着专服）时状态里报 listen_errors，
+    界面提示改用 127.0.0.2。"""
+
+    def __init__(self, key: bytes, relay_host: str, relay_port: int, *, listen_ip: str = "127.0.0.1",
+                 direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
+                 resolve=None):
+        super().__init__(key, direct_port, bind, log, on_status, detect)
+        self.player_id = secrets.randbits(32)
+        self.relay_host, self.relay_port = relay_host, relay_port
+        self.listen_ip = listen_ip
+        self._resolve = resolve or _resolve_relay
+        self.link = ps.Link(lambda text: self.log(f"host {text}"))
+        self.relay_sock = _udp(socket.AF_INET, ("0.0.0.0", 0))
+        self.joined = False
+        self._last_join = 0.0
+        self.world_ports: tuple[int, ...] = ()
+        self.listeners: dict[int, socket.socket] = {}
+        self.listen_errors: dict[int, str] = {}
+        self.client_ip: dict[tuple, str] = {}      # (世界端口, 客户端端口) -> 客户端地址，回包按实际来源发
+
+    def _started(self) -> None:
+        self._resolve_now()
+
+    def _resolve_now(self) -> None:
+        ip = self._resolve(self.relay_host)
+        if ip is None:
+            self.log(f"cannot resolve relay {self.relay_host}")
+            self.link.relay.addr = None
+        else:
+            self.link.relay.addr = (ip, self.relay_port)
+
+    def _on_addr_changed(self) -> None:
+        self.link.reset_direct(time.monotonic(), "local address changed")
+        self.joined = False                        # 立即重新 JOIN，把新地址报给房主
+        self._last_join = 0.0
+
+    def _open_listeners(self, ports) -> None:
+        for gp in ports:
+            if gp in self.listeners:
+                continue
+            try:
+                self.listeners[gp] = _udp(socket.AF_INET, (self.listen_ip, gp))
+                self.listen_errors.pop(gp, None)
+            except OSError as e:
+                if gp not in self.listen_errors:
+                    self.log(f"listen {self.listen_ip}:{gp} failed: {e}")
+                self.listen_errors[gp] = str(e)
+
+    def _sockets(self) -> list:
+        socks = [self.relay_sock] + list(self.listeners.values())
+        return socks + ([self.direct_sock] if self.direct_sock else [])
+
+    def _readable(self, s) -> None:
+        if s is self.relay_sock:
+            self._on_relay()
+        elif s is self.direct_sock:
+            self._on_direct()
+        else:
+            for gp, ls in self.listeners.items():
+                if ls is s:
+                    self._on_listener(gp, s)
+                    break
+
+    def _reply(self, path: ps.Path, sock):
+        return lambda t, b: self._send(self.link, path, sock, t, self.player_id, b)
+
+    def _on_relay(self) -> None:
+        while True:
+            try:
+                data, _ = self.relay_sock.recvfrom(65535)
+            except OSError:
+                return
+            pkt = p.open_packet(self.key, data)
+            if pkt is None or pkt.player_id != self.player_id:
+                continue
+            now = time.monotonic()
+            self.link.on_rx(self.link.relay, now, len(data))
+            if pkt.ptype == p.ACK:
+                ep = p.decode_endpoint(pkt.body)
+                if ep is None:
+                    continue
+                if not self.joined:
+                    self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
+                    self.joined = True
+                self.link.set_peer(ep.addrs, ep.direct_port, now, "host address changed")
+                self.world_ports = ep.world_ports
+                self._open_listeners(ep.world_ports)
+                continue
+            self._dispatch(self.link.relay, pkt, now, self._reply(self.link.relay, self.relay_sock))
+
+    def _on_direct(self) -> None:
+        while True:
+            try:
+                data, addr = self.direct_sock.recvfrom(65535)
+            except (OSError, AttributeError):
+                return
+            pkt = p.open_packet(self.key, data)
+            if pkt is None or pkt.player_id != self.player_id:
+                continue
+            try:
+                ip = _norm_ip(addr[0])
+            except ValueError:
+                continue
+            if ip not in self.link.candidates:
+                continue
+            now = time.monotonic()
+            self.link.direct.addr = (ip, addr[1], 0, 0)
+            self.link.on_rx(self.link.direct, now, len(data))
+            self._dispatch(self.link.direct, pkt, now, self._reply(self.link.direct, self.direct_sock))
+
+    def _dispatch(self, path: ps.Path, pkt: p.Packet, now: float, reply) -> None:
+        if pkt.ptype in (p.PING, p.PONG):
+            self._ping_pong(self.link, path, pkt, reply)
+        elif pkt.ptype == p.DATA:
+            data = p.decode_data(pkt.body)
+            if data is None:
+                return
+            gp, cport, payload = data
+            self.link.on_peer_data(now, via_relay=path is self.link.relay)
+            sock = self.listeners.get(gp)
+            if sock is not None:
+                try:
+                    sock.sendto(payload, (self.client_ip.get((gp, cport), "127.0.0.1"), cport))
+                except OSError:
+                    pass
+        elif pkt.ptype == p.BYE:
+            self.log("host said bye, rejoining")
+            self.joined = False
+            self._last_join = 0.0
+
+    def _on_listener(self, gp: int, sock) -> None:
+        while True:
+            try:
+                payload, addr = sock.recvfrom(65535)
+            except OSError:
+                return
+            self.client_ip[(gp, addr[1])] = addr[0]
+            self._send_data(self.link, self.relay_sock, self.player_id, gp, addr[1], payload)
+
+    def _tick(self, now: float) -> None:
+        if self.joined and not self.link.relay.usable(now):
+            self.log("relay lost, rejoining")
+            self.joined = False
+            self._resolve_now()                     # 节点可能是 DDNS，IP 会变
+        if not self.joined and now - self._last_join >= JOIN_INTERVAL:
+            self._last_join = now
+            body = p.encode_endpoint(self.local_addrs if self.direct_sock else [], self.direct_port)
+            self._send(self.link, self.link.relay, self.relay_sock, p.JOIN, self.player_id, body)
+        # 没收到 ACK 前中继不 PING；直连照常（候选地址来自上一次 ACK）
+        self._keepalive(self.link, self.relay_sock, self.player_id, now, relay_ping=self.joined)
+
+    def _shutdown(self) -> None:
+        self._send(self.link, self.link.relay, self.relay_sock, p.BYE, self.player_id)
+        self._send(self.link, self.link.direct, self.direct_sock, p.BYE, self.player_id)
+
+    def status(self) -> dict:
+        return dict(joined=self.joined, world_ports=list(self.world_ports), listen_ip=self.listen_ip,
+                    listening=sorted(self.listeners), listen_errors=dict(self.listen_errors),
+                    direct_ready=self.direct_sock is not None, **self._path_status(self.link))

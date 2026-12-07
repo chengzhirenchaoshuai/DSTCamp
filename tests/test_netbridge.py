@@ -7,6 +7,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from _harness import run  # noqa: E402
 
 from dstools.features.netbridge import protocol as p
+import socket
+import threading
+import time
+
+from dstools.features.netbridge import engine as eng
 from dstools.features.netbridge import ipv6_addr as ip6
 from dstools.features.netbridge import path_state as ps
 from dstools.features.netbridge import room_code as rc
@@ -167,6 +172,100 @@ def test_follow_peer_switch_and_ignore_late_relay_packets():
     assert link.current == ps.DIRECT and not link.direct.degraded
     link.on_peer_data(6.0, via_relay=True)                 # 对方判直连坏了，改回中继
     assert link.current == ps.RELAY and link.direct.degraded
+
+
+def _free_udp_port(ip="127.0.0.1"):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind((ip, 0))
+        return s.getsockname()[1]
+
+
+class _Loopback:
+    """本机回环：回显服务假扮专服（127.0.0.1），玩家监听 127.0.0.2 同号端口，双方直连口都用 ::1。"""
+
+    def __init__(self, player_addrs):
+        self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW
+        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW = 0.2, 0.5
+        self.world = _free_udp_port()
+        self.echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.echo.bind(("127.0.0.1", self.world))
+        self.echo.settimeout(0.2)
+        self.stop = False
+        threading.Thread(target=self._echo_loop, daemon=True).start()
+        key, relay_port = bytes(16), _free_udp_port()
+        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1")
+        self.player = eng.PlayerBridge(key, "127.0.0.1", relay_port, listen_ip="127.0.0.2",
+                                       direct_port=_free_udp_port(), detect=lambda: list(player_addrs))
+        self.threads = [threading.Thread(target=b.run, daemon=True) for b in (self.host, self.player)]
+        for t in self.threads:
+            t.start()
+        self.client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.client.settimeout(0.3)
+
+    def _echo_loop(self):
+        while not self.stop:
+            try:
+                data, addr = self.echo.recvfrom(2048)
+                self.echo.sendto(data, addr)
+            except OSError:
+                pass
+
+    def echo_ok(self, payload: bytes) -> bool:
+        self.client.sendto(payload, ("127.0.0.2", self.world))
+        try:
+            return self.client.recvfrom(2048)[0] == payload
+        except OSError:
+            return False
+
+    def wait(self, cond, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            self.echo_ok(b"keep")              # 带着游戏流量等
+        return cond()
+
+    def close(self):
+        for b in (self.player, self.host):
+            b.stop()
+        for t in self.threads:
+            t.join(3)
+        self.stop = True
+        self.client.close()
+        self.echo.close()
+        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW = self.saved
+
+
+def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
+    """经中继 JOIN → 升级直连、游戏包往返正常；玩家退出时房主收到 BYE 清掉它。"""
+    lb = _Loopback(["::1"])
+    try:
+        assert lb.wait(lambda: lb.player.joined, 5)
+        assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
+        assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
+        host_link = next(iter(lb.host.players.values()))
+        assert host_link.current == ps.DIRECT and host_link.direct.rx > 0
+        lb.player.stop()
+        lb.threads[1].join(3)
+        assert lb.wait(lambda: not lb.host.players, 3)
+    finally:
+        lb.close()
+
+
+def test_engine_falls_back_to_relay_when_local_ipv6_disappears():
+    """换网：玩家 IPv6 消失 → 退回中继，游戏包照常送达；地址恢复 → 回到直连。"""
+    addrs = ["::1"]
+    lb = _Loopback(addrs)
+    try:
+        assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 8)
+        addrs.clear()
+        assert lb.wait(lambda: lb.player.direct_sock is None and lb.player.link.current == ps.RELAY, 3)
+        assert all(lb.echo_ok(f"r{i}".encode()) for i in range(5))
+        addrs.append("::1")
+        assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 8)
+        assert all(lb.echo_ok(f"d{i}".encode()) for i in range(5))
+    finally:
+        lb.close()
 
 
 if __name__ == "__main__":
