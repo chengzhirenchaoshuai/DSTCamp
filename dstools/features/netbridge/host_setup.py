@@ -30,12 +30,15 @@ _LOLIA_FRPC_DATA_NAME = "lolia_frpc_config"
 _PLACEHOLDER_LOCAL_PORT = 11030
 
 
-def ensure_host_settings(cluster_path: Path) -> dict:
-    """取存档的房主设置，没有就新建：随机房间密钥，直连端口从 11010 起避开其它存档已分配的。"""
+def ensure_host_settings(cluster) -> dict:
+    """取存档的房主设置，没有就新建：随机房间密钥，直连端口从 11010 起避开其它存档已分配的，
+    也避开这个存档自己的世界端口（直连口绑 IPv6、专服绑 IPv4，系统里不冲突，但同号容易混淆）。"""
+    cluster_path = cluster.path
     current = app_settings.get_netbridge_host(cluster_path)
     if current is not None:
         return current
     used = {port for path, port in app_settings.get_netbridge_direct_ports().items() if path != str(cluster_path)}
+    used |= set(world_ports(cluster))
     port = DEFAULT_DIRECT_PORT
     while port in used:
         port += 1
@@ -64,6 +67,9 @@ def prepare_lolia_bridge(cluster, node_id: int) -> dict:
         raise lolia_config.LoliaError(t("lolia.qq_required"))
     if lolia_api.available_traffic(user) <= 0:
         raise lolia_config.LoliaError(t("lolia.no_traffic"))
+    node = next((n for n in lolia_api.list_nodes() if str(n.get("id")) == str(node_id)), None)
+    if node is None or not lolia_api.node_supports_udp(node):   # 离线或不支持 UDP
+        raise lolia_config.LoliaError(t("netbridge.node_unavailable", node=(node or {}).get("name") or node_id))
     remark = lolia_bridge_remark(cluster)
     tunnels = lolia_api.list_tunnels()
     mine = [x for x in tunnels if (x.get("remark") or "").strip() == remark]

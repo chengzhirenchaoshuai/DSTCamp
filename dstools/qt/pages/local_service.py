@@ -76,6 +76,7 @@ from dstools.qt.server.local_console import ConsolePane, ConsoleTabWidget, statu
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
+from dstools.qt.tunnel.netbridge_row import NetbridgeRowController
 from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
@@ -1219,7 +1220,12 @@ class LocalServicePage(Page):
         self._lan_row = _ConnectRow(t("local.lan_connect_label"), t("local.lan_connect_hint"), self._copy_lan_connect)
         self._public_row = _ConnectRow(t("local.public_connect_label"), t("local.public_connect_hint"), self._copy_public_connect)
         self._nat_row = _ConnectRow(t("local.nat_connect_label"), t("local.nat_connect_hint"), self._copy_nat_connect)
-        for row in (self._lan_row, self._public_row, self._nat_row):
+        # 好友直连（房间码）：逻辑在 qt/tunnel/netbridge_row.py，这里只放行
+        self._bridge_row = _ConnectRow(t("netbridge.label"), t("netbridge.hint"),
+                                       lambda: self._bridge.on_value_click())
+        self._bridge = NetbridgeRowController(self, self._bridge_row,
+                                              on_status_text_changed=self._update_connect_widths)
+        for row in (self._lan_row, self._public_row, self._nat_row, self._bridge_row):
             connect_layout.addWidget(row)
         # 公网直连那行隐藏、也没开内网穿透时，告诉房主外地朋友怎么进
         self._remote_hint = QLabel(t("local.remote_join_hint"))
@@ -1236,7 +1242,7 @@ class LocalServicePage(Page):
 
     def _update_connect_widths(self) -> None:
         """切字号后重新计算三行直连代码的标题/状态列宽，避免大字号下文字被裁剪。"""
-        rows = (self._lan_row, self._public_row, self._nat_row)
+        rows = (self._lan_row, self._public_row, self._nat_row, self._bridge_row)
         title_fm = QFontMetrics(self._lan_row._title.font())
         title_w = max(title_fm.horizontalAdvance(r._title.text()) for r in rows) + 4
         status_fm = QFontMetrics(self._lan_row._status.font())
@@ -1276,6 +1282,7 @@ class LocalServicePage(Page):
             self._local_banner.set_text(t("local.local_save_launch_hint") if c.source == SaveSource.LOCAL else "")
             self._connect_row.setVisible(True)
             self._refresh_connect_labels()
+            self._bridge.set_cluster(c)
             if is_wegame:
                 self._wegame_detect_text.setVisible(True)
                 self._wegame_detect_btn.setVisible(True)
@@ -4180,6 +4187,7 @@ class LocalServicePage(Page):
                 lines.append("  " + self._public_row.bundle_line(include_value=False))
             if not self._nat_row.isHidden():  # 公网直连那行在显示、又没开映射时这行不显示
                 lines.append("  " + self._nat_row.bundle_line())
+            lines.append("  " + self._bridge_row.bundle_line(include_value=False))  # 房间码是进房凭证，不写出
         return lines
 
     def _get_logs(self) -> None:

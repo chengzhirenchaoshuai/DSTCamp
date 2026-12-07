@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
+from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
 from dstools.features.netbridge import host_setup
@@ -41,6 +42,18 @@ class _Run:
         self.error = ""
         self.preparing = False         # 正在解析节点地址/认领遗留 frpc
         self.crashed_at = 0.0          # 桥接 frpc 意外退出的时间，过一会儿自动重试
+        self.world_ready = False       # 主世界加载完成：之前好友连进来也进不了服，不显示"已就绪"
+        self.master = _master_name(cluster)
+
+
+def _master_name(cluster) -> str | None:
+    for shard in cluster.shards:
+        try:
+            if load_shard_config(shard.path).shard.get("is_master", True):
+                return shard.name
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 class NetbridgeHost(QObject):
@@ -73,7 +86,7 @@ class NetbridgeHost(QObject):
         proc = self.frpc.get(self._frpc_key(cluster))
         if proc is not None and proc.status == FrpcStatus.CRASHED:
             return {"state": "error", "error": proc.error or "frpc"}
-        if run.preparing or not run.snapshot:
+        if run.preparing or not run.snapshot or not run.world_ready:
             return {"state": "starting"}
         return {"state": "running", **run.snapshot}
 
@@ -93,6 +106,7 @@ class NetbridgeHost(QObject):
 
     def _tick(self) -> None:
         self._watch_frpc()
+        self._watch_world_ready()
         running = {str(p.cluster_path) for p in self.ctx.manager.running()}
         for key in list(self._runs):
             settings = app_settings.get_netbridge_host(Path(key))
@@ -104,6 +118,14 @@ class NetbridgeHost(QObject):
                 cluster = next((c for c in self.ctx.env.clusters if str(c.path) == key), None)
                 if cluster is not None:
                     self._start(cluster, settings)
+
+    def _watch_world_ready(self) -> None:
+        for key, run in self._runs.items():
+            proc = self.ctx.manager.get(run.cluster.path, run.master) if run.master else None
+            ready = bool(proc is not None and getattr(proc, "world_ready", False))
+            if ready != run.world_ready:
+                run.world_ready = ready
+                self.changed.emit(key)
 
     def _fail(self, run: _Run, message: str) -> None:
         run.error = message
