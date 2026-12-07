@@ -104,13 +104,12 @@ class NetbridgeHost(QObject):
             return None
         app_settings.set_netbridge_host(cluster.path, None)
         self._stop(str(cluster.path))
-        tunnel = settings["tunnel"] if remote and settings["provider"] == host_setup.PROVIDER_LOLIA else None
 
         def work() -> list[str]:
             try:
-                host_setup.delete_lolia_bridge(cluster, tunnel)
+                host_setup.delete_bridge(cluster, settings, remote)
             except (lolia_config.LoliaError, OSError) as exc:
-                return [remote_failure_item("lolia", [t("netbridge.label")], exc)]
+                return [remote_failure_item(settings["provider"] or "lolia", [t("netbridge.label")], exc)]
             return []
 
         return work
@@ -155,7 +154,7 @@ class NetbridgeHost(QObject):
     def _start(self, cluster, settings: dict) -> None:
         key = str(cluster.path)
         run = self._runs[key] = _Run(cluster)
-        if settings["provider"] != host_setup.PROVIDER_LOLIA or not settings["relay_port"]:
+        if settings["provider"] not in host_setup.PROVIDERS or not settings["relay_port"]:
             self._fail(run, t("netbridge.err_no_tunnel"))
             return
         config_path = host_setup.bridge_frpc_config_path(cluster)

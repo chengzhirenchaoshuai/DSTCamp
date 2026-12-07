@@ -1487,6 +1487,7 @@ class SakuraPage(Page):
         ctx.frpc_ready = self._frpc_ready
         ctx.tunnel_check_targets = self._tunnel_check_targets
         ctx.release_cluster_mappings = self._release_cluster_mappings
+        ctx.check_selfhost_firewall = self._selfhost.check_firewall_async
 
     @staticmethod
     def _tab_labels() -> list[str]:

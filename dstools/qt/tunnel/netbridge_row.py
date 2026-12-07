@@ -1,8 +1,9 @@
 """开服页"连接代码"区里的「好友直连」一行：开启/关闭、复制房间码、显示运行状态。
 
 行控件沿用开服页的 _ConnectRow（标题 + 值 + 状态），这里只往行尾加一个开关按钮并负责逻辑：
-- 开启：要先登录 Lolia、选好节点；确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
-- 关闭：确认后删桥接隧道；房间密钥保留，下次开启房间码不变。
+- 开启：桥接隧道跟这个存档的游戏映射用同一种穿透（没开游戏映射时按已配置的：Lolia 优先，其次自建节点）。
+  Lolia 要先登录、选好节点；自建节点要先配置好服务器。确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
+- 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变。
 - 点值：开启时复制房间码（后台把节点地址解析成 IP，玩家电脑就不用解析节点域名），未开启时等同点"开启"。
 房间码等同进房凭证，界面上不显示内容，只能点击复制。
 """
@@ -14,10 +15,32 @@ from PySide6.QtWidgets import QPushButton
 from dstools.features.lolia import api as lolia_api
 from dstools.features.netbridge import host_setup
 from dstools.i18n import t
+from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
 from dstools.shared import app_settings
+
+
+def _selfhost_used_ports() -> frozenset:
+    """（工作线程）经 SSH 查自建服务器上已占用的端口，避免分到别人共用节点时占着的端口；查不了返回空。"""
+    conn = app_settings.get_selfhost_ssh_connection()
+    if not conn:
+        return frozenset()
+    from dstools.features.frp_selfhost import probe
+    status = probe.probe_server_status(conn["host"], conn["port"], conn["username"])
+    return status.used_ports if status.reachable else frozenset()
+
+
+def _local_world_ports(clusters) -> set[int]:
+    """（工作线程）本机各服务器存档的世界端口；个别存档读不了配置时跳过。"""
+    ports = set()
+    for cluster in clusters:
+        try:
+            ports |= set(host_setup.world_ports(cluster))
+        except (OSError, ValueError):
+            continue
+    return ports
 
 
 class NetbridgeRowController(QObject):
@@ -107,6 +130,18 @@ class NetbridgeRowController(QObject):
         if dialogs.ask_yes_no(self.page.window(), t("netbridge.label"), t(text_key)):
             self.ctx.goto_tab("sakura")
 
+    def _pick_provider(self, cluster) -> str | None:
+        """跟游戏映射用同一种穿透；没开游戏映射时按已配置的选。"""
+        owners = {self.ctx.mapping_owner(cluster, shard) for shard in cluster.shards}
+        for provider in host_setup.PROVIDERS:
+            if provider in owners:
+                return provider
+        if lolia_api.is_logged_in():
+            return host_setup.PROVIDER_LOLIA
+        if app_settings.get_selfhost_frp_server():
+            return host_setup.PROVIDER_SELFHOST
+        return None
+
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.refresh()
@@ -115,28 +150,44 @@ class NetbridgeRowController(QObject):
         cluster = self._cluster
         if cluster is None or self._busy:
             return
-        if not lolia_api.is_logged_in():
-            self._goto_lolia("netbridge.need_lolia_login")
+        provider = self._pick_provider(cluster)
+        if provider is None:
+            self._goto_lolia("netbridge.need_tunnel")
             return
-        node_id = app_settings.get_lolia_last_node_id()
-        if node_id is None:
-            self._goto_lolia("netbridge.need_lolia_node")
+        node_id = None
+        if provider == host_setup.PROVIDER_LOLIA:
+            if not lolia_api.is_logged_in():
+                self._goto_lolia("netbridge.need_lolia_login")
+                return
+            node_id = app_settings.get_lolia_last_node_id()
+            if node_id is None:
+                self._goto_lolia("netbridge.need_lolia_node")
+                return
+        elif not app_settings.get_selfhost_frp_server():
+            self._goto_lolia("netbridge.need_selfhost")
             return
-        if not dialogs.ask_yes_no(self.page.window(), t("netbridge.label"), t("netbridge.enable_confirm")):
+        if not dialogs.ask_yes_no(self.page.window(), t("netbridge.label"),
+                                  t("netbridge.enable_confirm", where=t(f"netbridge.where_{provider}"))):
             return
         self._set_busy(True)
+        server_clusters = [c for c in self.ctx.env.clusters if c.source == SaveSource.SERVER]
 
         def work():
             settings = host_setup.ensure_host_settings(cluster)
-            return settings, host_setup.prepare_lolia_bridge(cluster, node_id)
+            if provider == host_setup.PROVIDER_LOLIA:
+                return settings, host_setup.prepare_lolia_bridge(cluster, node_id)
+            return settings, host_setup.prepare_selfhost_bridge(cluster, _selfhost_used_ports(),
+                                                                _local_world_ports(server_clusters))
 
         def done(result) -> None:
             settings, info = result
-            settings.update(enabled=True, provider=host_setup.PROVIDER_LOLIA, **info)
+            settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
             self._codes.pop(str(cluster.path), None)
             self._set_busy(False)
             self.ctx.netbridge_host.restart(cluster)
+            if provider == host_setup.PROVIDER_SELFHOST:
+                self.ctx.check_selfhost_firewall(cluster)   # 服务器防火墙没放行桥接端口时提示放行
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
@@ -149,7 +200,7 @@ class NetbridgeRowController(QObject):
         if not dialogs.ask_yes_no(self.page.window(), t("netbridge.label"), t("netbridge.disable_confirm"),
                                   danger=True):
             return
-        tunnel = settings["tunnel"]
+        old = dict(settings)
         # 先改设置并停掉桥接：删隧道失败也不再随开服启动
         settings.update(enabled=False, provider=None, tunnel=None, host="", relay_port=None)
         app_settings.set_netbridge_host(cluster.path, settings)
@@ -164,7 +215,7 @@ class NetbridgeRowController(QObject):
             self._set_busy(False)
             dialogs.show_error(self.page.window(), t("netbridge.label"), t("netbridge.disable_failed", detail=exc))
 
-        run_async(lambda: host_setup.delete_lolia_bridge(cluster, tunnel), done, error)
+        run_async(lambda: host_setup.delete_bridge(cluster, old), done, error)
 
     # ---- 复制房间码 ----
     def _copy_code(self) -> None:

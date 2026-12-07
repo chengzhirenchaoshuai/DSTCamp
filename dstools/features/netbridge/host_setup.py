@@ -1,8 +1,10 @@
 """好友直连房主侧的准备工作：设置初始化、直连端口分配、桥接隧道建立/删除、生成房间码。
 
 桥接隧道与游戏隧道并存（游戏隧道照旧，不装 DSTCamp 的玩家也能直接连），另占一个隧道名额。
-目前只支持 Lolia：中继口直接用隧道的远程端口（与 Lolia 游戏映射"本地端口 = 远程端口"一致），
-不用另外分配。建隧道要用 OAuth 登录（粘贴配置的方式建不了）。
+中继口一律等于隧道的远程端口（同 Lolia 游戏映射"本地端口 = 远程端口"），不另外分配：
+- Lolia：远程端口由 Lolia 分配，建隧道要用 OAuth 登录（粘贴配置的方式建不了）；
+- 自建节点：没有分配接口，远程端口在本地记账（与游戏映射同一本账，世界名记作 __netbridge__），
+  要在服务器防火墙放行这个 UDP 端口。
 
 隧道相关函数会联网，必须在工作线程调用。
 """
@@ -12,6 +14,7 @@ from pathlib import Path
 from dstools.features.cluster_config.config_manager import (
     get_cluster_option, get_shard_option, load_cluster_config, load_shard_config,
 )
+from dstools.features.frp_selfhost.client import build_frpc_toml
 from dstools.features.lolia import api as lolia_api
 from dstools.features.lolia import config as lolia_config
 from dstools.features.netbridge import room_code
@@ -22,9 +25,11 @@ from dstools.shared.server_ports import stable_path_key
 
 DEFAULT_DIRECT_PORT = 11010
 PROVIDER_LOLIA = "lolia"
+PROVIDER_SELFHOST = "selfhost"
+PROVIDERS = (PROVIDER_LOLIA, PROVIDER_SELFHOST)
 # 隧道备注里的"世界名"：参与哈希区分存档，用不可能是真实世界文件夹名的写法
 _BRIDGE_SHARD = "__netbridge__"
-# 与 Lolia 游戏映射的 frpc 配置放在同一个数据目录
+# 桥接 frpc 配置（各种隧道共用一个文件名）放在 Lolia 游戏映射的 frpc 配置目录里
 _LOLIA_FRPC_DATA_NAME = "lolia_frpc_config"
 # 建隧道时先随便填一个本地端口，建好后改成远程端口
 _PLACEHOLDER_LOCAL_PORT = 11030
@@ -94,6 +99,46 @@ def prepare_lolia_bridge(cluster, node_id: int) -> dict:
             except lolia_config.LoliaError:
                 pass                     # 删不掉的旧隧道只是多占名额，不影响使用
     return {"tunnel": tunnel["name"], "host": host, "relay_port": port}
+
+
+def prepare_selfhost_bridge(cluster, server_used_ports=frozenset(), local_used_ports=frozenset()) -> dict:
+    """（工作线程）给这个存档的桥接分配自建节点远程端口（已分配过就沿用）并写好 frpc 配置。
+
+    server_used_ports 是经 SSH 查到的服务器上已占用的端口（查不了时为空）；local_used_ports 是本机各服务器存档的
+    世界端口：本地中继口等于远程端口，而自建节点的号段与世界端口重叠（游戏映射把世界端口改成远程端口）。
+    没配置自建节点时抛 ValueError。"""
+    server = app_settings.get_selfhost_frp_server()
+    if not server:
+        raise ValueError(t("selfhost.server_not_configured"))
+    port = app_settings.get_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD)
+    if port is None:
+        used = (set(app_settings.get_all_selfhost_frp_ports()) | set(server_used_ports) | set(local_used_ports)
+                | {server["bind_port"]})
+        port = server["bind_port"] + 1
+        while port in used:
+            port += 1
+        app_settings.set_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD, port)
+    name = f"{cluster.path.name}-{stable_path_key(cluster.path, length=8)}-netbridge"
+    text = build_frpc_toml(server["host"], server["bind_port"], server["token"],
+                           [{"name": name, "type": "udp", "local_port": port, "remote_port": port}])
+    path = bridge_frpc_config_path(cluster)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return {"tunnel": None, "host": server["host"], "relay_port": port}
+
+
+def selfhost_bridge_port(cluster_path) -> int | None:
+    """这个存档的桥接在自建节点上占的远程端口（检查服务器防火墙时要一起放行）。"""
+    return app_settings.get_selfhost_frp_mapping(cluster_path, _BRIDGE_SHARD)
+
+
+def delete_bridge(cluster, settings: dict, remote: bool = True) -> None:
+    """（工作线程）按隧道类型删除桥接：本地 frpc 配置、自建节点端口记账，remote 时再删 Lolia 上的隧道。"""
+    if settings.get("provider") == PROVIDER_SELFHOST:
+        bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+        app_settings.set_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD, None)
+        return
+    delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None)
 
 
 def delete_lolia_bridge(cluster, tunnel_name: str | None) -> None:

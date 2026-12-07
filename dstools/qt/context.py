@@ -60,6 +60,8 @@ class AppContext(QObject):
         self.release_cluster_mappings = lambda cluster, remote: (lambda: [])
         # 好友直连（房间码）房主侧运行管理（qt/tunnel/netbridge_host.NetbridgeHost），主窗口创建
         self.netbridge_host = None
+        # 内网穿透页接管：好友直连在自建节点上开启后检查服务器防火墙，没放行时提示（界面线程调用）
+        self.check_selfhost_firewall = lambda cluster: None
         # 好友直连玩家侧「加入房间」的连接（qt/tunnel/netbridge_join.PlayerSession），主窗口创建
         self.netbridge_player = None
         # 跨页共享的已安装 Mod 元数据快照（图标/路径/解析结果，不含每存档的启用状态）。

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from dstools.features.cluster_config.config_manager import (
     get_cluster_option, load_cluster_config, load_shard_config, set_server_port,
 )
+from dstools.features.netbridge import host_setup as netbridge_setup
 from dstools.features.frp_selfhost import connectivity, deploy, host_firewall, probe, remote_deploy, wireguard_deploy
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus, build_frpc_toml
 from dstools.features.frp_selfhost.lobby_accel import (
@@ -1043,7 +1044,16 @@ class SelfHostPanel(QWidget):
         for shard in cluster.shards:
             if (port := app_settings.get_selfhost_frp_mapping(cluster.path, shard.name)) is not None:
                 ports.append((port, "udp"))
+        # 好友直连的桥接隧道也走自建节点时，它的端口一起检查
+        settings = app_settings.get_netbridge_host(cluster.path)
+        if settings and settings["enabled"] and settings["provider"] == netbridge_setup.PROVIDER_SELFHOST \
+                and (port := netbridge_setup.selfhost_bridge_port(cluster.path)) is not None:
+            ports.append((port, "udp"))
         return ports
+
+    def check_firewall_async(self, cluster) -> None:
+        """好友直连开启后调用：服务器防火墙没放行时提示一键放行（没配 SSH 或查不了时不提示）。"""
+        self._check_host_firewall_async(cluster)
 
     def _check_host_firewall(self, cluster, progress=None) -> host_firewall.FirewallCheck | None:
         """后台线程调用：抓包只能证明包到了网卡，还要看 ufw/firewalld 是否放行。没鉴权或查不了返回 None。"""
