@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from _harness import run  # noqa: E402
 
 from dstools.features.netbridge import protocol as p
+from dstools.features.netbridge import ipv6_addr as ip6
 from dstools.features.netbridge import room_code as rc
 
 
@@ -72,6 +73,28 @@ def test_room_code_from_newer_version_reports_version():
     raw = bytes([rc.VERSION + 1]) + b"whatever"
     text = rc.PREFIX + rc.base64.b32encode(raw + rc._check(raw)).decode().rstrip("=")
     assert _reason(text) == "version"
+
+
+def test_stable_ipv6_selection():
+    """只留稳定全局地址；默认出口网卡优先，同网卡内路由通告地址排在 DHCPv6 前（数据仿照实测）。"""
+    RA, DHCP, LINK, RAND = ip6.PREFIX_ROUTER_ADVERTISEMENT, ip6.PREFIX_DHCP, ip6.SUFFIX_LINK_LAYER, ip6.SUFFIX_RANDOM
+    eth, wlan, ts = 5, 9, 20
+    cands = [
+        ip6.Candidate("fd7a:115c:a1e0::1", ts, "Tailscale", 1, 1),                 # ULA
+        ip6.Candidate("2408:8256:4e86:1c6c::998", eth, "以太网", DHCP, ip6.SUFFIX_DHCP),
+        ip6.Candidate("2408:8256:4e86:1c6c:2f00:ebb1:ca1f:a263", eth, "以太网", RA, LINK),
+        ip6.Candidate("2408:8256:4e86:1c6c:75c8:61df:ace8:d130", eth, "以太网", RA, RAND),   # 临时地址
+        ip6.Candidate("fe80::1", eth, "以太网", 2, LINK),
+        ip6.Candidate("2001:0:2851:782c::1", 30, "Teredo", RA, LINK),
+        ip6.Candidate("2408:8459:4ee0:d044:59:8d6f:44f5:77be", wlan, "WLAN", RA, LINK),
+        ip6.Candidate("2408:8459:4ee0:d044::5", wlan, "WLAN", RA, LINK, dad_state=3),       # 已弃用
+        ip6.Candidate("2408:8459:4ee0:d044::6", 40, "断开的网卡", RA, LINK, adapter_up=False),
+    ]
+    assert ip6.pick_stable(cands, eth) == [
+        "2408:8256:4e86:1c6c:2f00:ebb1:ca1f:a263", "2408:8256:4e86:1c6c::998",
+        "2408:8459:4ee0:d044:59:8d6f:44f5:77be"]
+    assert ip6.pick_stable(cands, wlan)[0] == "2408:8459:4ee0:d044:59:8d6f:44f5:77be"
+    assert ip6.pick_stable(cands[:1] + cands[3:6]) == []
 
 
 if __name__ == "__main__":
