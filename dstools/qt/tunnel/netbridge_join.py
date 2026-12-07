@@ -9,6 +9,7 @@
 桥接绑 127.0.0.1 时未必报错，却可能抢走发给本机专服的包）；127.0.0.2 与专服共存、进服和下洞穴已实测可行。
 """
 
+import os
 import threading
 import time
 from collections import deque
@@ -17,12 +18,14 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton
 
+from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
 from dstools.features.netbridge import path_state, room_code
 from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui
+from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
 # 这么久还没收到房主的 ACK，就提示可能的原因（引擎仍在重试）
@@ -82,6 +85,7 @@ class PlayerSession(QObject):
         if self._bridge is None:
             return
         self._bridge.stop()
+        self._note("disconnect requested")
         self._bridge, self._thread, self.status = None, None, None
         self._generation += 1
         self.changed.emit()
@@ -110,8 +114,10 @@ class PlayerSession(QObject):
             self.changed.emit()
 
     def _note(self, text: str) -> None:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
         with self._log_lock:
-            self._log.append(f"{time.strftime('%H:%M:%S')} {text}")
+            self._log.append(line)
+        append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
 
     def _on_status(self, generation: int, status: dict) -> None:
         if generation != self._generation:
@@ -126,10 +132,11 @@ _DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_check
 class JoinRoomDialog(dialogs.Dialog):
     """加入房间弹窗（非模态）。只负责显示和操作 PlayerSession，关掉窗口不断开连接。"""
 
-    def __init__(self, parent, session: PlayerSession):
+    def __init__(self, parent, session: PlayerSession, is_steam=lambda: True):
         super().__init__(parent, t("netjoin.title"), "md")
         self.setModal(False)
         self.session = session
+        self._is_steam = is_steam
         self.body.addWidget(self.text_label(t("netjoin.intro")))
 
         code_row = QHBoxLayout()
@@ -152,8 +159,12 @@ class JoinRoomDialog(dialogs.Dialog):
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.copy_button = dialogs.style_button(QPushButton(t("netjoin.copy_btn")), "secondary")
         self.copy_button.clicked.connect(self._copy_command)
+        # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示
+        self.launch_button = dialogs.style_button(QPushButton(t("netjoin.launch_btn")), "secondary")
+        self.launch_button.clicked.connect(self._launch_game)
         command_row.addWidget(self.command_label, 1)
         command_row.addWidget(self.copy_button)
+        command_row.addWidget(self.launch_button)
         self.body.addLayout(command_row)
         self.body.addWidget(self.text_label(t("netjoin.keep_hint"), muted=True))
 
@@ -193,6 +204,20 @@ class JoinRoomDialog(dialogs.Dialog):
             return
         QGuiApplication.clipboard().setText(connect_command(self.session.code))
         dialogs.show_toast(self, t("netjoin.copied"), near=self.copy_button)
+
+    def _launch_game(self) -> None:
+        # 游戏已在运行时 Steam 只会把它切到前台，不会再开一个
+        try:
+            os.startfile(f"steam://rungameid/{CLIENT_APP_ID}")
+        except OSError as e:
+            self._show_error(t("netjoin.launch_failed", detail=e.strerror or e))
+            return
+        self._show_error("")
+        dialogs.show_toast(self, t("netjoin.launch_sent"), near=self.launch_button)
+
+    def showEvent(self, event) -> None:
+        self.launch_button.setVisible(bool(self._is_steam()))
+        super().showEvent(event)
 
     def _copy_log(self) -> None:
         QGuiApplication.clipboard().setText(self.session.log_text())

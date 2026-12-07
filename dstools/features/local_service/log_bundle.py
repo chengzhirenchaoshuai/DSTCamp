@@ -346,6 +346,10 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     from dstools.features.mod.legacy_v1 import legacy_extras_log_path
 
     _add_file(files, legacy_extras_log_path(), "DSTCamp/v1_extras.log")
+    # 好友直连玩家侧（「加入房间」）的桥接日志：房主自己也常去别人房间，一并收录
+    from dstools.shared.frpc_log import player_bridge_log_path
+
+    _add_file(files, player_bridge_log_path(), "DSTCamp/netbridge_player.log")
     # DSTCamp 自身的崩溃记录
     from dstools.shared.crash_log import log_files
 

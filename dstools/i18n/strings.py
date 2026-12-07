@@ -961,6 +961,9 @@ STRINGS = {
         "netjoin.port_busy": "本机端口 {ports} 被占用，游戏连不进来：{detail}",
         "netjoin.disconnect_confirm": "断开后，正在游戏里的会掉线。确定断开吗？",
         "netjoin.menu_connected": "房间：已连接",
+        "netjoin.launch_btn": "启动游戏",
+        "netjoin.launch_sent": "已让 Steam 启动游戏：到主菜单后按 ~ 粘贴命令",
+        "netjoin.launch_failed": "没能启动游戏，请确认已安装 Steam：{detail}",
         "lolia.setup_step_creating": "{shard}: 正在创建/复用隧道…",
         "lolia.disable_confirm_msg_oauth": "这会删除 Lolia 上 DSTCamp 自动创建的隧道，下次开启默认会自动分配新端口，直连代码也会变。\n\n"
                                            "当前远程端口：{ports}\n想沿用这些端口，重新开启时把它们填回去即可（期间被别人占用就用不了）。\n\n"
@@ -3262,6 +3265,9 @@ STRINGS = {
         "netjoin.port_busy": "Local port {ports} is in use, the game cannot connect: {detail}",
         "netjoin.disconnect_confirm": "Disconnecting drops you from the game if you are in it. Disconnect?",
         "netjoin.menu_connected": "Room: Connected",
+        "netjoin.launch_btn": "Launch Game",
+        "netjoin.launch_sent": "Asked Steam to launch the game: press ~ in the main menu and paste the command",
+        "netjoin.launch_failed": "Could not launch the game. Make sure Steam is installed: {detail}",
         "lolia.setup_step_creating": "{shard}: creating/reusing tunnel...",
         "lolia.disable_confirm_msg_oauth": "This deletes the tunnels DSTCamp created on Lolia. Next time new ports are assigned by default, so the direct-connect code changes too.\n\n"
                                            "Current remote ports: {ports}\nTo keep them, enter them again when you re-enable mapping (unless someone else takes them in the meantime).\n\n"

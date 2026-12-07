@@ -1052,7 +1052,8 @@ class MainWindow(QWidget):
         """加入房间弹窗只建一个，关掉后再点就是重新显示（连接在 PlayerSession 里，与窗口无关）。"""
         from dstools.qt.tunnel.netbridge_join import JoinRoomDialog
         if self._join_dialog is None:
-            self._join_dialog = JoinRoomDialog(self, self.ctx.netbridge_player)
+            self._join_dialog = JoinRoomDialog(self, self.ctx.netbridge_player,
+                                               lambda: self.ctx.platform == Platform.STEAM)
         self._join_dialog.show()
         self._join_dialog.raise_()
         self._join_dialog.activateWindow()

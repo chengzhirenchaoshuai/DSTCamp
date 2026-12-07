@@ -17,10 +17,32 @@ from dstools.shared.server_ports import stable_path_key
 _MAX_BYTES = 2 * 1024 * 1024  # 超过后只留末尾一半大小
 _TRIM_CHECK_LINES = 500  # 每写这么多行检查一次大小
 _lock = threading.Lock()
+_player_count = 0
 
 
 def frpc_log_path(cluster_path: Path) -> Path:
     return cache_dir("frpc_log") / f"{stable_path_key(Path(cluster_path))}.log"
+
+
+def player_bridge_log_path() -> Path:
+    """好友直连玩家侧（「加入房间」）的桥接日志：不属于某个存档，单独一个文件，日志包一并收录。"""
+    return cache_dir("frpc_log") / "netbridge_player.log"
+
+
+def append_player_bridge_log(text: str) -> None:
+    """追加一行玩家桥接日志（调用方带好时间），超过上限时只留末尾；写失败静默忽略。"""
+    global _player_count
+    path = player_bridge_log_path()
+    with _lock:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(text + "\n")
+        except OSError:
+            return
+        _player_count += 1
+        if _player_count % _TRIM_CHECK_LINES == 1:   # 第一次写入时也检查，上次运行可能留下大文件
+            _trim(path)
 
 
 def _trim(path: Path) -> None:
