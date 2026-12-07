@@ -60,6 +60,8 @@ class AppContext(QObject):
         self.release_cluster_mappings = lambda cluster, remote: (lambda: [])
         # 好友直连（房间码）房主侧运行管理（qt/tunnel/netbridge_host.NetbridgeHost），主窗口创建
         self.netbridge_host = None
+        # 好友直连玩家侧「加入房间」的连接（qt/tunnel/netbridge_join.PlayerSession），主窗口创建
+        self.netbridge_player = None
         # 跨页共享的已安装 Mod 元数据快照（图标/路径/解析结果，不含每存档的启用状态）。
         self.mod_catalog = ModCatalogStore()
         # Mod 页尚未保存的启用集合预览，供世界设置页即时显示"来自 Mod"的设置；None 表示按磁盘已保存内容

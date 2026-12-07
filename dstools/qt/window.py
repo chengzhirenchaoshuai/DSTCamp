@@ -221,6 +221,14 @@ class MenuStrip(QWidget):
         about_button.clicked.connect(self._window.show_about_dialog)
         self._buttons["menu.about"] = about_button
         self._layout.addWidget(about_button)
+        # 好友直连玩家入口：不依赖存档和专服，放在菜单条上随时能点；连接中按钮文字随之变化
+        join_button = QPushButton()
+        join_button.setFlat(True)
+        join_button.setFixedHeight(26)
+        join_button.clicked.connect(self._window.show_join_room_dialog)
+        self._join_button = join_button
+        self._layout.addWidget(join_button)
+        self._window.ctx.netbridge_player.changed.connect(self._update_join_text)
         self._layout.addStretch()
         self.setFixedHeight(31)
         theme.changed.connect(self.update)
@@ -238,6 +246,7 @@ class MenuStrip(QWidget):
     def retranslate(self) -> None:
         for key, button in self._buttons.items():
             button.setText(t(key))
+        self._update_join_text()
         self._refresh_action.setText(t("app.refresh"))
         self._clear_cache_action.setText(t("app.clear_cache_dir"))
         self._vcredist_action.setText(t("app.install_vcredist"))
@@ -260,6 +269,11 @@ class MenuStrip(QWidget):
         self._lang_menu.setTitle(t("settings.language_label"))
         self._lang_actions["zh"].setText(t("menu.lang_zh"))
         self._lang_actions["en"].setText(t("menu.lang_en"))
+
+    def _update_join_text(self) -> None:
+        session = self._window.ctx.netbridge_player
+        status = session.status or {}
+        self._join_button.setText(t("netjoin.menu_connected" if status.get("joined") else "menu.join_room"))
 
     def _file_menu(self) -> QMenu:
         menu = FrostedMenu(self)
@@ -791,6 +805,10 @@ class MainWindow(QWidget):
         root.setContentsMargins(2, 2, 2, 2)
         root.setSpacing(0)
         self.titlebar = TitleBar(self)
+        # 好友直连玩家侧连接：菜单条上的「加入房间」按钮要跟随它的状态，所以先于菜单条创建
+        from dstools.qt.tunnel.netbridge_join import PlayerSession
+        ctx.netbridge_player = PlayerSession(self)
+        self._join_dialog = None
         self.menu_strip = MenuStrip(self)
         # 主页签显式比子页签（FONT_SIZE_BASE）大一档，保持"主页签 > 子页签 > 正文"的层级
         self.tabbar = PillTabBar([t(f"tab.{key}") for key in TAB_KEYS], font_size_key="FONT_SIZE_MD", bold=True)
@@ -1029,6 +1047,15 @@ class MainWindow(QWidget):
         from dstools.qt.settings_dialogs import CacheDirDialog
 
         CacheDirDialog(self).exec()
+
+    def show_join_room_dialog(self) -> None:
+        """加入房间弹窗只建一个，关掉后再点就是重新显示（连接在 PlayerSession 里，与窗口无关）。"""
+        from dstools.qt.tunnel.netbridge_join import JoinRoomDialog
+        if self._join_dialog is None:
+            self._join_dialog = JoinRoomDialog(self, self.ctx.netbridge_player)
+        self._join_dialog.show()
+        self._join_dialog.raise_()
+        self._join_dialog.activateWindow()
 
     def show_about_dialog(self) -> None:
         from dstools.qt.settings_dialogs import AboutDialog
