@@ -95,6 +95,8 @@ class HostPanel(QWidget):
         tunnel_row = QHBoxLayout()
         self.tunnel_title = _label(wrap=False)
         self.provider_combo = QComboBox()
+        # 按最长一项定宽：否则下拉列表跟着框宽，「自建节点 · 不占名额（已分配 N 个端口）」被截成省略号
+        self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider_combo.activated.connect(self._on_provider_activated)
         self.migrate_button = dialogs.style_button(QPushButton(), "secondary")
         self.migrate_button.clicked.connect(self._on_migrate)
@@ -105,9 +107,11 @@ class HostPanel(QWidget):
         tunnel_row.addWidget(self.migrate_button)
         tunnel_row.addWidget(self.refresh_button)
         tunnel_row.addStretch(1)
+        body.addSpacing(4)
         body.addLayout(tunnel_row)
         self.desc_label = _label(muted=True)
         body.addWidget(self.desc_label)
+        body.addSpacing(4)
 
         code_row = QHBoxLayout()
         self.code_label = _label(wrap=False)
@@ -119,7 +123,9 @@ class HostPanel(QWidget):
         body.addLayout(code_row)
         self.players_label = _label()
         body.addWidget(self.players_label)
+        # 通用说明跟上面这种隧道的说明隔开，免得连成一大段
         self.hint_label = _label(muted=True)
+        body.addSpacing(10)
         body.addWidget(self.hint_label)
         layout.addWidget(self.body)
 
