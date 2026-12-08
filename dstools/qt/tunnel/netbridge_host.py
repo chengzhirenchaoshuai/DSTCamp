@@ -194,6 +194,9 @@ class NetbridgeHost(QObject):
             ready = bool(proc is not None and getattr(proc, "world_ready", False))
             if ready != run.world_ready:
                 run.world_ready = ready
+                if ready and run.bridge is not None:
+                    # 专服开服时才读 cluster.ini：密码以这一刻为准，变了引擎会给在线玩家补发
+                    run.bridge.set_password(host_setup.server_password(run.cluster))
                 self.changed.emit(key)
 
     def _buffer(self, key: str) -> LogBuffer:
@@ -281,6 +284,7 @@ class NetbridgeHost(QObject):
         try:
             run.bridge = HostBridge(bytes.fromhex(settings["key"]), settings["relay_port"],
                                     host_setup.world_ports(cluster), direct_port=settings["direct_port"],
+                                    password=host_setup.server_password(cluster),
                                     log=self._log_func(cluster),
                                     on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)))
         except OSError as e:

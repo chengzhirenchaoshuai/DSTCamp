@@ -38,12 +38,13 @@ _UNREACHABLE_AFTER = 10.0
 _LOG_LINES = 300
 
 
-def connect_command(code: room_code.RoomCode, listen_ip: str = LISTEN_IP, hide_password: bool = False) -> str:
-    """游戏控制台里粘贴的命令：连本机桥接监听的主世界端口（房间码里主世界端口在前）。"""
-    port = code.world_ports[0]
-    if code.password:
+def connect_command(world_ports, password: str, listen_ip: str = LISTEN_IP, hide_password: bool = False) -> str:
+    """游戏控制台里粘贴的命令：连本机桥接监听的主世界端口（房主下发的世界端口里主世界在前）。
+    世界端口和服务器密码都由房主连上后经 ACK 下发，房间码里没有。"""
+    port = world_ports[0]
+    if password:
         # 按 Lua 字符串转义，密码里有引号或反斜杠时命令也不会断
-        password = "***" if hide_password else code.password.replace("\\", "\\\\").replace('"', '\\"')
+        password = "***" if hide_password else password.replace("\\", "\\\\").replace('"', '\\"')
         return f'c_connect("{listen_ip}", {port}, "{password}")'
     return f'c_connect("{listen_ip}", {port})'
 
@@ -84,9 +85,9 @@ class PlayerSession(QObject):
         self.code, self.status, self.started_at = code, None, time.monotonic()
         self._last_path = None
         self._reset_relay_notes()
-        self._note(f"join relay port {code.relay_port}, worlds {list(code.world_ports)}, listen {LISTEN_IP}")
+        self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
-                              log=self._note,
+                              relay_ip=code.relay_ip, log=self._note,
                               on_status=lambda st: post_to_ui(lambda s: self._on_status(generation, s), st))
         self._bridge = bridge
         self._thread = threading.Thread(target=self._run, args=(bridge, generation), name="netbridge-player", daemon=True)
@@ -128,6 +129,13 @@ class PlayerSession(QObject):
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
         self.log.append(line)
         append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
+
+    def connect_info(self) -> tuple[tuple[int, ...], str] | None:
+        """（界面线程）房主下发的世界端口和服务器密码；还没连上房主时为 None。"""
+        ports = tuple((self.status or {}).get("world_ports") or ())
+        if self._bridge is None or not self.joined or not ports:
+            return None
+        return ports, self._bridge.password
 
     def retry_direct(self) -> bool:
         """手动重试直连：引擎立即重新检测本机 IPv6、清掉退避并重新打洞（走中继期间本来也在自动重试）。"""
@@ -197,7 +205,8 @@ def path_lines(status: dict) -> list[str]:
               oversize=status.get("oversize", 0), max_wire=status.get("max_wire") or "--")]
 
 
-_DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_checksum", "version": "netjoin.err_version"}
+_DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_checksum", "version": "netjoin.err_version",
+                  "old": "netjoin.err_old"}
 
 
 def _label(muted: bool = False, wrap: bool = True) -> QLabel:
@@ -335,9 +344,10 @@ class JoinRoomPanel(QWidget):
             dialogs.show_toast(self.window(), t("netlog.retry_sent"), near=self.retry_button)
 
     def _copy_command(self) -> None:
-        if self.session.code is None:
+        info = self.session.connect_info()
+        if info is None:
             return
-        QGuiApplication.clipboard().setText(connect_command(self.session.code))
+        QGuiApplication.clipboard().setText(connect_command(*info))
         dialogs.show_toast(self.window(), t("netjoin.copied"), near=self.copy_button)
 
     def _launch_game(self) -> None:
@@ -371,12 +381,12 @@ class JoinRoomPanel(QWidget):
         """连接日志窗口顶部的详细状态（每秒取一次）；不含房间码、服务器密码和中继节点地址。"""
         session, status = self.session, self.session.status or {}
         lines = []
-        code = session.code if session.running else None
-        if code is not None:
+        info = session.connect_info()
+        if info is not None:
+            ports, password = info
             elapsed = int(time.monotonic() - session.started_at)
-            lines.append(t("netlog.player_room", worlds=len(code.world_ports),
-                           ports="/".join(map(str, code.world_ports)),
-                           password=t("netlog.password_yes" if code.password else "netlog.password_no"),
+            lines.append(t("netlog.player_room", worlds=len(ports), ports="/".join(map(str, ports)),
+                           password=t("netlog.password_yes" if password else "netlog.password_no"),
                            elapsed=f"{elapsed // 60}:{elapsed % 60:02d}"))
         if status:
             lines.extend(path_lines(status))
@@ -431,11 +441,13 @@ class JoinRoomPanel(QWidget):
         不写房间码、服务器密码和中继节点地址（房间码等同进房凭证）。"""
         session, status = self.session, self.session.status or {}
         lines = [f"好友直连（加入房间）：{self.status_label.text() or t('netjoin.status_idle')}"]
-        code = session.code if session.running else None
+        code, info = (session.code if session.running else None), session.connect_info()
         if code is not None:
             elapsed = int(time.monotonic() - session.started_at)
-            lines.append(f"  房间：{len(code.world_ports)} 个世界（端口 {'/'.join(map(str, code.world_ports))}），"
-                         f"中继端口 {code.relay_port}，{'有' if code.password else '没有'}服务器密码，已连接 {elapsed} 秒")
+            room = (f"{len(info[0])} 个世界（端口 {'/'.join(map(str, info[0]))}），{'有' if info[1] else '没有'}服务器密码，"
+                    if info else "还没连上房主（世界端口、密码由房主下发），")
+            lines.append(f"  房间：{room}中继端口 {code.relay_port}，"
+                         f"{'带兜底 IP' if code.relay_ip else '无兜底 IP'}，已连接 {elapsed} 秒")
         if status:
             def ms(key):
                 return f"{status[key]} ms" if status.get(key) is not None else "--"
@@ -486,7 +498,8 @@ class JoinRoomPanel(QWidget):
         self.code_edit.setReadOnly(running)
         joined = self._joined()
         self.copy_button.setEnabled(running and joined)
-        self.command_label.setText(connect_command(session.code, hide_password=True) if running else "")
+        info = session.connect_info()
+        self.command_label.setText(connect_command(*info, hide_password=True) if info else "")
         self.command_box.setVisible(running)
         self.keep_label.setVisible(running)
         self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)

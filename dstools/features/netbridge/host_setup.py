@@ -11,6 +11,7 @@
 隧道相关函数会联网，必须在工作线程调用。
 """
 
+import ipaddress
 from pathlib import Path
 
 from dstools.features.cluster_config.config_manager import (
@@ -314,9 +315,24 @@ def world_ports(cluster) -> tuple[int, ...]:
     return tuple(ports)
 
 
-def build_room_code(cluster, settings: dict, relay_host: str) -> str:
-    """生成房间码。relay_host 由调用方先解析（发给玩家的尽量是 IP：很多玩家电脑解析不了节点域名）。"""
-    password = get_cluster_option(load_cluster_config(cluster.path), "NETWORK", "cluster_password") or ""
-    code = room_code.RoomCode(relay_host, int(settings["relay_port"]), bytes.fromhex(settings["key"]),
-                              world_ports(cluster), str(password))
-    return room_code.encode(code)
+def server_password(cluster) -> str:
+    """存档的服务器密码（cluster.ini）；读不了时当作没有。房主桥接经 ACK 加密下发给玩家，房间码里不放。"""
+    try:
+        return str(get_cluster_option(load_cluster_config(cluster.path), "NETWORK", "cluster_password") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def room_code_of(settings: dict, relay_ip: str = "") -> room_code.RoomCode:
+    """这个存档当前的房间码内容。relay_ip 是调用方解析好的节点 IPv4（兜底用；解析不了或不是 IPv4 时不带）。
+    只放连上房主必需的：节点域名、中继端口、房间密钥；改密码、改世界端口、节点换 IP 都不影响。"""
+    host = settings["host"]
+    try:
+        fallback = relay_ip if relay_ip != host and ipaddress.ip_address(relay_ip).version == 4 else ""
+    except ValueError:
+        fallback = ""
+    return room_code.RoomCode(host, int(settings["relay_port"]), bytes.fromhex(settings["key"]), fallback)
+
+
+def build_room_code(settings: dict, relay_ip: str = "") -> str:
+    return room_code.encode(room_code_of(settings, relay_ip))

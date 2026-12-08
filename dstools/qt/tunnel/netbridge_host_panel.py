@@ -621,7 +621,8 @@ class HostPanel(QWidget):
 
         def work():
             from dstools.shared.host_resolve import resolve_for_players
-            return host_setup.build_room_code(cluster, settings, resolve_for_players(settings["host"]))
+            # 房间码存节点域名，另带解析出的 IP 兜底（玩家先解析域名，节点换 IP 后旧房间码照用）
+            return host_setup.build_room_code(settings, resolve_for_players(settings["host"]))
 
         def done(code: str) -> None:
             self._codes[key] = code

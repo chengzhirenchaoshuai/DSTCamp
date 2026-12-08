@@ -247,9 +247,12 @@ class HostBridge(_BridgeBase):
     """房主桥接：开服时随专服启动。中继口绑定失败（端口被占用）会在构造时抛 OSError。"""
 
     def __init__(self, key: bytes, relay_port: int, world_ports, *, target_ip: str = "127.0.0.1",
-                 direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None):
+                 direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
+                 password: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.world_ports = tuple(world_ports)
+        self.password = password               # 服务器密码：经 ACK 加密下发，房间码里不放（改了不用重发房间码）
+        self._pending_password: str | None = None
         self.target_ip = target_ip
         self.relay_sock = _udp(socket.AF_INET, ("127.0.0.1", relay_port))
         self.players: dict[int, ps.Link] = {}
@@ -264,8 +267,13 @@ class HostBridge(_BridgeBase):
         return ps.Link(lambda text: self.log(f"{who} {text}"))
 
     def _send_ack(self, link: ps.Link, pid: int) -> None:
-        body = p.encode_endpoint(self.local_addrs if self.direct_sock else [], self.direct_port, self.world_ports)
+        body = p.encode_ack(self.key, self.local_addrs if self.direct_sock else [], self.direct_port,
+                            self.world_ports, self.password)
         self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
+
+    def set_password(self, password: str) -> None:
+        """（任意线程）服务器密码可能变了（重新开服后）：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
+        self._pending_password = password
 
     def _on_addr_changed(self) -> None:
         now = time.monotonic()
@@ -396,6 +404,12 @@ class HostBridge(_BridgeBase):
             self._send_data(link, self.relay_sock, *key, payload)
 
     def _tick(self, now: float) -> None:
+        password, self._pending_password = self._pending_password, None
+        if password is not None and password != self.password:
+            self.password = password
+            self.log("server password changed, resending ACK")
+            for pid, link in self.players.items():
+                self._send_ack(link, pid)
         for pid, link in list(self.players.items()):
             if not link.relay.usable(now) and not link.direct.usable(now):
                 self._drop(pid, "timeout")
@@ -420,14 +434,16 @@ class HostBridge(_BridgeBase):
 
 
 def _resolve_relay(host: str) -> str | None:
-    """中继节点地址：IP 直接用；域名先系统 DNS，失败再问公共 DNS（部分用户解析不了节点域名）。"""
+    """中继节点地址：IP 直接用；域名先系统 DNS，失败再问公共 DNS（部分用户解析不了节点域名）。
+    系统 DNS 给的是 TUN 代理的假 IP（198.18.0.0/15）时不用，改问公共 DNS。"""
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
         pass
-    from dstools.shared.host_resolve import doh_resolve, system_resolve
+    from dstools.shared.host_resolve import _FAKE_IP_NETWORK, doh_resolve, system_resolve
 
-    ips = system_resolve(host) or doh_resolve(host)
+    ips = [ip for ip in system_resolve(host) if ipaddress.ip_address(ip) not in _FAKE_IP_NETWORK]
+    ips = ips or doh_resolve(host)
     return ips[0] if ips else None
 
 
@@ -437,10 +453,12 @@ class PlayerBridge(_BridgeBase):
 
     def __init__(self, key: bytes, relay_host: str, relay_port: int, *, listen_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
-                 resolve=None):
+                 resolve=None, relay_ip: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.player_id = secrets.randbits(32)
         self.relay_host, self.relay_port = relay_host, relay_port
+        self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
+        self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
         self.listen_ip = listen_ip
         self._resolve = resolve or _resolve_relay
         self.link = ps.Link(lambda text: self.log(f"host {text}"))
@@ -456,7 +474,11 @@ class PlayerBridge(_BridgeBase):
         self._resolve_now()
 
     def _resolve_now(self) -> None:
+        """先解析域名（节点换了 IP 也能连上），解析不了再用房间码里的兜底 IP。"""
         ip = self._resolve(self.relay_host)
+        if ip is None and self.relay_ip:
+            self.log(f"cannot resolve relay {self.relay_host}, using fallback IP from room code")
+            ip = self.relay_ip
         if ip is None:
             self.log(f"cannot resolve relay {self.relay_host}")
             self.link.relay.addr = None
@@ -513,9 +535,10 @@ class PlayerBridge(_BridgeBase):
             now = time.monotonic()
             self.link.on_rx(self.link.relay, now, len(data))
             if pkt.ptype == p.ACK:
-                ep = p.decode_endpoint(pkt.body)
+                ep = p.decode_endpoint(pkt.body, self.key)
                 if ep is None:
                     continue
+                self.password = ep.password
                 if not self.joined:
                     self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
                     self.joined = True

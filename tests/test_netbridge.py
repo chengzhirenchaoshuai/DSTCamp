@@ -38,14 +38,26 @@ def test_auth_rejects_forged_and_tampered_packets():
 
 def test_malformed_payloads_return_none():
     """截断或长度不合法的 JOIN/ACK、PING、DATA 载荷返回 None，不抛异常。"""
-    body = p.encode_endpoint(["2408:8256::1", "2408:8459::2"], 11010, [10999, 10998])
-    assert p.decode_endpoint(body).world_ports == (10999, 10998)
-    for cut in (0, 3, 20, len(body) - 1):     # 截在地址中间、端口中间
-        assert p.decode_endpoint(body[:cut]) is None, cut
+    body = p.encode_ack(KEY, ["2408:8256::1", "2408:8459::2"], 11010, [10999, 10998], "饥荒123")
+    assert p.decode_endpoint(body, KEY).world_ports == (10999, 10998)
+    for cut in range(len(body)):              # 截在地址、端口、随机数、密码中间
+        assert p.decode_endpoint(body[:cut], KEY) is None, cut
     too_many = bytes([p.VERSION, p.MAX_ADDRS + 1]) + bytes(16 * (p.MAX_ADDRS + 1)) + bytes(2)
     assert p.decode_endpoint(too_many) is None
     assert p.decode_ping(b"\x00" * 3) is None
     assert p.decode_data(b"\x00") is None
+
+
+def test_ack_password_is_encrypted_per_packet():
+    """服务器密码经中继下发：载荷里看不到明文、每次 ACK 密文不同；密钥不对解不出原密码。"""
+    password = '饥荒"pw\\x'
+    body = p.encode_ack(KEY, [], 11010, [10999], password)
+    assert p.decode_endpoint(body, KEY).password == password
+    assert "饥荒".encode() not in body and b"pw" not in body
+    assert body != p.encode_ack(KEY, [], 11010, [10999], password)
+    wrong = p.decode_endpoint(body, bytes(16))
+    assert wrong is None or wrong.password != password
+    assert p.decode_endpoint(body) is None                # ACK 不能当 JOIN 解
 
 
 def _reason(text):
@@ -58,13 +70,16 @@ def _reason(text):
 
 def test_room_code_tolerates_chat_formatting_and_catches_typos():
     """从聊天软件复制夹带的小写、空格、换行、连字符都能解析；抄错一个字符或复制不全能发现。"""
-    code = rc.RoomCode("frp-use.com", 22351, bytes(range(16)), (10999, 10998), "饥荒123")
+    code = rc.RoomCode("frp-use.com", 22351, bytes(range(16)), "120.253.251.144")
     text = rc.encode(code)
     messy = "  " + text.lower()[:20] + "\n" + text.lower()[20:40] + " - " + text.lower()[40:] + "\r\n"
     assert rc.decode(messy) == code
     assert rc.decode(text[len(rc.PREFIX):]) == code          # 漏了前缀也能认
-    ip_code = rc.RoomCode("120.253.251.144", 15266, bytes(16), (10999,))
+    ip_code = rc.RoomCode("120.253.251.144", 15266, bytes(16))
     assert rc.decode(rc.encode(ip_code)) == ip_code
+    # 兜底 IP 不同仍是同一个房间（节点换 IP 后重新复制的房间码与旧的等价）
+    assert code.same_room(rc.RoomCode("frp-use.com", 22351, bytes(range(16)), "1.2.3.4"))
+    assert not code.same_room(rc.RoomCode("frp-use.com", 22352, bytes(range(16))))
 
     pos = len(rc.PREFIX) + 10
     typo = text[:pos] + ("B" if text[pos] != "B" else "C") + text[pos + 1:]
@@ -75,10 +90,11 @@ def test_room_code_tolerates_chat_formatting_and_catches_typos():
 
 
 def test_room_code_from_newer_version_reports_version():
-    """新版本房主生成的房间码提示"版本"（让用户更新），而不是笼统的"格式不对"。"""
-    raw = bytes([rc.VERSION + 1]) + b"whatever"
-    text = rc.PREFIX + rc.base64.b32encode(raw + rc._check(raw)).decode().rstrip("=")
-    assert _reason(text) == "version"
+    """新版本房主生成的房间码提示"版本"（让用户更新），测试版 v1 旧码提示"旧码"（让房主重新复制）。"""
+    for version, reason in ((rc.VERSION + 1, "version"), (1, "old")):
+        raw = bytes([version]) + b"whatever"
+        text = rc.PREFIX + rc.base64.b32encode(raw + rc._check(raw)).decode().rstrip("=")
+        assert _reason(text) == reason, version
 
 
 def test_stable_ipv6_selection():
@@ -193,7 +209,8 @@ class _Loopback:
         self.stop = False
         threading.Thread(target=self._echo_loop, daemon=True).start()
         key, relay_port = bytes(16), _free_udp_port()
-        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1")
+        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1",
+                                   password="pw1")
         self.player = eng.PlayerBridge(key, "127.0.0.1", relay_port, listen_ip="127.0.0.2",
                                        direct_port=_free_udp_port(), detect=lambda: list(player_addrs))
         self.threads = [threading.Thread(target=b.run, daemon=True) for b in (self.host, self.player)]
@@ -237,10 +254,14 @@ class _Loopback:
 
 
 def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
-    """经中继 JOIN → 升级直连、游戏包往返正常；玩家退出时房主收到 BYE 清掉它。"""
+    """经中继 JOIN → 世界端口和密码经 ACK 下发 → 升级直连、游戏包往返正常；房主改密码后在线玩家收到新密码；
+    玩家退出时房主收到 BYE 清掉它。"""
     lb = _Loopback(["::1"])
     try:
         assert lb.wait(lambda: lb.player.joined, 5)
+        assert lb.player.world_ports == (lb.world,) and lb.player.password == "pw1"
+        lb.host.set_password("pw2")
+        assert lb.wait(lambda: lb.player.password == "pw2", 3)
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
         host_link = next(iter(lb.host.players.values()))
