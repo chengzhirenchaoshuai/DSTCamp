@@ -1,4 +1,5 @@
-"""好友直连玩家侧：客户端模式的「加入好友房间」（完整模式不提供）。
+"""好友直连玩家侧：「加入好友房间」。客户端模式是唯一页面；完整模式在「好友直连」页签点「加入好友房间…」
+打开 JoinRoomDialog（同一个面板，关掉窗口连接照常保持）。
 
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
   切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
@@ -6,6 +7,7 @@
   「连接日志」打开实时日志窗口（详细状态 + 桥接日志）；
   「生成日志包」打包本机客户端日志、好友直连日志和崩溃记录，复制到剪贴板直接发群。
   不依赖存档、专服，没装专服也能用。
+- JoinRoomDialog：完整模式的非模态窗口，只建一次，关闭只是隐藏。
 
 本机监听地址固定用 127.0.0.2：玩家自己开着专服时世界端口已被占（专服绑 0.0.0.0、没有独占绑定，
 桥接绑 127.0.0.1 时未必报错，却可能抢走发给本机专服的包）；127.0.0.2 与专服共存、进服和下洞穴已实测可行。
@@ -150,7 +152,7 @@ def _label(muted: bool = False, wrap: bool = True) -> QLabel:
 
 
 class JoinRoomPanel(QWidget):
-    """客户端模式「加入好友房间」卡片内容。只负责显示和操作 PlayerSession，切页签不断开连接。"""
+    """「加入好友房间」面板（客户端模式页面、完整模式的 JoinRoomDialog 共用）。只负责显示和操作 PlayerSession，切页签不断开连接。"""
 
     def __init__(self, session: PlayerSession, is_steam=lambda: True, parent=None):
         super().__init__(parent)
@@ -406,3 +408,22 @@ class JoinRoomPanel(QWidget):
             if not direct and not status.get("direct_ready"):
                 text += t("netjoin.relay_only")
             self._set_status(text, "SUCCESS")
+
+
+class JoinRoomDialog(dialogs.Dialog):
+    """完整模式的「加入好友房间」窗口：非模态，不挡开服等操作；关掉只是隐藏，连接在 PlayerSession 里照常保持。"""
+
+    def __init__(self, parent, session: PlayerSession, is_steam):
+        super().__init__(parent, t("netjoin.title"), "md")
+        self.setModal(False)
+        self.panel = JoinRoomPanel(session, is_steam)
+        self.body.addWidget(self.panel)
+        self._close = QPushButton(t("dlg.close_btn"))
+        self._close.setAutoDefault(False)          # 输入框回车是「连接」，不能顺带关窗口
+        self._close.clicked.connect(self.close)
+        self.add_footer(right=[self._close])
+
+    def retranslate(self) -> None:
+        self.setWindowTitle(t("netjoin.title"))
+        self._close.setText(t("dlg.close_btn"))
+        self.panel.retranslate()

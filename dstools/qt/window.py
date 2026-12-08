@@ -859,7 +859,7 @@ class MainWindow(QWidget):
         from dstools.qt.tunnel.netbridge_host import NetbridgeHost
         from dstools.qt.tunnel.netbridge_join import PlayerSession
         ctx.netbridge_host = NetbridgeHost(ctx, supervise=not self.client_mode)   # 客户端模式不开服，不用巡检
-        # 好友直连玩家侧连接：只有客户端模式的页面用它（完整模式不提供加入房间，不启动就不占线程）
+        # 好友直连玩家侧连接：不随页面或加入房间窗口创建，切页签、关窗口都不影响
         ctx.netbridge_player = PlayerSession(self)
         self._build_pages()
         self.tabbar.current_changed.connect(self._on_tab_changed)
