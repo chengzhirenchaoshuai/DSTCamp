@@ -64,7 +64,6 @@ _KEY_LOLIA_LAST_NODE = "lolia_last_node_id"
 _KEY_LOLIA_CLIENT_ID = "lolia_oauth_client_id"
 _KEY_LOLIA_MAPPINGS = "lolia_mappings"
 _KEY_NETBRIDGE_HOSTS = "netbridge_hosts"  # {存档路径: 好友直连房主设置}，见 get_netbridge_host
-_KEY_NETBRIDGE_NODES = "netbridge_nodes"  # {隧道类型: 节点 ID}，好友直连牵线隧道选的节点，见 get_netbridge_node
 _KEY_LOBBY_ACCEL_ENABLED = "lobby_accel_enabled"
 _KEY_LOBBY_ACCEL_MIHOMO_PATH = "lobby_accel_mihomo_path"
 _KEY_LOBBY_ACCEL_MIHOMO_SHA256 = "lobby_accel_mihomo_sha256"
@@ -861,7 +860,8 @@ def get_netbridge_host(cluster_path: Path) -> dict | None:
 
     {"enabled": bool, "key": 32 位十六进制房间密钥, "direct_port": 直连端口,
      "provider": 桥接隧道所在穿透（"lolia"/"selfhost"/"sakura"）或 None, "tunnel": 隧道名或 ID, "host": 节点地址,
-     "relay_port": 中继口（= 隧道远程端口）, "node": 节点 ID（自建节点和早期记录为 None）}。
+     "relay_port": 中继口（= 隧道远程端口）, "node": 节点 ID（自建节点和早期记录为 None）,
+     "nodes": {隧道类型: 节点 ID}，这个存档的牵线隧道在 Lolia/樱花上选的节点（关闭后保留，下次开启用）}。
     密钥在关闭后保留，重新开启时房间码不变。"""
     raw = (load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}).get(str(cluster_path))
     if not isinstance(raw, dict):
@@ -870,10 +870,11 @@ def get_netbridge_host(cluster_path: Path) -> dict | None:
         key = str(raw["key"])
         bytes.fromhex(key)
         relay = raw.get("relay_port")
+        nodes = {str(k): int(v) for k, v in (raw.get("nodes") or {}).items() if v is not None}
         return {"enabled": bool(raw.get("enabled")), "key": key, "direct_port": int(raw["direct_port"]),
                 "provider": raw.get("provider") or None, "tunnel": raw.get("tunnel") or None,
                 "host": str(raw.get("host") or ""), "relay_port": int(relay) if relay else None,
-                "node": int(raw["node"]) if raw.get("node") is not None else None}
+                "node": int(raw["node"]) if raw.get("node") is not None else None, "nodes": nodes}
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -898,26 +899,6 @@ def get_netbridge_direct_ports() -> dict[str, int]:
         except (KeyError, TypeError, ValueError):
             continue
     return result
-
-
-def get_netbridge_node(provider: str) -> int | None:
-    """好友直连牵线隧道在这种穿透（"lolia"/"sakura"）上选的节点，与「内网穿透」页游戏映射的节点分开；没选过返回 None。"""
-    raw = (load_settings().get(_KEY_NETBRIDGE_NODES) or {}).get(provider)
-    try:
-        return int(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def set_netbridge_node(provider: str, node_id: int | None) -> None:
-    data = load_settings()
-    nodes = data.get(_KEY_NETBRIDGE_NODES) or {}
-    if node_id is None:
-        nodes.pop(provider, None)
-    else:
-        nodes[provider] = int(node_id)
-    data[_KEY_NETBRIDGE_NODES] = nodes
-    save_settings(data)
 
 
 def get_lolia_client_id() -> str | None:

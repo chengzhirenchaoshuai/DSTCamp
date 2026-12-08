@@ -4,7 +4,7 @@
 - 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
   没开启时选的是"开启时用哪种"，默认跟这个存档的游戏映射同一种（没开游戏映射时按已配置的：Lolia、自建节点、
   樱花依次）；已开启时换一种就是迁移：先建好新隧道，成功后再删旧的（房间码随之改变）。
-  Lolia、樱花的节点在下拉框后面单独选，可以跟游戏映射不同（没选过时沿用「内网穿透」页当前选的节点）；
+  Lolia、樱花的节点在下拉框后面单独选、按存档记，可以跟游戏映射不同（没选过时沿用「内网穿透」页当前选的节点）；
   已开启时换节点就是迁移，房间码随之改变。
 - 开启：确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
 - 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变（换了隧道类型或节点除外）。
@@ -199,9 +199,10 @@ class HostPanel(QWidget):
         self.refresh()
         settings = self._settings()
         bridge = (settings["provider"], settings["tunnel"]) if settings and settings["enabled"] else (None, None)
+        cluster = self._cluster
 
         def work():
-            return {p: host_setup.provider_status(p, bridge[1] if p == bridge[0] else None)
+            return {p: host_setup.provider_status(p, cluster, bridge[1] if p == bridge[0] else None)
                     for p in host_setup.PROVIDERS}
 
         def done(result) -> None:
@@ -365,7 +366,9 @@ class HostPanel(QWidget):
         选择框。只记下来供开启时用；已开启且就是这种隧道时，选了别的节点就迁移过去。
         then：记下节点后接着做的事（开启时还没选节点，选好后继续开启）。"""
         provider = provider or self._selected_provider(self._settings())
-        if provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or self._busy or self._picking:
+        cluster = self._cluster
+        if (provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or cluster is None
+                or self._busy or self._picking):
             return
         current = (self._overview.get(provider) or {}).get("node_id")
         self._set_picking(True)
@@ -377,7 +380,7 @@ class HostPanel(QWidget):
             return sakura_choices(sakura_rows(nodes, level), loads)
 
         def done(choices) -> None:
-            if not self.isVisible():
+            if not self.isVisible() or self._cluster is not cluster:     # 读列表期间切了存档
                 self._set_picking(False)
                 return
             dialog = NodePickerDialog(self.window(), t("netbridge.node_picker_title"), choices, current)
@@ -391,7 +394,7 @@ class HostPanel(QWidget):
                 name = next((c.name for c in choices if c.node_id == node_id), str(node_id))
                 self._switch(provider, node_id=node_id, node_name=name)
                 return
-            app_settings.set_netbridge_node(provider, node_id)
+            host_setup.remember_bridge_node(cluster, provider, node_id)
             self._load_overview(force=True)
             if then is not None:
                 then()
@@ -428,7 +431,7 @@ class HostPanel(QWidget):
             if not lolia_api.is_logged_in():
                 self._goto_tunnel_tab("netbridge.need_lolia_login")
                 return False, None
-            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
+            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider, self._cluster)
             if node_id is None:
                 self._on_pick_node(provider, then=retry)
                 return False, None
@@ -437,7 +440,7 @@ class HostPanel(QWidget):
             if not app_settings.get_sakura_token():
                 self._goto_tunnel_tab("netbridge.need_sakura")
                 return False, None
-            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
+            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider, self._cluster)
             if node_id is None:
                 self._on_pick_node(provider, then=retry)
                 return False, None
@@ -468,7 +471,7 @@ class HostPanel(QWidget):
 
     def _after_bridge_built(self, cluster, provider: str, node_id) -> None:
         if node_id is not None:
-            app_settings.set_netbridge_node(provider, node_id)    # 下次开启（含别的存档）默认用这个节点
+            host_setup.remember_bridge_node(cluster, provider, node_id)    # 关闭后再开启默认用这个节点
         self._codes.pop(str(cluster.path), None)
         self._set_busy(False)
         self.ctx.netbridge_host.restart(cluster)

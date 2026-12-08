@@ -190,9 +190,10 @@ def delete_bridge(cluster, settings: dict, remote: bool = True, keep_config: boo
         delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None, keep_config)
 
 
-def bridge_node_id(provider: str) -> int | None:
-    """好友直连牵线隧道要用的节点：在好友直连页选过就用它，没选过沿用「内网穿透」页当前选的节点。"""
-    chosen = app_settings.get_netbridge_node(provider)
+def bridge_node_id(provider: str, cluster) -> int | None:
+    """这个存档的牵线隧道要用的节点：在好友直连页给这个存档选过就用它，没选过沿用「内网穿透」页当前选的节点。"""
+    settings = app_settings.get_netbridge_host(cluster.path) if cluster is not None else None
+    chosen = (settings or {}).get("nodes", {}).get(provider)
     if chosen is not None:
         return chosen
     if provider == PROVIDER_LOLIA:
@@ -202,18 +203,25 @@ def bridge_node_id(provider: str) -> int | None:
     return None
 
 
-def provider_status(provider: str, tunnel=None) -> dict:
+def remember_bridge_node(cluster, provider: str, node_id: int) -> None:
+    """记下这个存档的牵线隧道在这种穿透上选的节点（存档还没有房主设置时一并建好）。"""
+    settings = ensure_host_settings(cluster)
+    settings["nodes"] = {**settings.get("nodes", {}), provider: int(node_id)}
+    app_settings.set_netbridge_host(cluster.path, settings)
+
+
+def provider_status(provider: str, cluster=None, tunnel=None) -> dict:
     """（工作线程）一种隧道在当前账号/服务器上的情况，供"牵线隧道"下拉框显示：
     {"ready": 能否直接开启, "reason": 不能时的原因, "used"/"max": 已用/上限条数（自建节点 max 为 None，
-    used 是已分配的端口数）, "node_id"/"node_name": 牵线隧道的节点——给了 tunnel（桥接隧道名或 ID）且找得到时
-    是它实际所在的节点，否则是 bridge_node_id() 选的节点}。查询失败时 ready 为 False、reason 为错误。"""
+    used 是已分配的端口数）, "node_id"/"node_name": 这个存档牵线隧道的节点——给了 tunnel（桥接隧道名或 ID）且
+    找得到时是它实际所在的节点，否则是 bridge_node_id() 选的节点}。查询失败时 ready 为 False、reason 为错误。"""
     try:
         if provider == PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
                 return {"ready": False, "reason": t("netbridge.reason_not_logged_in")}
             user, tunnels, nodes = lolia_api.get_user_info(), lolia_api.list_tunnels(), lolia_api.list_nodes()
             bridge = next((x for x in tunnels if tunnel and x.get("name") == tunnel), None)
-            node_id = _int_or_none((bridge or {}).get("node_id")) or bridge_node_id(provider)
+            node_id = _int_or_none((bridge or {}).get("node_id")) or bridge_node_id(provider, cluster)
             node = next((n for n in nodes if str(n.get("id")) == str(node_id)), None)
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("max_tunnel_count") or 0),
@@ -224,7 +232,7 @@ def provider_status(provider: str, tunnel=None) -> dict:
                 return {"ready": False, "reason": t("netbridge.reason_no_token")}
             user, tunnels = sakura_api.get_user_info(token), sakura_api.list_tunnels(token)
             bridge = next((x for x in tunnels if tunnel and str(x.get("id")) == str(tunnel)), None)
-            node_id = (sakura_api.tunnel_node_id(bridge) if bridge else None) or bridge_node_id(provider)
+            node_id = (sakura_api.tunnel_node_id(bridge) if bridge else None) or bridge_node_id(provider, cluster)
             node = sakura_api.list_nodes(token).get(str(node_id)) if node_id is not None else None
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("tunnels") or _SAKURA_FALLBACK_MAX_TUNNELS),
