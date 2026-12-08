@@ -516,7 +516,7 @@ class HostPanel(QWidget):
         self._busy = busy
         self.refresh()
 
-    def _after_bridge_built(self, cluster, provider: str, node_id) -> None:
+    def _after_bridge_built(self, cluster, provider: str, node_id, old: dict | None = None) -> None:
         if node_id is not None:
             host_setup.remember_bridge_node(cluster, provider, node_id)    # 关闭后再开启默认用这个节点
         self._codes.pop(str(cluster.path), None)
@@ -525,6 +525,19 @@ class HostPanel(QWidget):
         self._load_overview(force=True)
         if provider == host_setup.PROVIDER_SELFHOST:
             self.ctx.check_selfhost_firewall(cluster)   # 服务器防火墙没放行桥接端口时提示放行
+        self._remind_if_code_changed(cluster, old)
+
+    def _remind_if_code_changed(self, cluster, old: dict | None) -> None:
+        """房间码真的变了（中继节点、端口或密钥不同；兜底 IP 不算）才提醒，并可一键复制新房间码。
+        第一次开启（以前没有房间码）不提醒；重新开启复用了原隧道时房间码不变，也不打扰。"""
+        new = self._settings()
+        if not old or not old.get("relay_port") or not old.get("host") or not new or not new.get("relay_port"):
+            return
+        if host_setup.room_code_of(old).same_room(host_setup.room_code_of(new)):
+            return
+        self.ctx.netbridge_host.note(cluster, "房间码已变（换了牵线隧道、节点或端口），旧房间码不能再用，需要把新房间码发给好友")
+        if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t("netbridge.code_changed")):
+            self._copy_code()
 
     def _enable(self) -> None:
         cluster = self._cluster
@@ -545,7 +558,7 @@ class HostPanel(QWidget):
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
             self._choice = None
-            self._after_bridge_built(cluster, provider, info.get("node"))
+            self._after_bridge_built(cluster, provider, info.get("node"), old)
             # 关闭期间改选了别的隧道类型：保留着的旧类型隧道删掉（同一种隧道已被复用或迁移，不用管）
             self._delete_old_provider(cluster, old, provider)
 
@@ -575,7 +588,7 @@ class HostPanel(QWidget):
             old = dict(settings)
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
-            self._after_bridge_built(cluster, provider, info.get("node"))
+            self._after_bridge_built(cluster, provider, info.get("node"), old)
             self._delete_old_provider(cluster, old, provider)
 
         def error(exc: Exception) -> None:

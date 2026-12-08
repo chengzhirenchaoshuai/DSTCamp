@@ -202,6 +202,10 @@ class NetbridgeHost(QObject):
     def _buffer(self, key: str) -> LogBuffer:
         return self._logs.setdefault(key, LogBuffer())
 
+    def note(self, cluster, text: str) -> None:
+        """（界面线程）给这个存档的连接日志记一行（同时落盘），如房间码变了。"""
+        self._note(cluster, text)
+
     def _note(self, cluster, text: str) -> None:
         """写一行日志：落盘（日志包收录）并记进内存日志（连接日志窗口）。引擎线程也会调用。"""
         FrpcOutputLog(cluster.path, _LOG_SOURCE).note(text)
