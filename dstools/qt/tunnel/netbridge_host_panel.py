@@ -29,6 +29,10 @@ from dstools.shared import app_settings
 
 # 页面显示时多久刷新一次好友列表（延迟每秒都在变，NetbridgeHost 只在人数变化时发信号）
 _PLAYERS_REFRESH_MS = 2000
+# 牵线隧道一行的最小宽度按这些样例文字量：查询中→查到结果时下拉框和节点按钮不变宽，后面的按钮不左右跳
+_SAMPLE_USED, _SAMPLE_MAX = 10, 10
+_SAMPLE_NODE_NAME = "测" * 9                # 常见节点名（如「[BETA]济南三线PLUS6」）的宽度
+_CONTROL_PADDING = 44                        # 文字以外的边距、下拉箭头（逻辑像素）
 # 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
 _OVERVIEW_TTL_S = 60
 
@@ -137,6 +141,7 @@ class HostPanel(QWidget):
         self._timer.timeout.connect(self.refresh)
         ctx.netbridge_host.changed.connect(self._on_host_changed)
         ctx.cluster_config_saved.connect(self._on_config_saved)
+        theme.changed.connect(self._update_row_widths)
         theme.changed.connect(self.refresh)
         self.retranslate()
 
@@ -157,10 +162,23 @@ class HostPanel(QWidget):
         self.not_server_label.setText(t("netbridge.host_not_server"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
         self.refresh_button.setText(t("netbridge.refresh_quota_btn"))
+        self._update_row_widths()
         self.refresh()
+
+    def _update_row_widths(self) -> None:
+        """按样例文字给下拉框、节点按钮定最小宽度（换语言、换字体后重算）；更长的内容照样撑开。"""
+        # 不算「（已满）」：按它量会空出一大截，用满时撑宽一点即可
+        quota = t("netbridge.quota_used", used=_SAMPLE_USED, max=_SAMPLE_MAX)
+        metrics = self.provider_combo.fontMetrics()
+        combo_text = max((metrics.horizontalAdvance(f"{t(f'netbridge.provider_{p}')} · {quota}")
+                          for p in host_setup.PROVIDERS))
+        self.provider_combo.setMinimumWidth(combo_text + _CONTROL_PADDING)
+        node_text = self.node_button.fontMetrics().horizontalAdvance(t("netbridge.node_btn", node=_SAMPLE_NODE_NAME))
+        self.node_button.setMinimumWidth(node_text + _CONTROL_PADDING)
 
     def showEvent(self, event) -> None:
         self._timer.start()
+        self._update_row_widths()            # 构造时可能还没套上主题字体，显示时按实际字体再量一次
         self._load_overview()
         self.refresh()
         super().showEvent(event)
@@ -257,10 +275,15 @@ class HostPanel(QWidget):
         lines = [t(f"netbridge.desc_{selected}")] if selected else [t("netbridge.desc_none")]
         if status and not status.get("ready") and status.get("reason") and status.get("used") is not None:
             lines.append(status["reason"])
+        # 查询中也显示（不然查完才冒出来，后面的按钮跟着跳）；没登录 / 没 Token 时隐藏
         node_name = status.get("node_name")
-        self.node_button.setText(t("netbridge.node_btn", node=node_name) if node_name else t("netbridge.node_btn_none"))
+        if not status:
+            node_text = t("netbridge.node_btn", node=t("netbridge.quota_loading"))
+        else:
+            node_text = t("netbridge.node_btn", node=node_name) if node_name else t("netbridge.node_btn_none")
+        self.node_button.setText(node_text)
         self.node_button.setVisible(selected in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA)
-                                    and bool(status))
+                                    and (not status or status.get("used") is not None))
         self.node_button.setEnabled(not self._busy and not self._picking)
         self.desc_label.setText("\n".join(lines))
 
@@ -337,9 +360,10 @@ class HostPanel(QWidget):
         self._choice = provider
         self.refresh()
 
-    def _on_pick_node(self, provider: str | None = None) -> None:
+    def _on_pick_node(self, provider: str | None = None, then=None) -> None:
         """选牵线隧道的节点（provider 为空时是下拉框当前那种）：后台读节点列表后弹出与「内网穿透」页相同的
-        选择框。只记下来供开启时用；已开启且就是这种隧道时，选了别的节点就迁移过去。"""
+        选择框。只记下来供开启时用；已开启且就是这种隧道时，选了别的节点就迁移过去。
+        then：记下节点后接着做的事（开启时还没选节点，选好后继续开启）。"""
         provider = provider or self._selected_provider(self._settings())
         if provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or self._busy or self._picking:
             return
@@ -359,7 +383,7 @@ class HostPanel(QWidget):
             dialog = NodePickerDialog(self.window(), t("netbridge.node_picker_title"), choices, current)
             accepted = dialog.exec()
             self._set_picking(False)
-            if not accepted or dialog.result_id is None or dialog.result_id == current:
+            if not accepted or dialog.result_id is None or (dialog.result_id == current and then is None):
                 return
             node_id = dialog.result_id
             settings = self._settings()
@@ -369,6 +393,8 @@ class HostPanel(QWidget):
                 return
             app_settings.set_netbridge_node(provider, node_id)
             self._load_overview(force=True)
+            if then is not None:
+                then()
 
         def error(exc: Exception) -> None:
             self._set_picking(False)
@@ -392,9 +418,9 @@ class HostPanel(QWidget):
         if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t(text_key)):
             self.ctx.goto_tab("sakura")
 
-    def _check_ready(self, provider: str | None, node_id: int | None = None):
+    def _check_ready(self, provider: str | None, node_id: int | None = None, retry=None):
         """开启/迁移前检查这种隧道能不能用：返回 (能用, 节点ID)；不能用时已提示去隧道页处理，
-        还没选节点时打开选节点（选好后再点一次开启）。node_id 为空时用 host_setup.bridge_node_id()。"""
+        还没选节点时打开选节点，选好后调用 retry 重新走一遍。node_id 为空时用 host_setup.bridge_node_id()。"""
         if provider is None:
             self._goto_tunnel_tab("netbridge.need_tunnel")
             return False, None
@@ -404,7 +430,7 @@ class HostPanel(QWidget):
                 return False, None
             node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
             if node_id is None:
-                self._on_pick_node(provider)
+                self._on_pick_node(provider, then=retry)
                 return False, None
             return True, node_id
         if provider == host_setup.PROVIDER_SAKURA:
@@ -413,7 +439,7 @@ class HostPanel(QWidget):
                 return False, None
             node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
             if node_id is None:
-                self._on_pick_node(provider)
+                self._on_pick_node(provider, then=retry)
                 return False, None
             return True, node_id
         if not app_settings.get_selfhost_frp_server():
@@ -455,7 +481,7 @@ class HostPanel(QWidget):
         if cluster is None or self._busy:
             return
         provider = self._selected_provider(self._settings())
-        ok, node_id = self._check_ready(provider)
+        ok, node_id = self._check_ready(provider, retry=self._enable)
         if not ok:
             return
         if not dialogs.ask_yes_no(self.window(), t("netbridge.label"),
@@ -483,7 +509,7 @@ class HostPanel(QWidget):
         if cluster is None or self._busy:
             return
         migrate = node_id is not None
-        ok, node_id = self._check_ready(provider, node_id)
+        ok, node_id = self._check_ready(provider, node_id, retry=None if migrate else lambda: self._switch(provider))
         text = (t("netbridge.migrate_confirm", node=node_name) if migrate
                 else t("netbridge.switch_confirm", where=t(f"netbridge.where_{provider}")))
         if not ok or not dialogs.ask_yes_no(self.window(), t("netbridge.label"), text):
