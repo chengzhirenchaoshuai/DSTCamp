@@ -43,7 +43,7 @@ from dstools.qt.self_update import SelfUpdater, is_update_available
 from dstools.qt.widgets import (
     CheckMenuItem, FrostedMenu, PillTabBar, ThemeMenuItem, TitleButton, resize_border_result,
 )
-from dstools.shared.app_settings import is_client_mode
+from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
     get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_hide_local_saves, get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
@@ -276,6 +276,7 @@ class MenuStrip(QWidget):
         self._lang_menu.setTitle(t("settings.language_label"))
         self._lang_actions["zh"].setText(t("menu.lang_zh"))
         self._lang_actions["en"].setText(t("menu.lang_en"))
+        self._switch_mode_action.setText(self._switch_mode_text())
 
     def _file_menu(self) -> QMenu:
         menu = FrostedMenu(self)
@@ -399,7 +400,15 @@ class MenuStrip(QWidget):
         lite.triggered.connect(lambda checked: self._window.set_lite_mode(bool(checked)))
         menu.addAction(lite)
         self._lite_action = lite
+        menu.addSeparator()
+        switch_mode = QAction(self._switch_mode_text(), self)
+        switch_mode.triggered.connect(self._window.switch_app_mode)
+        menu.addAction(switch_mode)
+        self._switch_mode_action = switch_mode
         return menu
+
+    def _switch_mode_text(self) -> str:
+        return t("app_mode.switch_to_full" if self._window.client_mode else "app_mode.switch_to_client")
 
     def _set_hide_local_saves(self, checked: bool) -> None:
         ctx = self._window.ctx
@@ -1422,9 +1431,18 @@ class MainWindow(QWidget):
             return
         self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self.quit_app()))
 
-    def restart_app(self) -> None:
+    def switch_app_mode(self) -> None:
+        """设置菜单「切换到客户端模式 / 完整模式」：确认后重启生效（窗口按模式装配）。
+        设置要等重启前的确认（未保存改动、停服）都通过后才写，中途取消时模式不变。"""
+        target = APP_MODE_FULL if self.client_mode else APP_MODE_CLIENT
+        text_key = "app_mode.switch_to_full_confirm" if self.client_mode else "app_mode.switch_to_client_confirm"
+        if not dialogs.ask_yes_no(self, t("app_mode.title"), t(text_key)):
+            return
+        self.restart_app(on_confirmed=lambda: set_app_mode(target))
+
+    def restart_app(self, on_confirmed=None) -> None:
         """重启 DSTCamp：有专服在跑时先确认并安全关闭，再启动辅助进程（run_gui.py --restart-helper），
-        等本进程退出、单实例锁释放后重新启动。"""
+        等本进程退出、单实例锁释放后重新启动。on_confirmed 在各项确认都通过、真正开始重启前调用。"""
         if not self._confirm_unsaved():
             return
         running = self.ctx.manager.running()
@@ -1435,8 +1453,12 @@ class MainWindow(QWidget):
                                        t("local.confirm_close_msg", cluster_count=cluster_count,
                                          world_count=world_count)):
                 return
+            if on_confirmed is not None:
+                on_confirmed()
             self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self._spawn_restart_and_quit()))
             return
+        if on_confirmed is not None:
+            on_confirmed()
         self._spawn_restart_and_quit()
 
     def _spawn_restart_and_quit(self) -> None:

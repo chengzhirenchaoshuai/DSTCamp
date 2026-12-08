@@ -52,6 +52,10 @@ STRINGS = {
         "app_mode.client": "只加入朋友的房间",
         "app_mode.client_points": "朋友用 DSTCamp 开了房、发给你房间码时选这个\n界面只留「加入好友房间」：粘贴房间码、连接、启动游戏，其它功能都隐藏",
         "app_mode.note": "之后可以在「设置」菜单里随时切换，切换不会改动任何存档。",
+        "app_mode.switch_to_client": "切换到客户端模式（只加入朋友的房间）…",
+        "app_mode.switch_to_full": "切换到完整模式（开服、管理存档）…",
+        "app_mode.switch_to_client_confirm": "切换到客户端模式后，DSTCamp 会重启，界面只显示「加入好友房间」。\n· 有专服正在运行时会先询问是否停止；\n· 存档、Mod 和各项设置都不会改动，之后可以在「设置」菜单切换回来。\n\n确定切换吗？",
+        "app_mode.switch_to_full_confirm": "切换到完整模式后，DSTCamp 会重启，显示开服、Mod、世界设置、存档管理等全部功能。\n· 正在连接的好友房间会断开，游戏里会掉线。\n\n确定切换吗？",
         # 菜单
         "menu.file": "文件",
         "menu.lang_zh": "中文",
@@ -2398,6 +2402,10 @@ STRINGS = {
         "app_mode.client": "Just join a friend's room",
         "app_mode.client_points": "Choose this when a friend hosts with DSTCamp and sends you a room code\nOnly \"Join a Friend's Room\" is shown: paste the room code, connect and launch the game; everything else is hidden",
         "app_mode.note": "You can switch any time from the Settings menu. Switching doesn't change any saves.",
+        "app_mode.switch_to_client": "Switch to Client Mode (just join friends' rooms)...",
+        "app_mode.switch_to_full": "Switch to Full Mode (host servers, manage saves)...",
+        "app_mode.switch_to_client_confirm": "DSTCamp will restart in client mode and only show \"Join a Friend's Room\".\n· If servers are running, you'll be asked whether to stop them first;\n· Saves, Mods and settings are not changed, and you can switch back from the Settings menu.\n\nSwitch now?",
+        "app_mode.switch_to_full_confirm": "DSTCamp will restart in full mode with hosting, Mods, world settings, save management and everything else.\n· The current connection to your friend's room will be closed, and you'll be disconnected in game.\n\nSwitch now?",
         # 菜单
         "menu.file": "File",
         "menu.lang_zh": "中文",
