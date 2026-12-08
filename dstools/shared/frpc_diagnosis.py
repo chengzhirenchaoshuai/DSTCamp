@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from typing import Iterable
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    """去掉 frpc 输出里的终端颜色代码（如 ESC[1;34m、ESC[0m），纯文本日志框里会显示成方框加 [0m。"""
+    return _ANSI.sub("", text)
+
 _LOGIN_OK = re.compile(r"login to server success")
 # frpc 每次连节点失败都打这一行（启动时和运行中断线重连都是），原文见 frp v0.70.0 client/service.go loopLoginUntilSuccess
 _CONNECT_ERROR = re.compile(r"connect to server error: ")

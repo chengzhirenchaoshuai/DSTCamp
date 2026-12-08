@@ -39,6 +39,9 @@ _FRPC_RETRY_SECONDS = 30      # 桥接 frpc 意外退出后多久自动重试（
 _LOG_SOURCE = "好友直连"
 # 樱花 frpc 的"世界名"：只用于它的日志行标注（日志里显示为"樱花 好友直连"）
 _SAKURA_SHARD = "好友直连"
+# 日志里的隧道名（日志统一中文，不随界面语言变）
+_PROVIDER_LOG_NAMES = {host_setup.PROVIDER_LOLIA: "Lolia", host_setup.PROVIDER_SELFHOST: "自建节点",
+                       host_setup.PROVIDER_SAKURA: "樱花"}
 
 
 class _Run:
@@ -214,7 +217,8 @@ class NetbridgeHost(QObject):
     def _start(self, cluster, settings: dict) -> None:
         key = str(cluster.path)
         run = self._runs[key] = _Run(cluster)
-        self._note(cluster, f"开始启动：{settings['provider'] or '-'} 隧道，中继端口 {settings['relay_port'] or '-'}")
+        provider = _PROVIDER_LOG_NAMES.get(settings["provider"], settings["provider"] or "-")
+        self._note(cluster, f"开始启动：{provider} 隧道，中继端口 {settings['relay_port'] or '-'}")
         if settings["provider"] not in host_setup.PROVIDERS or not settings["relay_port"]:
             self._fail(run, t("netbridge.err_no_tunnel"))
             return
@@ -289,6 +293,7 @@ class NetbridgeHost(QObject):
             token = getattr(proc, "token", "")      # 樱花 frpc 的 Token 不进日志窗口（复制后可能发到群里）
             buffer = self._buffer(key)
             for line in lines:
+                line = frpc_diagnosis.strip_ansi(line)  # frpc 带终端颜色代码，日志框里会显示成「□[0m」
                 buffer.append(f"frpc | {line.replace(token, '<Token>') if token else line}")
             if proc.proc is not None and proc.status == status.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
