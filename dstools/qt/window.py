@@ -858,7 +858,7 @@ class MainWindow(QWidget):
         # 好友直连房主侧：随开服自动拉起，页面构造时就要能查状态，所以先于页面创建
         from dstools.qt.tunnel.netbridge_host import NetbridgeHost
         from dstools.qt.tunnel.netbridge_join import PlayerSession
-        ctx.netbridge_host = NetbridgeHost(ctx)
+        ctx.netbridge_host = NetbridgeHost(ctx, supervise=not self.client_mode)   # 客户端模式不开服，不用巡检
         # 好友直连玩家侧连接：不随「好友直连」页签创建，切页签、页面还没建时都不影响
         ctx.netbridge_player = PlayerSession(self)
         self._build_pages()
@@ -1446,11 +1446,14 @@ class MainWindow(QWidget):
         text_key = "app_mode.switch_to_full_confirm" if self.client_mode else "app_mode.switch_to_client_confirm"
         if not dialogs.ask_yes_no(self, t("app_mode.title"), t(text_key)):
             return
-        self.restart_app(on_confirmed=lambda: set_app_mode(target))
+        previous = APP_MODE_CLIENT if self.client_mode else APP_MODE_FULL
+        # 重启没能拉起时改回原模式：当前窗口还是原模式，下次手动打开也该是它
+        self.restart_app(on_confirmed=lambda: set_app_mode(target), on_failed=lambda: set_app_mode(previous))
 
-    def restart_app(self, on_confirmed=None) -> None:
+    def restart_app(self, on_confirmed=None, on_failed=None) -> None:
         """重启 DSTCamp：有专服在跑时先确认并安全关闭，再启动辅助进程（run_gui.py --restart-helper），
-        等本进程退出、单实例锁释放后重新启动。on_confirmed 在各项确认都通过、真正开始重启前调用。"""
+        等本进程退出、单实例锁释放后重新启动。on_confirmed 在各项确认都通过、真正开始重启前调用；
+        on_failed 在辅助进程没能启动（本进程不退出）时调用。"""
         if not self._confirm_unsaved():
             return
         running = self.ctx.manager.running()
@@ -1463,13 +1466,13 @@ class MainWindow(QWidget):
                 return
             if on_confirmed is not None:
                 on_confirmed()
-            self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self._spawn_restart_and_quit()))
+            self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self._spawn_restart_and_quit(on_failed)))
             return
         if on_confirmed is not None:
             on_confirmed()
-        self._spawn_restart_and_quit()
+        self._spawn_restart_and_quit(on_failed)
 
-    def _spawn_restart_and_quit(self) -> None:
+    def _spawn_restart_and_quit(self, on_failed=None) -> None:
         import subprocess
         import sys
         from pathlib import Path
@@ -1488,6 +1491,8 @@ class MainWindow(QWidget):
             subprocess.Popen([*launcher, "--restart-helper", str(os.getpid()), *original_args], env=env,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
+            if on_failed is not None:
+                on_failed()
             dialogs.show_error(self, t("settings.cache_dir_label"), t("settings.restart_failed", error=str(exc)))
             return
         self.quit_app()

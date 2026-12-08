@@ -67,7 +67,8 @@ def _master_name(cluster) -> str | None:
 class NetbridgeHost(QObject):
     changed = Signal(str)            # 存档路径：状态变了，开服页据此刷新
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, supervise: bool = True):
+        """supervise 为 False（客户端模式）时不开每秒巡检：不会开服，也就不会拉起房主桥接。"""
         super().__init__()
         self.ctx = ctx
         self.frpc = FrpcManager()
@@ -76,7 +77,8 @@ class NetbridgeHost(QObject):
         self._tails: dict[str, deque] = {}   # 各桥接 frpc 最后几行输出，退出时据此给出原因
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(_TICK_MS)
+        if supervise:
+            self._timer.start(_TICK_MS)
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)

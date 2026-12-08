@@ -8,11 +8,11 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from dstools.i18n import t
-from dstools.models import Platform
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.tunnel.netbridge_join import JoinRoomPanel
 from dstools.qt.widgets import Card, VScrollArea, section_card
+from dstools.shared.steam_discovery import find_steam_root_from_registry
 
 
 class ClientPage(Page):
@@ -33,7 +33,9 @@ class ClientPage(Page):
 
         join_card, join_layout = section_card(t("netjoin.title"))
         self._join_heading = join_layout.itemAt(0).widget()
-        self.join = JoinRoomPanel(ctx.netbridge_player, lambda: ctx.platform == Platform.STEAM)
+        # 没有存档栏可切平台（新用户默认记的是 Steam）：按本机是否装了 Steam 决定显示「启动游戏」，
+        # 只装了 WeGame 的朋友只留「复制命令」
+        self.join = JoinRoomPanel(ctx.netbridge_player, lambda: find_steam_root_from_registry() is not None)
         join_layout.addWidget(self.join)
         layout.addWidget(join_card)
 
