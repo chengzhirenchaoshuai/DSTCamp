@@ -190,41 +190,70 @@ def delete_bridge(cluster, settings: dict, remote: bool = True, keep_config: boo
         delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None, keep_config)
 
 
+def bridge_node_id(provider: str) -> int | None:
+    """好友直连牵线隧道要用的节点：在好友直连页选过就用它，没选过沿用「内网穿透」页当前选的节点。"""
+    chosen = app_settings.get_netbridge_node(provider)
+    if chosen is not None:
+        return chosen
+    if provider == PROVIDER_LOLIA:
+        return app_settings.get_lolia_last_node_id()
+    if provider == PROVIDER_SAKURA:
+        return app_settings.get_sakura_last_node_id()
+    return None
+
+
 def provider_status(provider: str, tunnel=None) -> dict:
     """（工作线程）一种隧道在当前账号/服务器上的情况，供"牵线隧道"下拉框显示：
     {"ready": 能否直接开启, "reason": 不能时的原因, "used"/"max": 已用/上限条数（自建节点 max 为 None，
-    used 是已分配的端口数）, "node_id"/"node_name": 隧道页当前选的节点, "bridge_node": 给了 tunnel（桥接隧道
-    名或 ID）时它实际所在的节点（早期设置没记节点，靠它判断要不要迁移）}。查询失败时 ready 为 False、reason 为错误。"""
+    used 是已分配的端口数）, "node_id"/"node_name": 牵线隧道的节点——给了 tunnel（桥接隧道名或 ID）且找得到时
+    是它实际所在的节点，否则是 bridge_node_id() 选的节点}。查询失败时 ready 为 False、reason 为错误。"""
     try:
         if provider == PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
                 return {"ready": False, "reason": t("netbridge.reason_not_logged_in")}
             user, tunnels, nodes = lolia_api.get_user_info(), lolia_api.list_tunnels(), lolia_api.list_nodes()
-            node_id = app_settings.get_lolia_last_node_id()
-            node = next((n for n in nodes if str(n.get("id")) == str(node_id)), None)
             bridge = next((x for x in tunnels if tunnel and x.get("name") == tunnel), None)
+            node_id = _int_or_none((bridge or {}).get("node_id")) or bridge_node_id(provider)
+            node = next((n for n in nodes if str(n.get("id")) == str(node_id)), None)
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("max_tunnel_count") or 0),
-                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
-                    "bridge_node": _int_or_none((bridge or {}).get("node_id"))}
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else "")}
         if provider == PROVIDER_SAKURA:
             token = app_settings.get_sakura_token()
             if not token:
                 return {"ready": False, "reason": t("netbridge.reason_no_token")}
             user, tunnels = sakura_api.get_user_info(token), sakura_api.list_tunnels(token)
-            node_id = app_settings.get_sakura_last_node_id()
-            node = sakura_api.list_nodes(token).get(str(node_id)) if node_id is not None else None
             bridge = next((x for x in tunnels if tunnel and str(x.get("id")) == str(tunnel)), None)
+            node_id = (sakura_api.tunnel_node_id(bridge) if bridge else None) or bridge_node_id(provider)
+            node = sakura_api.list_nodes(token).get(str(node_id)) if node_id is not None else None
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("tunnels") or _SAKURA_FALLBACK_MAX_TUNNELS),
-                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
-                    "bridge_node": sakura_api.tunnel_node_id(bridge) if bridge else None}
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else "")}
         if not app_settings.get_selfhost_frp_server():
             return {"ready": False, "reason": t("netbridge.reason_not_configured")}
         return {"ready": True, "reason": "", "used": len(app_settings.get_all_selfhost_frp_ports()), "max": None,
                 "node_id": None, "node_name": ""}
     except Exception as exc:                      # 网络、接口错误都只影响显示，原样给出原因
         return {"ready": False, "reason": str(exc) or type(exc).__name__}
+
+
+def lolia_node_options() -> tuple[dict, bool]:
+    """（工作线程）选牵线隧道节点用：({节点ID: 节点}（只含支持 UDP 的）, 账号是否已实名)。"""
+    nodes = {int(n["id"]): n for n in lolia_api.list_nodes() if lolia_api.node_supports_udp(n)}
+    return nodes, bool(lolia_api.get_user_info().get("has_kyc"))
+
+
+def sakura_node_options() -> tuple[dict, int, dict]:
+    """（工作线程）选牵线隧道节点用：({节点ID字符串: 节点}, 账号等级, {节点ID: 负载%}（取不到为空））。"""
+    token = app_settings.get_sakura_token()
+    if not token:
+        raise ValueError(t("sakura.token_missing"))
+    user, nodes = sakura_api.get_user_info(token), sakura_api.list_nodes(token)
+    try:
+        loads = sakura_api.get_node_loads(token)
+    except sakura_api.SakuraApiError:
+        loads = {}                                # 负载只是参考信息，取不到不影响选节点
+    return nodes, (user.get("group") or {}).get("level", 0), loads
 
 
 def _int_or_none(value) -> int | None:

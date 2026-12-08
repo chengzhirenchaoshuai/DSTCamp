@@ -4,7 +4,8 @@
 - 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
   没开启时选的是"开启时用哪种"，默认跟这个存档的游戏映射同一种（没开游戏映射时按已配置的：Lolia、自建节点、
   樱花依次）；已开启时换一种就是迁移：先建好新隧道，成功后再删旧的（房间码随之改变）。
-  Lolia、樱花用「内网穿透」页当前选的节点；桥接隧道不在那个节点上时显示「迁到当前节点」。
+  Lolia、樱花的节点在下拉框后面单独选，可以跟游戏映射不同（没选过时沿用「内网穿透」页当前选的节点）；
+  已开启时换节点就是迁移，房间码随之改变。
 - 开启：确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
 - 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变（换了隧道类型或节点除外）。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
@@ -23,6 +24,7 @@ from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
+from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.shared import app_settings
 
 # 页面显示时多久刷新一次好友列表（延迟每秒都在变，NetbridgeHost 只在人数变化时发信号）
@@ -98,13 +100,13 @@ class HostPanel(QWidget):
         # 按最长一项定宽：否则下拉列表跟着框宽，较长的一项会被截成省略号
         self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider_combo.activated.connect(self._on_provider_activated)
-        self.migrate_button = dialogs.style_button(QPushButton(), "secondary")
-        self.migrate_button.clicked.connect(self._on_migrate)
+        self.node_button = dialogs.style_button(QPushButton(), "secondary")
+        self.node_button.clicked.connect(lambda: self._on_pick_node())
         self.refresh_button = dialogs.style_button(QPushButton(), "secondary")
         self.refresh_button.clicked.connect(lambda: self._load_overview(force=True))
         tunnel_row.addWidget(self.tunnel_title)
         tunnel_row.addWidget(self.provider_combo)
-        tunnel_row.addWidget(self.migrate_button)
+        tunnel_row.addWidget(self.node_button)
         tunnel_row.addWidget(self.refresh_button)
         tunnel_row.addStretch(1)
         body.addSpacing(4)
@@ -249,22 +251,16 @@ class HostPanel(QWidget):
                 combo.addItem(text, provider)
             combo.setCurrentIndex(index)
             combo.blockSignals(False)
-        # 说明：这种隧道占什么、节点在哪换；已开启且桥接隧道不在隧道页当前选的节点上时提供迁移
+        # 说明：这种隧道占什么；节点按钮显示牵线隧道的节点（已开启时是它实际所在的节点）
         status = self._overview.get(selected) or {}
         lines = [t(f"netbridge.desc_{selected}")] if selected else [t("netbridge.desc_none")]
-        node_name = status.get("node_name")
-        if node_name:
-            lines.append(t("netbridge.desc_node", node=node_name))
         if status and not status.get("ready") and status.get("reason") and status.get("used") is not None:
             lines.append(status["reason"])
-        bridge_node = (settings.get("node") or status.get("bridge_node")) if enabled else None
-        migrate = (selected != host_setup.PROVIDER_SELFHOST and status.get("node_id") is not None
-                   and bridge_node is not None and int(status["node_id"]) != int(bridge_node))
-        if migrate:
-            lines.append(t("netbridge.desc_node_moved"))
-            self.migrate_button.setText(t("netbridge.migrate_btn", node=node_name))
-        self.migrate_button.setVisible(migrate)
-        self.migrate_button.setEnabled(not self._busy)
+        node_name = status.get("node_name")
+        self.node_button.setText(t("netbridge.node_btn", node=node_name) if node_name else t("netbridge.node_btn_none"))
+        self.node_button.setVisible(selected in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA)
+                                    and bool(status))
+        self.node_button.setEnabled(not self._busy)
         self.desc_label.setText("\n".join(lines))
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
@@ -340,10 +336,42 @@ class HostPanel(QWidget):
         self._choice = provider
         self.refresh()
 
-    def _on_migrate(self) -> None:
-        settings = self._settings()
-        if settings and settings["enabled"]:
-            self._switch(settings["provider"], migrate=True)
+    def _on_pick_node(self, provider: str | None = None) -> None:
+        """选牵线隧道的节点（provider 为空时是下拉框当前那种）：后台读节点列表后弹出与「内网穿透」页相同的
+        选择框。只记下来供开启时用；已开启且就是这种隧道时，选了别的节点就迁移过去。"""
+        provider = provider or self._selected_provider(self._settings())
+        if provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or self._busy:
+            return
+        current = (self._overview.get(provider) or {}).get("node_id")
+        self.node_button.setEnabled(False)
+
+        def work():
+            if provider == host_setup.PROVIDER_LOLIA:
+                return lolia_choices(*host_setup.lolia_node_options())
+            nodes, level, loads = host_setup.sakura_node_options()
+            return sakura_choices(sakura_rows(nodes, level), loads)
+
+        def done(choices) -> None:
+            self.node_button.setEnabled(not self._busy)
+            if not self.isVisible():
+                return
+            dialog = NodePickerDialog(self.window(), t("netbridge.node_picker_title"), choices, current)
+            if not dialog.exec() or dialog.result_id is None or dialog.result_id == current:
+                return
+            node_id = dialog.result_id
+            settings = self._settings()
+            if settings and settings["enabled"] and settings["provider"] == provider:
+                name = next((c.name for c in choices if c.node_id == node_id), str(node_id))
+                self._switch(provider, node_id=node_id, node_name=name)
+                return
+            app_settings.set_netbridge_node(provider, node_id)
+            self._load_overview(force=True)
+
+        def error(exc: Exception) -> None:
+            self.node_button.setEnabled(not self._busy)
+            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.node_load_failed", detail=exc))
+
+        run_async(work, done, error)
 
     # ---- 开启 / 关闭 / 迁移 ----
     def _on_toggle(self) -> None:
@@ -357,8 +385,9 @@ class HostPanel(QWidget):
         if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t(text_key)):
             self.ctx.goto_tab("sakura")
 
-    def _check_ready(self, provider: str | None):
-        """开启/迁移前检查这种隧道能不能用：返回 (能用, 节点ID)；不能用时已提示去隧道页处理。"""
+    def _check_ready(self, provider: str | None, node_id: int | None = None):
+        """开启/迁移前检查这种隧道能不能用：返回 (能用, 节点ID)；不能用时已提示去隧道页处理，
+        还没选节点时打开选节点（选好后再点一次开启）。node_id 为空时用 host_setup.bridge_node_id()。"""
         if provider is None:
             self._goto_tunnel_tab("netbridge.need_tunnel")
             return False, None
@@ -366,15 +395,18 @@ class HostPanel(QWidget):
             if not lolia_api.is_logged_in():
                 self._goto_tunnel_tab("netbridge.need_lolia_login")
                 return False, None
-            node_id = app_settings.get_lolia_last_node_id()
+            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
             if node_id is None:
-                self._goto_tunnel_tab("netbridge.need_lolia_node")
+                self._on_pick_node(provider)
                 return False, None
             return True, node_id
         if provider == host_setup.PROVIDER_SAKURA:
-            node_id = app_settings.get_sakura_last_node_id()
-            if not app_settings.get_sakura_token() or node_id is None:
+            if not app_settings.get_sakura_token():
                 self._goto_tunnel_tab("netbridge.need_sakura")
+                return False, None
+            node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider)
+            if node_id is None:
+                self._on_pick_node(provider)
                 return False, None
             return True, node_id
         if not app_settings.get_selfhost_frp_server():
@@ -401,7 +433,9 @@ class HostPanel(QWidget):
         self._busy = busy
         self.refresh()
 
-    def _after_bridge_built(self, cluster, provider: str) -> None:
+    def _after_bridge_built(self, cluster, provider: str, node_id) -> None:
+        if node_id is not None:
+            app_settings.set_netbridge_node(provider, node_id)    # 下次开启（含别的存档）默认用这个节点
         self._codes.pop(str(cluster.path), None)
         self._set_busy(False)
         self.ctx.netbridge_host.restart(cluster)
@@ -427,7 +461,7 @@ class HostPanel(QWidget):
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
             self._choice = None
-            self._after_bridge_built(cluster, provider)
+            self._after_bridge_built(cluster, provider, info.get("node"))
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
@@ -435,13 +469,15 @@ class HostPanel(QWidget):
 
         run_async(self._prepare_work(cluster, provider, node_id), done, error)
 
-    def _switch(self, provider: str, migrate: bool = False) -> None:
-        """已开启时换隧道类型（或迁到隧道页当前选的节点）：先建新隧道，成功后改设置、重启桥接，再删旧隧道。"""
+    def _switch(self, provider: str, node_id: int | None = None, node_name: str = "") -> None:
+        """已开启时换隧道类型，或（给了 node_id）把同一种隧道迁到这个节点：先建新隧道，成功后改设置、
+        重启桥接，再删旧隧道。"""
         cluster = self._cluster
         if cluster is None or self._busy:
             return
-        ok, node_id = self._check_ready(provider)
-        text = (t("netbridge.migrate_confirm") if migrate
+        migrate = node_id is not None
+        ok, node_id = self._check_ready(provider, node_id)
+        text = (t("netbridge.migrate_confirm", node=node_name) if migrate
                 else t("netbridge.switch_confirm", where=t(f"netbridge.where_{provider}")))
         if not ok or not dialogs.ask_yes_no(self.window(), t("netbridge.label"), text):
             self.refresh()                                  # 下拉框退回当前隧道
@@ -453,7 +489,7 @@ class HostPanel(QWidget):
             old = dict(settings)
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
-            self._after_bridge_built(cluster, provider)
+            self._after_bridge_built(cluster, provider, info.get("node"))
             # 同一种隧道迁移时旧隧道已处理（Lolia 建新删旧，樱花原隧道迁移）；换类型才删旧的。
             # Lolia、自建节点共用一个 frpc 配置文件：新隧道是这两种时配置已写好，清理旧隧道时不能删
             if old["provider"] and old["provider"] != provider:

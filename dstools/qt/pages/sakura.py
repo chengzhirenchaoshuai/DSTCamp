@@ -30,7 +30,7 @@ from dstools.features.local_service.local_save_launch import can_host
 from dstools.qt import dialogs
 from dstools.qt.pages.base import Page
 from dstools.qt.tunnel.lolia_panel import LoliaPanel
-from dstools.qt.tunnel.node_picker import NodeChoice, NodePickerDialog
+from dstools.qt.tunnel.node_picker import NodePickerDialog, sakura_choices, sakura_rows
 from dstools.qt.tunnel.selfhost_panel import SelfHostPanel
 from dstools.qt.tunnel.switch_notice import show_switch_done
 from dstools.qt.theme import theme
@@ -442,7 +442,8 @@ class _SakuraMappingPanel(QWidget):
     def _open_node_picker(self) -> None:
         if not self._node_choices:
             return
-        dialog = NodePickerDialog(self.window(), t("sakura.node_picker_title"), self._build_picker_choices(),
+        dialog = NodePickerDialog(self.window(), t("sakura.node_picker_title"),
+                                  sakura_choices(self._node_choices, self._node_loads),
                                   self._selected_node_id)
         if not dialog.exec() or dialog.result_id is None:
             return
@@ -450,34 +451,6 @@ class _SakuraMappingPanel(QWidget):
         app_settings.set_sakura_last_node_id(dialog.result_id)
         self._update_node_display()
         self._maybe_switch_node(dialog.result_id)
-
-    def _build_picker_choices(self) -> list[NodeChoice]:
-        """按中国大陆 / 海外及港澳台分组（_node_choices 已按 node_sort_key 排好），卡片上补充实时负载、
-        "可穿透公开游戏"和高负载标记，悬停显示节点说明。"""
-        mainland_count = sum(1 for _nid, node, _ok in self._node_choices if sakura_frp.node_is_mainland(node))
-        overseas_count = len(self._node_choices) - mainland_count
-        choices = []
-        for node_id, node, eligible in self._node_choices:
-            load = self._node_loads.get(node_id)
-            detail = self._node_tag(node)
-            if load is not None:
-                detail = t("sakura.node_tag_load", tag=detail, load=f"{load:.0f}%")
-            badges = []
-            if sakura_frp.node_allows_public_game(node):
-                badges.append((t("sakura.node_public_game"), "SUCCESS"))
-            if load is not None and round(load) >= 80:  # 与卡片上显示的整数一致
-                badges.append((t("sakura.node_high_load"), "ERROR"))
-            group = (t("sakura.node_group_mainland", count=mainland_count) if sakura_frp.node_is_mainland(node)
-                     else t("sakura.node_group_overseas", count=overseas_count))
-            # 官方说明用 " | " 分隔多条提示，悬停时分行显示
-            tooltip = "\n".join(p.strip() for p in str(node.get("description") or "").split("|") if p.strip())
-            choices.append(NodeChoice(node_id, str(node.get("name", node_id)), detail, eligible,
-                                      group=group, badges=badges, tooltip=tooltip))
-        return choices
-
-    @staticmethod
-    def _node_tag(node: dict) -> str:
-        return t("sakura.node_tag_free") if node.get("vip", 0) == 0 else t("sakura.node_tag_vip", level=node.get("vip"))
 
     def _update_node_display(self) -> None:
         node = self._nodes.get(str(self._selected_node_id), {}) if self._selected_node_id else {}
@@ -632,13 +605,7 @@ class _SakuraMappingPanel(QWidget):
         self._render_account_info(group.get("name", "--"), f"{remaining / (1024 ** 3):.2f} GiB",
                                    user_info.get("speed") or "--", f"{self._tunnel_count}/{self._max_tunnels}")
 
-        self._node_choices = []
-        for node_id_str, node in nodes.items():
-            if not sakura_frp.node_supports_udp(node) or not sakura_frp.node_accepts_new_tunnel(node):
-                continue
-            eligible = node.get("vip", 0) <= self._my_group_level
-            self._node_choices.append((int(node_id_str), node, eligible))
-        self._node_choices.sort(key=lambda item: sakura_frp.node_sort_key(item[1], item[2]))
+        self._node_choices = sakura_rows(nodes, self._my_group_level)
 
         last_node_id = app_settings.get_sakura_last_node_id()
         eligible_ids = [nid for nid, _n, ok in self._node_choices if ok]

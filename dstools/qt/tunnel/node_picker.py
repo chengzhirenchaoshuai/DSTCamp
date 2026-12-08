@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
+from dstools.features.lolia import api as lolia_api
+from dstools.features.sakura import api as sakura_api
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
@@ -25,6 +27,73 @@ class NodeChoice:
     group: str = ""          # 分组标题（含数量），为空不分组
     badges: list[tuple[str, str]] = field(default_factory=list)  # [(文字, 调色板颜色键)]
     tooltip: str = ""        # 悬停提示（节点备注）
+
+
+def lolia_choices(nodes: dict, has_kyc: bool) -> list[NodeChoice]:
+    """Lolia 节点卡片：按地区分组、组内按名称固定排序（features/lolia/api.py 的 node_sort_key），
+    卡片上补充流量倍率、高负载标记，悬停显示节点备注。nodes 为 {节点ID: 节点}（只含支持 UDP 的）。"""
+    rows = []
+    for node_id, node in nodes.items():
+        eligible = has_kyc or not node.get("need_kyc")
+        rows.append((lolia_api.node_sort_key(node, eligible), node_id, node, eligible))
+    rows.sort(key=lambda r: r[0])
+    counts = {}
+    for _key, _nid, node, _ok in rows:
+        region = lolia_api.node_region(node)
+        counts[region] = counts.get(region, 0) + 1
+    choices = []
+    for _key, node_id, node, eligible in rows:
+        load = node.get("load")
+        detail = t("lolia.node_tag", bandwidth=node.get("bandwidth", "--"),
+                   load=f"{load:.0f}%" if isinstance(load, (int, float)) else "--")
+        if not eligible:
+            detail += " · " + t("lolia.node_tag_kyc")  # 已实名时大陆节点全都需要实名，不再逐个标注
+        badges = []
+        ratio = node.get("traffic_ratio")
+        if isinstance(ratio, (int, float)) and ratio != 1:
+            # 倍率 >1 更费流量（流量要靠签到获取），<1 更省
+            badges.append((t("lolia.node_ratio", ratio=f"{ratio:g}"), "ERROR" if ratio > 1 else "SUCCESS"))
+        if isinstance(load, (int, float)) and load >= 80:
+            badges.append((t("lolia.node_high_load"), "ERROR"))
+        region = lolia_api.node_region(node)
+        group = t("lolia.node_group", name=t(f"lolia.region_{region}"), count=counts[region])
+        choices.append(NodeChoice(node_id, str(node.get("name", node_id)), detail, eligible,
+                                  group=group, badges=badges, tooltip=str(node.get("remark") or "")))
+    return choices
+
+
+def sakura_rows(nodes: dict, level: int) -> list[tuple[int, dict, bool]]:
+    """樱花可选节点 [(节点ID, 节点, 等级够不够)]：只留支持 UDP、能新建隧道的，按 node_sort_key 排好。"""
+    rows = [(int(node_id), node, node.get("vip", 0) <= level) for node_id, node in nodes.items()
+            if sakura_api.node_supports_udp(node) and sakura_api.node_accepts_new_tunnel(node)]
+    rows.sort(key=lambda item: sakura_api.node_sort_key(item[1], item[2]))
+    return rows
+
+
+def sakura_choices(rows: list, loads: dict) -> list[NodeChoice]:
+    """樱花节点卡片：按中国大陆 / 海外及港澳台分组（rows 来自 sakura_rows），卡片上补充实时负载、
+    "可穿透公开游戏"和高负载标记，悬停显示节点说明。"""
+    mainland_count = sum(1 for _nid, node, _ok in rows if sakura_api.node_is_mainland(node))
+    overseas_count = len(rows) - mainland_count
+    choices = []
+    for node_id, node, eligible in rows:
+        load = loads.get(node_id)
+        detail = (t("sakura.node_tag_free") if node.get("vip", 0) == 0
+                  else t("sakura.node_tag_vip", level=node.get("vip")))
+        if load is not None:
+            detail = t("sakura.node_tag_load", tag=detail, load=f"{load:.0f}%")
+        badges = []
+        if sakura_api.node_allows_public_game(node):
+            badges.append((t("sakura.node_public_game"), "SUCCESS"))
+        if load is not None and round(load) >= 80:  # 与卡片上显示的整数一致
+            badges.append((t("sakura.node_high_load"), "ERROR"))
+        group = (t("sakura.node_group_mainland", count=mainland_count) if sakura_api.node_is_mainland(node)
+                 else t("sakura.node_group_overseas", count=overseas_count))
+        # 官方说明用 " | " 分隔多条提示，悬停时分行显示
+        tooltip = "\n".join(p.strip() for p in str(node.get("description") or "").split("|") if p.strip())
+        choices.append(NodeChoice(node_id, str(node.get("name", node_id)), detail, eligible,
+                                  group=group, badges=badges, tooltip=tooltip))
+    return choices
 
 
 class _NodeCard(QPushButton):
