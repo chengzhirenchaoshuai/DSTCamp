@@ -11,6 +11,7 @@ import datetime as _dt
 import threading
 from pathlib import Path
 
+from dstools.shared.frpc_diagnosis import strip_ansi
 from dstools.shared.resource_paths import cache_dir
 from dstools.shared.server_ports import stable_path_key
 
@@ -97,7 +98,8 @@ class FrpcOutputLog:
         self._mark("frpc 已启动")
 
     def line(self, text: str) -> None:
-        self._append(f"[{self.source}] {text}\n")
+        # frpc 输出带终端颜色代码，落盘前去掉，否则日志包里是「□[0m□[1;34m」
+        self._append(f"[{self.source}] {strip_ansi(text)}\n")
 
     def exited(self, code: int | None) -> None:
         self._mark(f"frpc 已退出（退出码 {code}）")
