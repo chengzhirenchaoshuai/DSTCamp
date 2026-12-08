@@ -192,7 +192,8 @@ class JoinRoomPanel(QWidget):
         # 标题行：（嵌入页面时）「加入好友房间」+ 当前状态
         header = QHBoxLayout()
         header.setSpacing(10)
-        self.heading = QLabel()
+        # 先挂到面板下再设可见：没有父控件的控件 setVisible(True) 会先当独立小窗口弹出来，启动时一闪而过
+        self.heading = QLabel(self)
         self.heading.setProperty("heading", True)
         self.heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
         self.heading.setVisible(embedded)

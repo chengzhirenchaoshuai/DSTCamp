@@ -98,7 +98,8 @@ class ConnectionLogView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(dialogs.DIALOG_SPACING)
-        self.headline_label = QLabel()
+        # 先挂到控件下再设可见：没有父控件时 setVisible(True) 会先当独立小窗口闪一下
+        self.headline_label = QLabel(self)
         self.headline_label.setWordWrap(True)
         self.headline_label.setFont(theme.font("FONT_SIZE_MD", bold=True))
         self.headline_label.setVisible(headline is not None)

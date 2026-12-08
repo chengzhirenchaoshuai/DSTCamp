@@ -8,15 +8,32 @@ from _harness import run  # noqa: E402
 
 
 def test_client_mode_builds_only_join_page():
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QApplication, QWidget
 
     from dstools.qt.app import create_window
     from dstools.shared import app_settings
 
+    class ShownWindows(QObject):
+        """记录显示出来的顶层窗口：控件没挂父控件就 setVisible(True) 会当独立小窗口闪一下。"""
+        def __init__(self):
+            super().__init__()
+            self.names = []
+
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                self.names.append(type(obj).__name__)
+            return False
+
     app = QApplication.instance() or QApplication([])
     app_settings.set_app_mode(app_settings.APP_MODE_CLIENT)
+    shown = ShownWindows()
+    app.installEventFilter(shown)
     window = create_window(app)
+    app.removeEventFilter(shown)
     try:
+        # 主窗口构造完才 show()，构造期间不能有任何窗口弹出来（启动时一闪而过的小窗口）
+        assert shown.names == [], shown.names
         # 本地服务器页、内网穿透页在完整模式下启动就建（带专服 / frpc 监督），客户端模式不能建
         assert set(window.pages) == {"client"}, set(window.pages)
         assert window.tabbar.isHidden() and window.cluster_bar.isHidden()
