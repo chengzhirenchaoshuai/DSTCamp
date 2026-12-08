@@ -237,6 +237,9 @@ class MenuStrip(QWidget):
         """客户端模式：「文件」菜单（刷新、清理缓存、运行库）和设置里开服相关的项都用不到，隐藏；
         保留语言、关闭时最小化到托盘。隐藏项两侧的分隔线由菜单自动合并。"""
         self._buttons["menu.file"].setVisible(False)
+        # 「刷新全部」的 F5 登记在整个窗口上，菜单隐藏后照样能按，要一并停用
+        self._window.removeAction(self._refresh_action)
+        self._refresh_action.setEnabled(False)
         for action in (self._scenario_action, self._klei_root_action, self._hide_local_action,
                        self._defender_action, self._cache_dir_action, self._public_host_action,
                        self._use_ip_action, self._lite_action):

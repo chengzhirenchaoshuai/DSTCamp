@@ -21,6 +21,7 @@ def test_client_mode_builds_only_join_page():
         assert set(window.pages) == {"client"}, set(window.pages)
         assert window.tabbar.isHidden() and window.cluster_bar.isHidden()
         assert window.menu_strip._buttons["menu.file"].isHidden()
+        assert window.menu_strip._refresh_action not in window.actions()   # F5 不再刷新存档列表
         window.goto_tab("sakura")                    # 其它模块请求跳页签时静默忽略，不建页
         assert set(window.pages) == {"client"}
     finally:
