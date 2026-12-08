@@ -135,7 +135,6 @@ class RoomMembersView(Card):
         total = len(players) if total is None else max(total, len(players))
         self.title.setText(t("netroom.members", n=total + 1))
         self.rename_button.setText(t("netjoin.rename_me_btn"))
-        self.rename_button.setToolTip(t("netjoin.rename_me_tip"))
         self.host_row.avatar.set_text(host_name or "?")
         self.host_row.name_label.setText(host_name or t("netroom.unnamed_host"))
         self.host_row.sub_label.setText(host_sub)

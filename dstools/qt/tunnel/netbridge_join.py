@@ -407,7 +407,6 @@ class JoinRoomPanel(QWidget):
         self.room_label.setText(t("netjoin.room_label"))
         self.name_title.setText(t("netjoin.my_name"))
         self.name_button.setText(t("netjoin.rename_me_btn"))
-        self.name_button.setToolTip(t("netjoin.rename_me_tip"))
         self._show_my_name()
         self.rename_button.setText(t("netjoin.rename_btn"))
         self.delete_button.setText(t("netjoin.delete_btn"))
