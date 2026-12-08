@@ -67,6 +67,7 @@ _KEY_LOLIA_LAST_NODE = "lolia_last_node_id"
 _KEY_LOLIA_CLIENT_ID = "lolia_oauth_client_id"
 _KEY_LOLIA_MAPPINGS = "lolia_mappings"
 _KEY_NETBRIDGE_HOSTS = "netbridge_hosts"  # {存档路径: 好友直连房主设置}，见 get_netbridge_host
+_KEY_NETBRIDGE_RECENT_ROOMS = "netbridge_recent_rooms"  # 好友直连玩家侧连上过的房间，见 features/netbridge/recent_rooms
 _KEY_LOBBY_ACCEL_ENABLED = "lobby_accel_enabled"
 _KEY_LOBBY_ACCEL_MIHOMO_PATH = "lobby_accel_mihomo_path"
 _KEY_LOBBY_ACCEL_MIHOMO_SHA256 = "lobby_accel_mihomo_sha256"
@@ -910,6 +911,21 @@ def set_netbridge_host(cluster_path: Path, value: dict | None) -> None:
     else:
         hosts[str(cluster_path)] = dict(value)
     data[_KEY_NETBRIDGE_HOSTS] = hosts
+    save_settings(data)
+
+
+def get_netbridge_recent_rooms() -> list:
+    """「加入好友房间」的最近房间原始列表（校验、排序由 recent_rooms.load 负责）。"""
+    raw = load_settings().get(_KEY_NETBRIDGE_RECENT_ROOMS)
+    return raw if isinstance(raw, list) else []
+
+
+def set_netbridge_recent_rooms(rooms: list) -> None:
+    data = load_settings()
+    if rooms:
+        data[_KEY_NETBRIDGE_RECENT_ROOMS] = list(rooms)
+    else:
+        data.pop(_KEY_NETBRIDGE_RECENT_ROOMS, None)
     save_settings(data)
 
 

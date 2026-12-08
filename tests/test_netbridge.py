@@ -97,6 +97,23 @@ def test_room_code_from_newer_version_reports_version():
         assert _reason(text) == reason, version
 
 
+def test_recent_rooms_merge_same_room_and_limit():
+    from dstools.features.netbridge import recent_rooms as rr
+    key = rc.new_key()
+    old = rc.encode(rc.RoomCode("node.example.com", 16000, key, "1.2.3.4"))
+    new = rc.encode(rc.RoomCode("node.example.com", 16000, key, "5.6.7.8"))   # 房主重新复制：兜底 IP 变了
+    rooms = rr.remember([], old, "老王的档", 100)
+    rooms = rr.remember(rooms, new, "", 200)
+    assert len(rooms) == 1 and rooms[0]["code"] == new and rooms[0]["alias"] == "老王的档"
+    for i in range(rr.MAX_ROOMS + 2):
+        rooms = rr.remember(rooms, rc.encode(rc.RoomCode("node.example.com", 17000 + i, rc.new_key())), "", 300 + i)
+    assert len(rooms) == rr.MAX_ROOMS and rr.find(rooms, rc.decode(new)) == -1   # 最旧的被挤掉
+    assert len({r["alias"] for r in rooms}) == rr.MAX_ROOMS                     # 默认备注不重名
+    junk = [{"code": "DST-坏的", "alias": "x", "last": 1}, rooms[1], rooms[0], dict(rooms[0], last=0)]
+    loaded = rr.load(junk)
+    assert [r["code"] for r in loaded] == [rooms[0]["code"], rooms[1]["code"]]   # 去掉坏码和重复，按时间排
+
+
 def test_stable_ipv6_selection():
     """只留稳定全局地址；默认出口网卡优先，同网卡内路由通告地址排在 DHCPv6 前（数据仿照实测）。"""
     RA, DHCP, LINK, RAND = ip6.PREFIX_ROUTER_ADVERTISEMENT, ip6.PREFIX_DHCP, ip6.SUFFIX_LINK_LAYER, ip6.SUFFIX_RANDOM

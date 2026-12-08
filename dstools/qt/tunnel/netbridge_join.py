@@ -19,10 +19,10 @@ import time
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
-from dstools.features.netbridge import path_state, room_code
+from dstools.features.netbridge import path_state, recent_rooms, room_code
 from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
 from dstools.qt import dialogs
@@ -30,6 +30,8 @@ from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
                                              open_log_dialog, path_tag, trying_notice_due, trying_text)
+from dstools.qt.widgets import Card
+from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_recent_rooms
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -246,23 +248,58 @@ class JoinRoomPanel(QWidget):
         self.intro_label = _label(muted=True)
         layout.addWidget(self.intro_label)
 
-        code_row = QHBoxLayout()
+        # 最近房间：连上过的房间按备注列出，选中后点「连接」/「切换」；最后一项是「新房间」（显示房间码输入行）
+        self._rooms: list[dict] = recent_rooms.load(get_netbridge_recent_rooms())
+        self._pending: tuple[room_code.RoomCode, str, str] | None = None   # 这次连接的（房间码, 原文, 新备注）
+        self.room_box = QWidget(self)
+        room_row = QHBoxLayout(self.room_box)
+        room_row.setContentsMargins(0, 0, 0, 0)
+        room_row.setSpacing(8)
+        self.room_label = _label(wrap=False)
+        self.room_combo = QComboBox()
+        self.room_combo.setFont(theme.font("FONT_SIZE_BASE"))
+        self.room_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.room_combo.setMinimumContentsLength(16)
+        self.room_combo.currentIndexChanged.connect(self._on_room_changed)
+        self.rename_button = dialogs.style_button(QPushButton(), "secondary")
+        self.rename_button.clicked.connect(self._rename_room)
+        self.delete_button = dialogs.style_button(QPushButton(), "secondary")
+        self.delete_button.clicked.connect(self._delete_room)
+        room_row.addWidget(self.room_label)
+        room_row.addWidget(self.room_combo, 1)
+        room_row.addWidget(self.rename_button)
+        room_row.addWidget(self.delete_button)
+        layout.addWidget(self.room_box)
+
+        # 新房间：粘贴房间码 + 可选备注（连上后存进最近房间，之后在下拉框里按备注选，不再显示长长的房间码）
+        self.code_box = QWidget(self)
+        code_row = QHBoxLayout(self.code_box)
+        code_row.setContentsMargins(0, 0, 0, 0)
+        code_row.setSpacing(8)
         self.code_edit = QLineEdit()
         self.code_edit.setPlaceholderText(room_code.PREFIX + "…")
         self.code_edit.returnPressed.connect(self._on_connect)
-        self.connect_button = QPushButton()
-        self.connect_button.clicked.connect(self._on_connect)
+        self.code_edit.textChanged.connect(lambda _text: self._refresh())
+        self.alias_edit = QLineEdit()
+        self.alias_edit.setMaxLength(recent_rooms.MAX_ALIAS)
+        self.alias_edit.setFixedWidth(160)
+        self.alias_edit.returnPressed.connect(self._on_connect)
         code_row.addWidget(self.code_edit, 1)
-        code_row.addWidget(self.connect_button)
-        layout.addLayout(code_row)
+        code_row.addWidget(self.alias_edit)
+        layout.addWidget(self.code_box)
+        self.connect_button = QPushButton()
+        self.connect_button.setMinimumWidth(88)
+        self.connect_button.clicked.connect(self._on_connect)
+        self._room_row, self._code_row = room_row, code_row
         self.error = _label()
         self.error.hide()
         layout.addWidget(self.error)
 
-        # 命令一行只在连接后显示：没连接时按钮点不了，空占一行
-        self.command_box = QWidget()
+        # 命令一行只在连接后显示：没连接时按钮点不了，空占一行。命令本身不显示（很长），只说一句已就绪，
+        # 悬停看命令（密码打码），点「复制命令」复制完整的
+        self.command_box = Card(alpha=110, fill_key="CARD_BG", radius=10)
         command_row = QHBoxLayout(self.command_box)
-        command_row.setContentsMargins(0, 0, 0, 0)
+        command_row.setContentsMargins(12, 6, 8, 6)
         self.command_label = _label(wrap=False)
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
@@ -297,11 +334,18 @@ class JoinRoomPanel(QWidget):
 
         session.changed.connect(self._refresh)
         theme.changed.connect(self._refresh)
+        self._rebuild_rooms(0)
         self.retranslate()
 
     def retranslate(self) -> None:
         self.heading.setText(t("netjoin.title"))
         self.intro_label.setText(t("netjoin.intro"))
+        self.room_label.setText(t("netjoin.room_label"))
+        self.rename_button.setText(t("netjoin.rename_btn"))
+        self.delete_button.setText(t("netjoin.delete_btn"))
+        self.alias_edit.setPlaceholderText(t("netjoin.alias_placeholder"))
+        self.alias_edit.setToolTip(t("netjoin.alias_tip"))
+        self._rebuild_rooms(self.room_combo.currentIndex())   # 「新房间」一项和时间文字随语言变
         self.copy_button.setText(t("netjoin.copy_btn"))
         self.launch_button.setText(t("netjoin.launch_btn"))
         self.retry_button.setText(t("netlog.retry_btn"))
@@ -318,13 +362,14 @@ class JoinRoomPanel(QWidget):
 
     # ---- 操作 ----
     def _on_connect(self) -> None:
-        if self.session.running:
+        room = self._selected_room()
+        text = room["code"] if room else self.code_edit.text().strip()
+        if self.session.running and (not text or self._is_current(text)):
             if self._joined() and not dialogs.ask_yes_no(self.window(), t("netjoin.title"),
                                                          t("netjoin.disconnect_confirm")):
                 return
             self.session.stop()
             return
-        text = self.code_edit.text().strip()
         if not text:
             self._show_error(t("netjoin.err_empty"))
             return
@@ -333,11 +378,102 @@ class JoinRoomPanel(QWidget):
         except room_code.RoomCodeError as e:
             self._show_error(t(_DECODE_ERRORS.get(e.reason, "netjoin.err_format")))
             return
+        # 新粘贴的房间码已在最近房间里：直接当那个房间（备注填了就用新的）
+        if room is None and (index := recent_rooms.find(self._rooms, code)) >= 0:
+            room = self._rooms[index]
+        if self.session.running and self._joined():
+            name = room["alias"] if room else (self.alias_edit.text().strip() or t("netjoin.room_new_short"))
+            if not dialogs.ask_yes_no(self.window(), t("netjoin.title"), t("netjoin.switch_confirm", name=name)):
+                return
         self._show_error("")
+        alias = "" if self._selected_room() else self.alias_edit.text()   # 选的已存房间：保留原备注
         try:
             self.session.start(code)
         except OSError as e:
             self._show_error(str(e))
+            return
+        self._pending = (code, text, alias)
+
+    def _is_current(self, text: str) -> bool:
+        """text 是不是正在连接的那个房间。"""
+        current = self.session.code if self.session.running else None
+        if current is None:
+            return False
+        try:
+            return room_code.decode(text).same_room(current)
+        except room_code.RoomCodeError:
+            return False
+
+    # ---- 最近房间 ----
+    def _selected_room(self) -> dict | None:
+        index = self.room_combo.currentData()
+        return self._rooms[index] if isinstance(index, int) and 0 <= index < len(self._rooms) else None
+
+    def _room_text(self, room: dict) -> str:
+        current = "● " if self._is_current(room["code"]) else ""
+        when = time.strftime("%m-%d %H:%M", time.localtime(room["last"])) if room["last"] else "--"
+        return t("netjoin.room_item", current=current, alias=room["alias"], when=when)
+
+    def _rebuild_rooms(self, select: int) -> None:
+        """按 self._rooms 重填下拉框并选中第 select 项（超出范围选「新房间」）。"""
+        combo = self.room_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for index, room in enumerate(self._rooms):
+            combo.addItem(self._room_text(room), index)
+        combo.addItem(t("netjoin.room_new"), -1)
+        combo.setCurrentIndex(select if 0 <= select < len(self._rooms) else len(self._rooms))
+        combo.blockSignals(False)
+        self._on_room_changed()
+
+    def _save_rooms(self, rooms: list[dict], select: int) -> None:
+        self._rooms = rooms
+        set_netbridge_recent_rooms(rooms)
+        self._rebuild_rooms(select)
+
+    def _on_room_changed(self, _index: int = -1) -> None:
+        """选了已存的房间：隐藏房间码输入行；选「新房间」或还没有存过：显示输入行。连接按钮跟着放到显示的那一行末尾。"""
+        has_rooms = bool(self._rooms)
+        new_room = self._selected_room() is None
+        self.room_box.setVisible(has_rooms)
+        self.rename_button.setVisible(not new_room)
+        self.delete_button.setVisible(not new_room)
+        self.code_box.setVisible(new_room)
+        row = self._code_row if new_room else self._room_row
+        if self.connect_button.parentWidget() is not (self.code_box if new_room else self.room_box):
+            row.addWidget(self.connect_button)
+        if new_room and has_rooms and self.isVisible():
+            self.code_edit.setFocus()
+        self._show_error("")
+        self._refresh()
+
+    def _remember_joined(self) -> None:
+        """这次连接连上房主了：记进最近房间（同一个房间只更新时间、换成这次的房间码原文），选中它。"""
+        pending, self._pending = self._pending, None
+        _code, text, alias = pending
+        self._save_rooms(recent_rooms.remember(self._rooms, text, alias, time.time()), 0)
+        self.code_edit.clear()
+        self.alias_edit.clear()
+
+    def _rename_room(self) -> None:
+        room = self._selected_room()
+        if room is None:
+            return
+        dialog = RoomAliasDialog(self.window(), room["alias"])
+        if not dialog.exec() or dialog.alias is None:
+            return
+        index = self._rooms.index(room)
+        rooms = [dict(r) for r in self._rooms]
+        rooms[index]["alias"] = dialog.alias or room["alias"]
+        self._save_rooms(rooms, index)
+
+    def _delete_room(self) -> None:
+        room = self._selected_room()
+        if room is None or not dialogs.ask_yes_no(self.window(), t("netjoin.title"),
+                                                  t("netjoin.delete_confirm", name=room["alias"]), danger=True):
+            return
+        rooms = [r for r in self._rooms if r is not room]
+        self._save_rooms(rooms, 0)
 
     def _retry_direct(self) -> None:
         if self.session.retry_direct():
@@ -465,20 +601,27 @@ class JoinRoomPanel(QWidget):
         return self.session.joined
 
     def fill_from_clipboard(self) -> bool:
-        """（客户端模式）输入框空着、没在连接时，剪贴板里是有效房间码就填进去并轻提示，不自动连接。
-        同一个房间码只填一次：用户清空输入框后切回窗口不会又被填上。房间码含服务器密码，只填进输入框，不另外显示。"""
+        """（客户端模式）没在连接、输入框空着时，剪贴板里是有效房间码就填进去并轻提示，不自动连接；
+        是已存过的房间就直接在下拉框里选中它。同一个房间码只处理一次：用户清空输入框后切回窗口不会又被填上。"""
         if self.session.running or self.code_edit.text().strip():
             return False
         text = (QGuiApplication.clipboard().text() or "").strip()
         if not text or text == self._clipboard_filled:
             return False
         try:
-            room_code.decode(text)
+            code = room_code.decode(text)
         except room_code.RoomCodeError:
             return False
         self._clipboard_filled = text
-        self.code_edit.setText(text)
         self._show_error("")
+        index = recent_rooms.find(self._rooms, code)
+        if index >= 0:
+            self._rebuild_rooms(index)
+            dialogs.show_toast(self.window(), t("netjoin.selected_from_clipboard", name=self._rooms[index]["alias"]),
+                               ms=2400, near=self.room_combo)
+            return True
+        self._rebuild_rooms(len(self._rooms))   # 切到「新房间」
+        self.code_edit.setText(text)
         dialogs.show_toast(self.window(), t("netjoin.filled_from_clipboard"), ms=2400, near=self.code_edit)
         return True
 
@@ -494,12 +637,34 @@ class JoinRoomPanel(QWidget):
     def _refresh(self) -> None:
         session, status = self.session, self.session.status
         running = session.running
-        self.connect_button.setText(t("netjoin.disconnect_btn" if running else "netjoin.connect_btn"))
-        self.code_edit.setReadOnly(running)
         joined = self._joined()
+        pending = self._pending
+        if pending is not None and (not running or session.code is not pending[0]):
+            self._pending = None                   # 没连上就断开了、或已换成别的房间：不记
+        elif pending is not None and joined:
+            self._remember_joined()
+        room = self._selected_room()
+        target = room["code"] if room else self.code_edit.text().strip()
+        if running and (not target or self._is_current(target)):
+            button = "netjoin.disconnect_btn"
+        else:
+            button = "netjoin.switch_btn" if running else "netjoin.connect_btn"
+        self.connect_button.setText(t(button))
+        variant = "secondary" if button == "netjoin.disconnect_btn" else "primary"
+        if self.connect_button.property("variant") != variant:   # 每秒刷新，变了才重新套样式
+            dialogs.style_button(self.connect_button, variant)
+        for index, item in enumerate(self._rooms):  # 正在连的房间前面带圆点
+            text = self._room_text(item)
+            if self.room_combo.itemText(index) != text:
+                self.room_combo.setItemText(index, text)
         self.copy_button.setEnabled(running and joined)
         info = session.connect_info()
-        self.command_label.setText(connect_command(*info, hide_password=True) if info else "")
+        if info:
+            self.command_label.setText(t("netjoin.command_ready", port=info[0][0]))
+            self.command_label.setToolTip(connect_command(*info, hide_password=True))
+        else:
+            self.command_label.setText(t("netjoin.command_waiting"))
+            self.command_label.setToolTip("")
         self.command_box.setVisible(running)
         self.keep_label.setVisible(running)
         self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)
@@ -523,6 +688,26 @@ class JoinRoomPanel(QWidget):
             if not direct and not status.get("direct_ready"):
                 text += t("netjoin.relay_only")
             self._set_status(text, "SUCCESS")
+
+
+class RoomAliasDialog(dialogs.Dialog):
+    """给已存的房间改备注。alias 为 None 表示取消。"""
+
+    def __init__(self, parent, alias: str):
+        super().__init__(parent, t("netjoin.rename_title"), "sm")
+        self.alias: str | None = None
+        self.body.addWidget(self.text_label(t("netjoin.rename_prompt")))
+        self._edit = QLineEdit(alias)
+        self._edit.setMaxLength(recent_rooms.MAX_ALIAS)
+        self._edit.setFont(theme.font("FONT_SIZE_BASE"))
+        self._edit.selectAll()
+        self.body.addWidget(self._edit)
+        self.add_buttons()
+        self._edit.setFocus()
+
+    def accept_if_valid(self) -> None:
+        self.alias = recent_rooms.clean_alias(self._edit.text())
+        self.accept()
 
 
 class JoinRoomDialog(dialogs.Dialog):
