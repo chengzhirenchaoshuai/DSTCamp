@@ -178,15 +178,28 @@ def _label(muted: bool = False, wrap: bool = True) -> QLabel:
 class JoinRoomPanel(QWidget):
     """「加入好友房间」面板（客户端模式页面、完整模式的 JoinRoomDialog 共用）。只负责显示和操作 PlayerSession，切页签不断开连接。"""
 
-    def __init__(self, session: PlayerSession, is_steam=lambda: True, log_button: bool = True, parent=None):
-        """log_button 为 False 时不显示「连接日志」按钮（客户端模式页面直接嵌着日志）。"""
+    def __init__(self, session: PlayerSession, is_steam=lambda: True, embedded: bool = False, parent=None):
+        """embedded 为 True（客户端模式页面）时：标题「加入好友房间」与状态同一行显示在面板里；
+        页面下方直接嵌着连接日志，不显示「连接日志」按钮；「生成日志包」按钮（bundle_button）不放进面板，
+        由页面放到日志卡片的标题行（按钮和打包逻辑仍归面板管）。"""
         super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
         self._clipboard_filled = ""                # 上次从剪贴板填入的房间码，同一个不重复填
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(8)
+        # 标题行：（嵌入页面时）「加入好友房间」+ 当前状态
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        self.heading = QLabel()
+        self.heading.setProperty("heading", True)
+        self.heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
+        self.heading.setVisible(embedded)
+        self.status_label = _label()
+        header.addWidget(self.heading)
+        header.addWidget(self.status_label, 1)
+        layout.addLayout(header)
         self.intro_label = _label(muted=True)
         layout.addWidget(self.intro_label)
 
@@ -203,9 +216,10 @@ class JoinRoomPanel(QWidget):
         self.error.hide()
         layout.addWidget(self.error)
 
-        self.status_label = _label()
-        layout.addWidget(self.status_label)
-        command_row = QHBoxLayout()
+        # 命令一行只在连接后显示：没连接时按钮点不了，空占一行
+        self.command_box = QWidget()
+        command_row = QHBoxLayout(self.command_box)
+        command_row.setContentsMargins(0, 0, 0, 0)
         self.command_label = _label(wrap=False)
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
@@ -217,19 +231,21 @@ class JoinRoomPanel(QWidget):
         command_row.addStretch(1)                  # 命令没显示时按钮也保持原宽，靠右
         command_row.addWidget(self.copy_button)
         command_row.addWidget(self.launch_button)
-        layout.addLayout(command_row)
+        layout.addWidget(self.command_box)
 
         bottom_row = QHBoxLayout()
-        self.keep_label = _label(muted=True)
+        self.keep_label = _label(muted=True)      # 「连接在后台保持」：连上后才显示
         self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_log_button.clicked.connect(self._open_log)
         self.bundle_button = dialogs.style_button(QPushButton(), "secondary")
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
-        bottom_row.addWidget(self.copy_log_button)
-        self.copy_log_button.setVisible(log_button)
-        bottom_row.addWidget(self.bundle_button)
+        if not embedded:
+            bottom_row.addWidget(self.copy_log_button)
+            bottom_row.addWidget(self.bundle_button)
+        else:
+            self.copy_log_button.hide()
         layout.addLayout(bottom_row)
 
         session.changed.connect(self._refresh)
@@ -237,6 +253,7 @@ class JoinRoomPanel(QWidget):
         self.retranslate()
 
     def retranslate(self) -> None:
+        self.heading.setText(t("netjoin.title"))
         self.intro_label.setText(t("netjoin.intro"))
         self.copy_button.setText(t("netjoin.copy_btn"))
         self.launch_button.setText(t("netjoin.launch_btn"))
@@ -426,7 +443,8 @@ class JoinRoomPanel(QWidget):
         joined = self._joined()
         self.copy_button.setEnabled(running and joined)
         self.command_label.setText(connect_command(session.code, hide_password=True) if running else "")
-        self.command_label.setVisible(running)
+        self.command_box.setVisible(running)
+        self.keep_label.setVisible(running)
         if self.error.isVisible():
             self.error.setStyleSheet(f"color: {theme.hex('ERROR')};")
         if not running:

@@ -1,5 +1,5 @@
-"""客户端模式的唯一页面：「加入好友房间」（粘贴房间码、连接、启动游戏、生成日志包），
-下面直接嵌着「连接日志」（详细状态 + 实时日志，占满剩余空间），不用另开窗口。
+"""客户端模式的唯一页面：「加入好友房间」（标题行带状态；粘贴房间码、连接，连上后复制命令、启动游戏），
+下面直接嵌着「连接日志」（标题行有「复制状态和日志」「生成日志包」；详细状态 + 实时日志，占满剩余空间）。
 
 连接本身在 ctx.netbridge_player；完整模式在「好友直连」页签点「加入好友房间…」打开同一个面板。
 """
@@ -34,27 +34,30 @@ class ClientPage(Page):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        join_card, join_layout = section_card(t("netjoin.title"))
-        self._join_heading = join_layout.itemAt(0).widget()
+        join_card, join_layout = section_card()         # 标题在面板的标题行里（与状态同一行）
         # 没有存档栏可切平台（新用户默认记的是 Steam）：按本机是否装了 Steam 决定显示「启动游戏」，
         # 只装了 WeGame 的朋友只留「复制命令」
         self.join = JoinRoomPanel(ctx.netbridge_player, lambda: find_steam_root_from_registry() is not None,
-                                  log_button=False)
+                                  embedded=True)
         join_layout.addWidget(self.join)
         layout.addWidget(join_card)
 
         # 连接日志直接放在页面上：当前连接已在上面的状态行，这里不再重复大字，只放详细状态和日志
-        log_card, log_layout = section_card(t("netlog.card_title"))
-        self._log_heading = log_layout.itemAt(0).widget()
+        log_card, log_layout = section_card()
+        log_header = QHBoxLayout()                    # 标题和两个日志按钮同一行，省出一行给日志
+        self._log_heading = QLabel()
+        self._log_heading.setProperty("heading", True)
+        self._log_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
+        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
+        self.copy_log_button.clicked.connect(self._copy_log)
+        log_header.addWidget(self._log_heading)
+        log_header.addStretch(1)
+        log_header.addWidget(self.copy_log_button)
+        log_header.addWidget(self.join.bundle_button)  # 面板的「生成日志包」放到这里（逻辑仍在面板）
+        log_layout.addLayout(log_header)
         self.log_view = ConnectionLogView(lambda: ctx.netbridge_player.log, None, self.join.log_status_lines,
                                           min_log_height=160)
         log_layout.addWidget(self.log_view, 1)
-        copy_row = QHBoxLayout()
-        copy_row.addStretch(1)
-        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_log_button.clicked.connect(self._copy_log)
-        copy_row.addWidget(self.copy_log_button)
-        log_layout.addLayout(copy_row)
         layout.addWidget(log_card, 1)                  # 占满剩余空间
 
         # 告诉用户为什么只有这一块、要开服去哪里切换
@@ -82,7 +85,6 @@ class ClientPage(Page):
         dialogs.show_toast(self.window(), t("netjoin.log_copied"), near=self.copy_log_button)
 
     def retranslate(self) -> None:
-        self._join_heading.setText(t("netjoin.title"))
         self._log_heading.setText(t("netlog.card_title"))
         self.copy_log_button.setText(t("netlog.copy_btn"))
         self.mode_hint.setText(t("client.mode_hint"))
