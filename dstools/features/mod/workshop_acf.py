@@ -154,6 +154,28 @@ def read_workshop_acf(path: Path) -> WorkshopAcf:
     return WorkshopAcf(path, raw, items)
 
 
+@dataclass(frozen=True)
+class AcfSections:
+    """清单原样的字段值，供诊断输出用：顶层标量（NeedsUpdate 等）、已安装条目、详情条目。
+    详情条目可能没有对应的已安装条目（订阅了但还没下载完或没登记），所以两边分开保留。"""
+    top: dict[str, str]
+    installed: dict[str, dict[str, str]]
+    details: dict[str, dict[str, str]]
+
+
+def read_acf_sections(path: Path) -> AcfSections:
+    """只读解析清单的三部分；格式异常抛 WorkshopAcfError，文件读不了抛 OSError。"""
+    root = _parse(_decode(Path(path).read_bytes()))
+    installed, details = _sections(root)
+
+    def values(node: _Node) -> dict[str, str]:
+        return {c.key: c.value or "" for c in node.children if not c.is_object}
+
+    return AcfSections(values(root),
+                       {wid: values(node) for wid, node in installed.items()},
+                       {wid: values(node) for wid, node in details.items()})
+
+
 def read_acf_subscribers(content_root: Path | None) -> dict[int, str]:
     """清单中带 ``subscribedby`` 的 Workshop ID 及订阅者 AccountID，即本机某个 Steam 账号仍订阅着它；读不到返回空。
 

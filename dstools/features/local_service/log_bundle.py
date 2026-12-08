@@ -323,6 +323,36 @@ def _luajit_summary() -> str:
         return f"LuaJIT 补丁：读取失败（{type(exc).__name__}）"
 
 
+def _workshop_registry(cluster_path: Path, shard_names) -> tuple[str, str | None]:
+    """存档启用的工坊 Mod 在 Steam 清单里的登记状态：返回 (manifest 摘要一行, mod_registry.txt 全文)。"""
+    try:
+        from dstools.features.local_service import server_runtime
+        from dstools.features.local_service.steam_backend import SteamBackend, get_backend
+        from dstools.features.mod.manager import load_mod_overrides
+        from dstools.features.mod.parser import find_shared_ugc_directory
+        from dstools.features.mod.registry_report import build_report
+        from dstools.shared.steam_discovery import find_all_steam_libraries
+
+        enabled: dict[str, list[str]] = {}
+        for shard in shard_names:
+            for entry in load_mod_overrides(cluster_path / str(shard) / "modoverrides.lua").mods.values():
+                wid = entry.workshop_id.replace("workshop-", "")
+                if entry.enabled and wid.isdigit():
+                    enabled.setdefault(wid, []).append(str(shard))
+        ugc_directory = find_shared_ugc_directory()
+        others = []
+        for library in find_all_steam_libraries():
+            workshop = library / "steamapps" / "workshop"
+            if (workshop / "content" / "322330").is_dir() and (ugc_directory is None or workshop != Path(ugc_directory)):
+                others.append(workshop)
+        runtime = server_runtime.current_runtime()
+        return build_report(enabled, Path(ugc_directory) if ugc_directory else None,
+                            runtime.mods_dir if runtime else None,
+                            steamcmd=get_backend() is SteamBackend.STEAMCMD, other_libraries=others)
+    except Exception as exc:  # noqa: BLE001 打包是排查用的，单项信息失败不能让整个日志包生成失败
+        return f"Steam 工坊登记：读取失败（{type(exc).__name__}: {exc}）", None
+
+
 def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | None = None,
                       nat_owners: dict[str, str | None] | None = None,
                       status_lines: list[str] | None = None) -> Path:
@@ -375,6 +405,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
 
     # 客户端日志先读出来：音效相关判断要写进 manifest 开头（群机器人只读开头这一段）
     client_tails = _client_log_entries(cluster_path, files)
+    registry_line, registry_text = _workshop_registry(cluster_path, shard_names)
     manifest = [
         "DSTCamp 本地服务器日志包",
         f"DSTCamp 版本：{__version__}",
@@ -385,6 +416,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         _luajit_summary(),
         *(status_lines or []),
         *client_sound_lines(client_tails),
+        registry_line,
         "说明：已跳过 cluster_token、管理员列表等敏感文件；SteamCMD 日志已去掉账号与 SteamID，不含登录凭据；"
         "frpc 日志已去掉樱花 Token；客户端日志不含聊天记录。",
         "",
@@ -431,4 +463,6 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         ]
         archive.writestr("manifest.txt", "\n".join(manifest) + "\n")
         archive.writestr("mod_list.txt", _format_mod_list(mods))
+        if registry_text is not None:
+            archive.writestr("mod_registry.txt", registry_text)
     return zip_path

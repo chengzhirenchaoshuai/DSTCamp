@@ -435,5 +435,37 @@ def test_failed_list_picks_unregistered_mods_by_process_ugc_directory():
         assert find_process_unregistered_mods(SimpleNamespace(ugc_directory=None), failed, None) == ()
 
 
+def test_log_bundle_registry_report_lists_unregistered_without_account_ids():
+    """日志包的工坊登记报告：未登记、没下载写进 manifest 摘要；订阅只写账号个数，不写 AccountID（2026-12-08）。"""
+    import tempfile
+    from dstools.features.mod.registry_report import build_report
+
+    with tempfile.TemporaryDirectory() as tmp:
+        workshop = Path(tmp) / "workshop"
+        content = workshop / "content" / "322330"
+        mods = Path(tmp) / "server" / "mods"
+        for folder in (content / "1", content / "7", content / "8", mods / "workshop-8"):
+            folder.mkdir(parents=True)
+            (folder / "modinfo.lua").write_text('name = "码头"\n', encoding="utf-8")
+        # 7 订阅着、文件在，但没有已安装条目（用户遇到的情况）
+        (workshop / "appworkshop_322330.acf").write_text(
+            '"AppWorkshop"\n{\n\t"appid"\t\t"322330"\n\t"WorkshopItemsInstalled"\n\t{\n'
+            '\t\t"1"\n\t\t{\n\t\t\t"size"\t\t"10"\n\t\t\t"timeupdated"\t\t"100"\n\t\t}\n\t}\n'
+            '\t"WorkshopItemDetails"\n\t{\n'
+            '\t\t"1"\n\t\t{\n\t\t\t"subscribedby"\t\t"280257116"\n\t\t\t"latest_timeupdated"\t\t"200"\n\t\t}\n'
+            '\t\t"7"\n\t\t{\n\t\t\t"subscribedby"\t\t"280257116,98765432"\n\t\t}\n\t}\n}\n',
+            encoding="utf-8")
+        enabled = {"1": ["Master"], "7": ["Master", "Caves"], "8": ["Master"], "9": ["Caves"]}
+        summary, text = build_report(enabled, workshop, mods)
+        assert "未登记 1 个（workshop-7）" in summary and "没下载 1 个（workshop-9）" in summary
+        assert "280257116" not in text and "98765432" not in text
+        lines = [line for line in text.splitlines() if line.startswith("workshop-")]
+        # 有问题的排在前面；8 没登记但专服有副本，不算问题
+        assert lines[0].startswith("workshop-7（码头）") and "订阅=2 个账号" in lines[0] and "未登记" in lines[0]
+        assert lines[1].startswith("workshop-9")
+        assert "有新版本" in next(line for line in lines if line.startswith("workshop-1（"))
+        assert "按副本加载" in next(line for line in lines if line.startswith("workshop-8"))
+
+
 if __name__ == "__main__":
     run(globals())
