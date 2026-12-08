@@ -38,26 +38,33 @@ def test_auth_rejects_forged_and_tampered_packets():
 
 def test_malformed_payloads_return_none():
     """截断或长度不合法的 JOIN/ACK、PING、DATA 载荷返回 None，不抛异常。"""
-    body = p.encode_ack(KEY, ["2408:8256::1", "2408:8459::2"], 11010, [10999, 10998], "饥荒123")
-    assert p.decode_endpoint(body, KEY).world_ports == (10999, 10998)
-    for cut in range(len(body)):              # 截在地址、端口、随机数、密码中间
-        assert p.decode_endpoint(body[:cut], KEY) is None, cut
+    body = p.encode_ack(KEY, ["2408:8256::1", "2408:8459::2"], 11010, [10999, 10998], "饥荒123", "房间", "房主")
+    assert p.decode_ack(body, KEY).world_ports == (10999, 10998)
+    for cut in range(len(body)):              # 截在地址、端口、随机数、密码、房间名中间
+        assert p.decode_ack(body[:cut], KEY) is None, cut
+    join = p.encode_join(KEY, ["2408:8256::1"], 11010, "小明")
+    for cut in range(len(join)):
+        assert p.decode_join(join[:cut], KEY) is None, cut
     too_many = bytes([p.VERSION, p.MAX_ADDRS + 1]) + bytes(16 * (p.MAX_ADDRS + 1)) + bytes(2)
-    assert p.decode_endpoint(too_many) is None
+    assert p.decode_join(too_many, KEY) is None
     assert p.decode_ping(b"\x00" * 3) is None
     assert p.decode_data(b"\x00") is None
 
 
-def test_ack_password_is_encrypted_per_packet():
-    """服务器密码经中继下发：载荷里看不到明文、每次 ACK 密文不同；密钥不对解不出原密码。"""
+def test_ack_and_join_text_is_encrypted_per_packet():
+    """密码、房间名、名字经中继传：载荷里看不到明文、每次密文不同；密钥不对解不出原文；超长名字按字符截断。"""
     password = '饥荒"pw\\x'
-    body = p.encode_ack(KEY, [], 11010, [10999], password)
-    assert p.decode_endpoint(body, KEY).password == password
-    assert "饥荒".encode() not in body and b"pw" not in body
-    assert body != p.encode_ack(KEY, [], 11010, [10999], password)
-    wrong = p.decode_endpoint(body, bytes(16))
+    body = p.encode_ack(KEY, [], 11010, [10999], password, "橙之刃的世界", "橙之刃")
+    ep = p.decode_ack(body, KEY)
+    assert (ep.password, ep.room, ep.host) == (password, "橙之刃的世界", "橙之刃")
+    assert "饥荒".encode() not in body and b"pw" not in body and "橙之刃".encode() not in body
+    assert body != p.encode_ack(KEY, [], 11010, [10999], password, "橙之刃的世界", "橙之刃")
+    wrong = p.decode_ack(body, bytes(16))
     assert wrong is None or wrong.password != password
-    assert p.decode_endpoint(body) is None                # ACK 不能当 JOIN 解
+    assert p.decode_join(body, KEY) is None               # ACK 不能当 JOIN 解
+    join = p.encode_join(KEY, [], 11010, "测" * 40)        # 120 字节，截到 64 字节以内、不切开字符
+    name = p.decode_join(join, KEY).name
+    assert name == "测" * 21 and "测".encode() not in join
 
 
 def _reason(text):
@@ -227,9 +234,9 @@ class _Loopback:
         threading.Thread(target=self._echo_loop, daemon=True).start()
         key, relay_port = bytes(16), _free_udp_port()
         self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1",
-                                   password="pw1")
+                                   password="pw1", room="世界", host_name="房主")
         self.player = eng.PlayerBridge(key, "127.0.0.1", relay_port, listen_ip="127.0.0.2",
-                                       direct_port=_free_udp_port(), detect=lambda: list(player_addrs))
+                                       direct_port=_free_udp_port(), detect=lambda: list(player_addrs), name="小明")
         self.threads = [threading.Thread(target=b.run, daemon=True) for b in (self.host, self.player)]
         for t in self.threads:
             t.start()
@@ -277,8 +284,14 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
     try:
         assert lb.wait(lambda: lb.player.joined, 5)
         assert lb.player.world_ports == (lb.world,) and lb.player.password == "pw1"
+        assert (lb.player.room, lb.player.host_name) == ("世界", "房主")
+        assert list(lb.host.names.values()) == ["小明"]
         lb.host.set_password("pw2")
         assert lb.wait(lambda: lb.player.password == "pw2", 3)
+        lb.host.set_room_info("新世界", "房主")
+        lb.player.set_name("小红")                       # 改名重发 JOIN，连接不断
+        assert lb.wait(lambda: lb.player.room == "新世界" and list(lb.host.names.values()) == ["小红"], 3)
+        assert lb.player.joined and len(lb.host.players) == 1
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
         host_link = next(iter(lb.host.players.values()))

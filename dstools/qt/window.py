@@ -861,6 +861,9 @@ class MainWindow(QWidget):
         ctx.netbridge_host = NetbridgeHost(ctx, supervise=not self.client_mode)   # 客户端模式不开服，不用巡检
         # 好友直连玩家侧连接：不随页面或加入房间窗口创建，切页签、关窗口都不影响
         ctx.netbridge_player = PlayerSession(self)
+        # 「我的名字」两边共用：没自己设时按存档栏当前 Steam 账号取昵称；改名后在跑的房间给好友补发房主名字
+        ctx.netbridge_player.name_func = ctx.netbridge_host.host_name
+        ctx.netbridge_player.renamed.connect(ctx.netbridge_host.refresh_room_info)
         self._build_pages()
         self.tabbar.current_changed.connect(self._on_tab_changed)
         ctx.cluster_changed.connect(self._on_cluster_changed)

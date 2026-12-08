@@ -22,7 +22,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
-from dstools.features.netbridge import path_state, recent_rooms, room_code
+from dstools.features.netbridge import identity, path_state, recent_rooms, room_code
 from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
 from dstools.qt import dialogs
@@ -31,7 +31,7 @@ from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
                                              open_log_dialog, path_tag, trying_notice_due, trying_text)
 from dstools.qt.widgets import Card
-from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_recent_rooms
+from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_my_name, set_netbridge_recent_rooms
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -55,6 +55,7 @@ class PlayerSession(QObject):
     """一次加入房间的连接。changed 在界面线程发出（开始、停止、每秒状态快照）。"""
 
     changed = Signal()
+    renamed = Signal()                     # 改了「我的名字」：房主侧（完整模式）和各处显示跟着更新
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -66,6 +67,8 @@ class PlayerSession(QObject):
         self._generation = 0                       # 停止后迟到的状态快照按代号丢弃
         self.log = LogBuffer(_LOG_LINES)
         self._last_path: str | None = None         # 上一次状态快照里的路径（没连上为 None），变了就写标记行
+        # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
+        self.name_func = identity.my_name
         self._reset_relay_notes()
         app = QGuiApplication.instance()
         if app is not None:
@@ -89,7 +92,7 @@ class PlayerSession(QObject):
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
-                              relay_ip=code.relay_ip, log=self._note,
+                              relay_ip=code.relay_ip, log=self._note, name=self.name_func()[0],
                               on_status=lambda st: post_to_ui(lambda s: self._on_status(generation, s), st))
         self._bridge = bridge
         self._thread = threading.Thread(target=self._run, args=(bridge, generation), name="netbridge-player", daemon=True)
@@ -138,6 +141,18 @@ class PlayerSession(QObject):
         if self._bridge is None or not self.joined or not ports:
             return None
         return ports, self._bridge.password
+
+    def name_changed(self) -> None:
+        """（界面线程）改了名字：连着房间时把新名字报给房主（连接不断），并通知各处刷新。"""
+        if self._bridge is not None:
+            self._bridge.set_name(self.name_func()[0])
+        self.renamed.emit()
+
+    @property
+    def room_info(self) -> tuple[str, str]:
+        """房主下发的 (房间名, 房主名字)；还没连上时为空。"""
+        status = self.status or {}
+        return (status.get("room") or "", status.get("host_name") or "") if self.joined else ("", "")
 
     def retry_direct(self) -> bool:
         """手动重试直连：引擎立即重新检测本机 IPv6、清掉退避并重新打洞（走中继期间本来也在自动重试）。"""
@@ -248,6 +263,22 @@ class JoinRoomPanel(QWidget):
         self.intro_label = _label(muted=True)
         layout.addWidget(self.intro_label)
 
+        # 我的名字：房主的成员列表里显示（没设时用 Steam 昵称，读不到再用随机名字）
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        self.name_title = _label(wrap=False)
+        self.name_label = _label(wrap=False)
+        self.name_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
+        self.name_source = _label(muted=True, wrap=False)
+        self.name_button = dialogs.style_button(QPushButton(), "secondary")
+        self.name_button.clicked.connect(self._rename_me)
+        name_row.addWidget(self.name_title)
+        name_row.addWidget(self.name_label)
+        name_row.addWidget(self.name_source)
+        name_row.addStretch(1)
+        name_row.addWidget(self.name_button)
+        layout.addLayout(name_row)
+
         # 最近房间：连上过的房间按备注列出，选中后点「连接」/「切换」；最后一项是「新房间」（显示房间码输入行）
         self._rooms: list[dict] = recent_rooms.load(get_netbridge_recent_rooms())
         self._pending: tuple[room_code.RoomCode, str, str] | None = None   # 这次连接的（房间码, 原文, 新备注）
@@ -333,6 +364,7 @@ class JoinRoomPanel(QWidget):
         layout.addLayout(bottom_row)
 
         session.changed.connect(self._refresh)
+        session.renamed.connect(self._show_my_name)
         theme.changed.connect(self._refresh)
         self._rebuild_rooms(0)
         self.retranslate()
@@ -341,6 +373,10 @@ class JoinRoomPanel(QWidget):
         self.heading.setText(t("netjoin.title"))
         self.intro_label.setText(t("netjoin.intro"))
         self.room_label.setText(t("netjoin.room_label"))
+        self.name_title.setText(t("netjoin.my_name"))
+        self.name_button.setText(t("netjoin.rename_me_btn"))
+        self.name_button.setToolTip(t("netjoin.rename_me_tip"))
+        self._show_my_name()
         self.rename_button.setText(t("netjoin.rename_btn"))
         self.delete_button.setText(t("netjoin.delete_btn"))
         self.alias_edit.setPlaceholderText(t("netjoin.alias_placeholder"))
@@ -450,7 +486,9 @@ class JoinRoomPanel(QWidget):
     def _remember_joined(self) -> None:
         """这次连接连上房主了：记进最近房间（同一个房间只更新时间、换成这次的房间码原文），选中它。"""
         pending, self._pending = self._pending, None
-        _code, text, alias = pending
+        code, text, alias = pending
+        if not alias.strip() and recent_rooms.find(self._rooms, code) < 0:
+            alias = self.session.room_info[0]       # 新房间没填备注：用房主的房间名
         self._save_rooms(recent_rooms.remember(self._rooms, text, alias, time.time()), 0)
         self.code_edit.clear()
         self.alias_edit.clear()
@@ -459,13 +497,30 @@ class JoinRoomPanel(QWidget):
         room = self._selected_room()
         if room is None:
             return
-        dialog = RoomAliasDialog(self.window(), room["alias"])
-        if not dialog.exec() or dialog.alias is None:
+        dialog = TextInputDialog(self.window(), t("netjoin.rename_title"), t("netjoin.rename_prompt"), room["alias"],
+                                 recent_rooms.MAX_ALIAS)
+        if not dialog.exec() or dialog.value is None:
             return
         index = self._rooms.index(room)
         rooms = [dict(r) for r in self._rooms]
-        rooms[index]["alias"] = dialog.alias or room["alias"]
+        rooms[index]["alias"] = recent_rooms.clean_alias(dialog.value) or room["alias"]
         self._save_rooms(rooms, index)
+
+    # ---- 我的名字 ----
+    def _show_my_name(self) -> None:
+        name, source = self.session.name_func()
+        self.name_label.setText(name)
+        self.name_source.setText(t(f"netjoin.name_source_{source}"))
+
+    def _rename_me(self) -> None:
+        name, source = self.session.name_func()
+        dialog = TextInputDialog(self.window(), t("netjoin.rename_me_title"), t("netjoin.rename_me_prompt"),
+                                 name if source == identity.SOURCE_CUSTOM else "", identity.MAX_NAME,
+                                 placeholder=t("netjoin.rename_me_placeholder"))
+        if not dialog.exec() or dialog.value is None:
+            return
+        set_netbridge_my_name(identity.clean_name(dialog.value))
+        self.session.name_changed()
 
     def _delete_room(self) -> None:
         room = self._selected_room()
@@ -518,6 +573,9 @@ class JoinRoomPanel(QWidget):
         session, status = self.session, self.session.status or {}
         lines = []
         info = session.connect_info()
+        room, host = session.room_info
+        if room:
+            lines.append(t("netlog.player_room_name", room=room, host=host, me=session.name_func()[0]))
         if info is not None:
             ports, password = info
             elapsed = int(time.monotonic() - session.started_at)
@@ -660,8 +718,10 @@ class JoinRoomPanel(QWidget):
         self.copy_button.setEnabled(running and joined)
         info = session.connect_info()
         if info:
-            self.command_label.setText(t("netjoin.command_ready", port=info[0][0]))
-            self.command_label.setToolTip(connect_command(*info, hide_password=True))
+            room, host = session.room_info
+            self.command_label.setText(t("netjoin.in_room", room=room, host=host) if room
+                                       else t("netjoin.command_ready", port=info[0][0]))
+            self.command_label.setToolTip(t("netjoin.command_tip", command=connect_command(*info, hide_password=True)))
         else:
             self.command_label.setText(t("netjoin.command_waiting"))
             self.command_label.setToolTip("")
@@ -690,15 +750,16 @@ class JoinRoomPanel(QWidget):
             self._set_status(text, "SUCCESS")
 
 
-class RoomAliasDialog(dialogs.Dialog):
-    """给已存的房间改备注。alias 为 None 表示取消。"""
+class TextInputDialog(dialogs.Dialog):
+    """改房间备注、改我的名字用的单行输入框。value 为 None 表示取消；确定时是输入的原文（调用方再清理）。"""
 
-    def __init__(self, parent, alias: str):
-        super().__init__(parent, t("netjoin.rename_title"), "sm")
-        self.alias: str | None = None
-        self.body.addWidget(self.text_label(t("netjoin.rename_prompt")))
-        self._edit = QLineEdit(alias)
-        self._edit.setMaxLength(recent_rooms.MAX_ALIAS)
+    def __init__(self, parent, title: str, prompt: str, value: str, max_length: int, placeholder: str = ""):
+        super().__init__(parent, title, "sm")
+        self.value: str | None = None
+        self.body.addWidget(self.text_label(prompt))
+        self._edit = QLineEdit(value)
+        self._edit.setMaxLength(max_length)
+        self._edit.setPlaceholderText(placeholder)
         self._edit.setFont(theme.font("FONT_SIZE_BASE"))
         self._edit.selectAll()
         self.body.addWidget(self._edit)
@@ -706,7 +767,7 @@ class RoomAliasDialog(dialogs.Dialog):
         self._edit.setFocus()
 
     def accept_if_valid(self) -> None:
-        self.alias = recent_rooms.clean_alias(self._edit.text())
+        self.value = self._edit.text()
         self.accept()
 
 

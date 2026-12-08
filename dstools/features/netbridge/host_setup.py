@@ -323,6 +323,15 @@ def server_password(cluster) -> str:
         return ""
 
 
+def room_name(cluster) -> str:
+    """房间名：存档的服务器名（cluster.ini 的 cluster_name），读不到时用存档文件夹名。经 ACK 下发给玩家显示。"""
+    try:
+        name = str(get_cluster_option(load_cluster_config(cluster.path), "NETWORK", "cluster_name") or "").strip()
+    except (OSError, ValueError):
+        name = ""
+    return name or cluster.path.name
+
+
 def room_code_of(settings: dict, relay_ip: str = "") -> room_code.RoomCode:
     """这个存档当前的房间码内容。relay_ip 是调用方解析好的节点 IPv4（兜底用；解析不了或不是 IPv4 时不带）。
     只放连上房主必需的：节点域名、中继端口、房间密钥；改密码、改世界端口、节点换 IP 都不影响。"""

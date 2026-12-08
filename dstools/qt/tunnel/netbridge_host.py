@@ -21,12 +21,13 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
-from dstools.features.netbridge import host_setup, path_state
+from dstools.features.netbridge import host_setup, identity, path_state
 from dstools.features.netbridge.engine import HostBridge
 from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
 from dstools.features.sakura.api import SakuraApiError
 from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
 from dstools.i18n import t
+from dstools.models import Platform
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
@@ -61,6 +62,13 @@ class _Run:
         self.paths: dict[str, str] = {}  # 好友 ID -> 上一次快照里的路径，变了就在连接日志里写标记行
         self.trying_steps: dict[str, int] = {}   # 好友 ID -> 「仍在尝试直连」已提示几次
         self.relay_noted: set[str] = set()       # 已写过「只能走中继」原因的好友 ID（"*" 表示本机没有 IPv6）
+        self.names: dict[str, str] = {}          # 好友 ID -> 名字（断开那一刻快照里已没有它，日志要用记下的）
+
+
+def _who(run: _Run, pid: str) -> str:
+    """日志里的好友：有名字时「小明（dfd593a1）」，没有时只写 ID。"""
+    name = run.names.get(pid)
+    return f"{name}（{pid}）" if name else pid
 
 
 def _master_name(cluster) -> str | None:
@@ -110,6 +118,18 @@ class NetbridgeHost(QObject):
         if run.preparing or not run.snapshot or not run.world_ready:
             return {"state": "starting"}
         return {"state": "running", **run.snapshot}
+
+    def host_name(self) -> tuple[str, str]:
+        """房主在好友那边显示的名字和来源（自己设的 / 当前 Steam 账号昵称 / 随机名字）。"""
+        account = self.ctx.env.current_account(Platform.STEAM)
+        return identity.my_name((account.name if account else "") or None)
+
+    def refresh_room_info(self) -> None:
+        """（界面线程）改了名字后调用：在跑的房间给在线好友补发新的房间名、房主名字。"""
+        name = self.host_name()[0]
+        for run in self._runs.values():
+            if run.bridge is not None:
+                run.bridge.set_room_info(host_setup.room_name(run.cluster), name)
 
     def log_buffer(self, cluster) -> LogBuffer | None:
         """这个存档的连接日志；还没开过房时先建一个空的，开房后日志窗口不用重开也能看到。"""
@@ -195,8 +215,9 @@ class NetbridgeHost(QObject):
             if ready != run.world_ready:
                 run.world_ready = ready
                 if ready and run.bridge is not None:
-                    # 专服开服时才读 cluster.ini：密码以这一刻为准，变了引擎会给在线玩家补发
+                    # 专服开服时才读 cluster.ini：密码、房间名以这一刻为准，变了引擎会给在线玩家补发
                     run.bridge.set_password(host_setup.server_password(run.cluster))
+                    run.bridge.set_room_info(host_setup.room_name(run.cluster), self.host_name()[0])
                 self.changed.emit(key)
 
     def _buffer(self, key: str) -> LogBuffer:
@@ -219,17 +240,22 @@ class NetbridgeHost(QObject):
     def _mark_paths(self, run: _Run, snap: dict) -> None:
         players = snap.get("players") or []
         paths = {p["id"]: p.get("path") for p in players}
+        for player in players:
+            if player.get("name"):
+                run.names[player["id"]] = player["name"]
         for pid, path in paths.items():
             old = run.paths.get(pid)
+            who = _who(run, pid)
             if old is None:
-                self._mark(run.cluster, f"好友 {pid} 已连上，当前连接：{log_path_name(path)}", path_tag(path))
+                self._mark(run.cluster, f"好友 {who} 已连上，当前连接：{log_path_name(path)}", path_tag(path))
             elif old != path:
                 switches = next((p.get("switches", 0) for p in players if p["id"] == pid), 0)
-                self._mark(run.cluster, f"好友 {pid} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
+                self._mark(run.cluster, f"好友 {who} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
                            path_tag(path))
                 run.trying_steps.pop(pid, None)    # 每次回到中继重新计「仍在尝试」
         for pid in run.paths.keys() - paths.keys():
-            self._mark(run.cluster, f"好友 {pid} 已断开", TAG_DOWN)
+            self._mark(run.cluster, f"好友 {_who(run, pid)} 已断开", TAG_DOWN)
+            run.names.pop(pid, None)
             run.trying_steps.pop(pid, None)
             run.relay_noted.discard(pid)
         run.paths = paths
@@ -248,10 +274,10 @@ class NetbridgeHost(QObject):
         elif not player.get("peer_ipv6"):
             if pid not in run.relay_noted:
                 run.relay_noted.add(pid)
-                self._mark(run.cluster, f"好友 {pid} 没有可用的公网 IPv6，只能走中继", TAG_RELAY)
+                self._mark(run.cluster, f"好友 {_who(run, pid)} 没有可用的公网 IPv6，只能走中继", TAG_RELAY)
         elif trying_notice_due(player.get("trying_s"), run.trying_steps.get(pid, 0)):
             run.trying_steps[pid] = run.trying_steps.get(pid, 0) + 1
-            self._mark(run.cluster, f"好友 {pid} 仍在尝试 IPv6 直连（已 {trying_text(player['trying_s'])}），暂走中继",
+            self._mark(run.cluster, f"好友 {_who(run, pid)} 仍在尝试 IPv6 直连（已 {trying_text(player['trying_s'])}），暂走中继",
                        TAG_RELAY)
 
     def _fail(self, run: _Run, message: str) -> None:
@@ -289,6 +315,7 @@ class NetbridgeHost(QObject):
             run.bridge = HostBridge(bytes.fromhex(settings["key"]), settings["relay_port"],
                                     host_setup.world_ports(cluster), direct_port=settings["direct_port"],
                                     password=host_setup.server_password(cluster),
+                                    room=host_setup.room_name(cluster), host_name=self.host_name()[0],
                                     log=self._log_func(cluster),
                                     on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)))
         except OSError as e:

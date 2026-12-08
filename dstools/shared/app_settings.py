@@ -67,6 +67,8 @@ _KEY_LOLIA_LAST_NODE = "lolia_last_node_id"
 _KEY_LOLIA_CLIENT_ID = "lolia_oauth_client_id"
 _KEY_LOLIA_MAPPINGS = "lolia_mappings"
 _KEY_NETBRIDGE_HOSTS = "netbridge_hosts"  # {存档路径: 好友直连房主设置}，见 get_netbridge_host
+_KEY_NETBRIDGE_MY_NAME = "netbridge_my_name"  # 好友直连里显示的名字（用户自己设的），见 features/netbridge/identity
+_KEY_NETBRIDGE_RANDOM_NAME = "netbridge_random_name"  # 没设名字、读不到 Steam 昵称时用的随机名字（生成后不变）
 _KEY_NETBRIDGE_RECENT_ROOMS = "netbridge_recent_rooms"  # 好友直连玩家侧连上过的房间，见 features/netbridge/recent_rooms
 _KEY_LOBBY_ACCEL_ENABLED = "lobby_accel_enabled"
 _KEY_LOBBY_ACCEL_MIHOMO_PATH = "lobby_accel_mihomo_path"
@@ -911,6 +913,30 @@ def set_netbridge_host(cluster_path: Path, value: dict | None) -> None:
     else:
         hosts[str(cluster_path)] = dict(value)
     data[_KEY_NETBRIDGE_HOSTS] = hosts
+    save_settings(data)
+
+
+def get_netbridge_my_name() -> str:
+    return str(load_settings().get(_KEY_NETBRIDGE_MY_NAME) or "")
+
+
+def set_netbridge_my_name(name: str) -> None:
+    """设为空字符串时删掉这一项（改回用 Steam 昵称）。"""
+    data = load_settings()
+    if name:
+        data[_KEY_NETBRIDGE_MY_NAME] = name
+    else:
+        data.pop(_KEY_NETBRIDGE_MY_NAME, None)
+    save_settings(data)
+
+
+def get_netbridge_random_name() -> str:
+    return str(load_settings().get(_KEY_NETBRIDGE_RANDOM_NAME) or "")
+
+
+def set_netbridge_random_name(name: str) -> None:
+    data = load_settings()
+    data[_KEY_NETBRIDGE_RANDOM_NAME] = name
     save_settings(data)
 
 

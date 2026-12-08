@@ -248,11 +248,14 @@ class HostBridge(_BridgeBase):
 
     def __init__(self, key: bytes, relay_port: int, world_ports, *, target_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
-                 password: str = ""):
+                 password: str = "", room: str = "", host_name: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.world_ports = tuple(world_ports)
         self.password = password               # 服务器密码：经 ACK 加密下发，房间码里不放（改了不用重发房间码）
         self._pending_password: str | None = None
+        self.room, self.host_name = room, host_name   # 房间名、房主名字：经 ACK 下发，玩家界面显示
+        self._pending_info: tuple[str, str] | None = None
+        self.names: dict[int, str] = {}        # 玩家 ID -> 玩家报的名字（JOIN 里带，改名后重发 JOIN）
         self.target_ip = target_ip
         self.relay_sock = _udp(socket.AF_INET, ("127.0.0.1", relay_port))
         self.players: dict[int, ps.Link] = {}
@@ -268,12 +271,16 @@ class HostBridge(_BridgeBase):
 
     def _send_ack(self, link: ps.Link, pid: int) -> None:
         body = p.encode_ack(self.key, self.local_addrs if self.direct_sock else [], self.direct_port,
-                            self.world_ports, self.password)
+                            self.world_ports, self.password, self.room, self.host_name)
         self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
 
     def set_password(self, password: str) -> None:
         """（任意线程）服务器密码可能变了（重新开服后）：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
         self._pending_password = password
+
+    def set_room_info(self, room: str, host_name: str) -> None:
+        """（任意线程）房间名或房主名字可能变了：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
+        self._pending_info = (room, host_name)
 
     def _on_addr_changed(self) -> None:
         now = time.monotonic()
@@ -286,6 +293,7 @@ class HostBridge(_BridgeBase):
 
     def _drop(self, pid: int, why: str) -> None:
         link = self.players.pop(pid, None)
+        self.names.pop(pid, None)
         if link:
             self.log(f"{self._who(pid)} gone ({why})")
         for key in [k for k in self.sessions if k[0] == pid]:
@@ -317,9 +325,10 @@ class HostBridge(_BridgeBase):
             now = time.monotonic()
             link = self.players.get(pkt.player_id)
             if pkt.ptype == p.JOIN:
-                ep = p.decode_endpoint(pkt.body)
+                ep = p.decode_join(pkt.body, self.key)
                 if ep is None:
                     continue
+                self.names[pkt.player_id] = ep.name
                 if link is None:
                     link = self.players[pkt.player_id] = self._new_link(pkt.player_id)
                     self.log(f"{self._who(pkt.player_id)} join v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
@@ -405,9 +414,16 @@ class HostBridge(_BridgeBase):
 
     def _tick(self, now: float) -> None:
         password, self._pending_password = self._pending_password, None
+        info, self._pending_info = self._pending_info, None
+        resend = False
         if password is not None and password != self.password:
             self.password = password
             self.log("server password changed, resending ACK")
+            resend = True
+        if info is not None and info != (self.room, self.host_name):
+            self.room, self.host_name = info
+            resend = True
+        if resend:
             for pid, link in self.players.items():
                 self._send_ack(link, pid)
         for pid, link in list(self.players.items()):
@@ -427,7 +443,8 @@ class HostBridge(_BridgeBase):
             self._send(link, link.direct, self.direct_sock, p.BYE, pid)
 
     def status(self) -> dict:
-        players = [dict(id=f"{pid:08x}", **self._path_status(link)) for pid, link in self.players.items()]
+        players = [dict(id=f"{pid:08x}", name=self.names.get(pid, ""), **self._path_status(link))
+                   for pid, link in self.players.items()]
         return {"direct_ready": self.direct_sock is not None, "players": players,
                 "direct": sum(1 for x in players if x["path"] == ps.DIRECT),
                 "relay": sum(1 for x in players if x["path"] == ps.RELAY)}
@@ -453,9 +470,12 @@ class PlayerBridge(_BridgeBase):
 
     def __init__(self, key: bytes, relay_host: str, relay_port: int, *, listen_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
-                 resolve=None, relay_ip: str = ""):
+                 resolve=None, relay_ip: str = "", name: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.player_id = secrets.randbits(32)
+        self.name = name                           # 报给房主的名字（房主的成员列表显示）
+        self.room = self.host_name = ""            # 房主经 ACK 下发的房间名、房主名字
+        self._name_dirty = False
         self.relay_host, self.relay_port = relay_host, relay_port
         self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
         self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
@@ -488,6 +508,12 @@ class PlayerBridge(_BridgeBase):
     def _on_addr_changed(self) -> None:
         self.link.reset_direct(time.monotonic(), "local address changed")
         self.joined = False                        # 立即重新 JOIN，把新地址报给房主
+        self._last_join = 0.0
+
+    def set_name(self, name: str) -> None:
+        """（任意线程）改名：重新发 JOIN 把新名字报给房主，房主对同一玩家 ID 只更新信息并回 ACK，连接不断。"""
+        self.name = name
+        self._name_dirty = True                    # 收到房主回的 ACK 前每轮按 JOIN 间隔重发
         self._last_join = 0.0
 
     def _links(self) -> list:
@@ -535,10 +561,12 @@ class PlayerBridge(_BridgeBase):
             now = time.monotonic()
             self.link.on_rx(self.link.relay, now, len(data))
             if pkt.ptype == p.ACK:
-                ep = p.decode_endpoint(pkt.body, self.key)
+                ep = p.decode_ack(pkt.body, self.key)
                 if ep is None:
                     continue
                 self.password = ep.password
+                self.room, self.host_name = ep.room, ep.host
+                self._name_dirty = False
                 if not self.joined:
                     self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
                     self.joined = True
@@ -602,9 +630,9 @@ class PlayerBridge(_BridgeBase):
             self.log("relay lost, rejoining")
             self.joined = False
             self._resolve_now()                     # 节点可能是 DDNS，IP 会变
-        if not self.joined and now - self._last_join >= JOIN_INTERVAL:
+        if (not self.joined or self._name_dirty) and now - self._last_join >= JOIN_INTERVAL:
             self._last_join = now
-            body = p.encode_endpoint(self.local_addrs if self.direct_sock else [], self.direct_port)
+            body = p.encode_join(self.key, self.local_addrs if self.direct_sock else [], self.direct_port, self.name)
             self._send(self.link, self.link.relay, self.relay_sock, p.JOIN, self.player_id, body)
         # 没收到 ACK 前中继不 PING；直连照常（候选地址来自上一次 ACK）
         self._keepalive(self.link, self.relay_sock, self.player_id, now, relay_ping=self.joined)
@@ -615,5 +643,6 @@ class PlayerBridge(_BridgeBase):
 
     def status(self) -> dict:
         return dict(joined=self.joined, world_ports=list(self.world_ports), listen_ip=self.listen_ip,
+                    room=self.room, host_name=self.host_name,
                     listening=sorted(self.listeners), listen_errors=dict(self.listen_errors),
                     direct_ready=self.direct_sock is not None, **self._path_status(self.link))
