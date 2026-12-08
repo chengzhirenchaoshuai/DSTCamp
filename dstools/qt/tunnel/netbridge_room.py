@@ -156,7 +156,9 @@ class RoomMembersView(Card):
             name = player.get("name") or t("netroom.unnamed")
             row.avatar.set_text(name)
             row.name_label.setText(t("netroom.me", name=name) if pid == me else name)
-            row.sub_label.setText(t("netroom.player_sub", id=pid))
+            # 只有房主侧快照带 peer_ipv6；明确为 False 才标出好友没有 IPv6（只能走中继）
+            no_ipv6 = player.get("peer_ipv6") is False
+            row.sub_label.setText(t("netroom.player_sub_no_ipv6" if no_ipv6 else "netroom.player_sub", id=pid))
             direct = player.get("path") == path_state.DIRECT
             row.set_pill(t("netbridge.path_direct" if direct else "netbridge.path_relay"),
                          "SUCCESS" if direct else "BANNER_TEXT")

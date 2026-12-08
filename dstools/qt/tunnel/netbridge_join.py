@@ -800,8 +800,11 @@ class JoinRoomPanel(QWidget):
             rtt = status.get("direct_rtt_ms" if direct else "relay_rtt_ms")
             text = t("netjoin.status_direct" if direct else "netjoin.status_relay",
                      rtt=f"{rtt} ms" if rtt is not None else "--")
+            # 走中继时说明为什么打不通：本机没有 IPv6（自己能去光猫、路由器开）或房主没有
             if not direct and not status.get("direct_ready"):
                 text += t("netjoin.relay_only")
+            elif not direct and not status.get("peer_ipv6"):
+                text += t("netjoin.relay_host_no_ipv6")
             self._set_status(text, "SUCCESS")
 
 

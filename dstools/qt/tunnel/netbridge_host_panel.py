@@ -122,6 +122,10 @@ class HostPanel(QWidget):
         # 一句说明：没开房时说开了能干什么，开着时说好友怎么进
         self.hint_label = _label(muted=True)
         layout.addWidget(self.hint_label)
+        # 房间开着但本机没有公网 IPv6 时提示：好友都只能走中继
+        self.ipv6_label = _label()
+        self.ipv6_label.hide()
+        layout.addWidget(self.ipv6_label)
 
         # 房间成员：开着房时显示
         self.members = RoomMembersView(self)
@@ -268,6 +272,7 @@ class HostPanel(QWidget):
             widget.setVisible(is_server)
         if not is_server:
             self.heading.setText(t("netroom.title_none"))
+            self.ipv6_label.setVisible(False)
             self.members.setVisible(False)
             if self._settings_dialog is not None:
                 self._settings_dialog.close()
@@ -298,6 +303,11 @@ class HostPanel(QWidget):
     def _show_members(self, enabled: bool, status: dict) -> None:
         state = status.get("state")
         self.hint_label.setText(t("netbridge.hint") if enabled else t("netroom.intro_off"))
+        no_ipv6 = state == "running" and not status.get("direct_ready")
+        self.ipv6_label.setVisible(no_ipv6)
+        if no_ipv6:
+            self.ipv6_label.setText(t("netroom.no_ipv6"))
+            self.ipv6_label.setStyleSheet(f"color: {theme.hex('BANNER_TEXT')};")   # 每次刷新重设，跟随主题切换
         self.members.setVisible(enabled)
         if not enabled:
             return
