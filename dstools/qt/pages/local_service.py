@@ -24,8 +24,8 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QProgressBar, QRadioButton, QSizePolicy, QSplitter, QStyle, QTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QProgressBar, QSizePolicy, QSplitter, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from dstools.features.cluster_config.config_manager import (
@@ -73,6 +73,7 @@ from dstools.i18n import get_lang, t
 from dstools.models import Platform, SaveSource
 from dstools.qt import dialogs
 from dstools.qt.server.local_console import ConsolePane, ConsoleTabWidget, status_color
+from dstools.qt.option_cards import OptionCard, OptionCardsDialog
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
@@ -354,118 +355,7 @@ class _RollbackDialog(dialogs.Dialog):
             dialogs.show_warning(self.page.window(), t("local.rollback_title"), t("local.rollback_none_running"))
 
 
-class _OptionCard(QFrame):
-    """单选窗口里的一张选项卡：单选标题（后面可跟一个小标签，右侧可带"推荐"）、要点列表、可选的一行补充说明，
-    右下角可放一个状态文字（与最后一条要点同行，不额外占高度），整张卡片可点。
-    选中与否只换边框和底色，边框宽度不变，切换时内容不跳动。"""
-
-    def __init__(self, title: str, points: str, hint: str = "", *, recommended: bool, tag: str = "",
-                 corner: str = "", corner_color: str = "TEXT_MUTED"):
-        super().__init__()
-        self.setObjectName("optionCard")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 8, 14, 9)
-        layout.setSpacing(4)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        self.radio = QRadioButton(title)
-        self.radio.setFont(theme.font("FONT_SIZE_MD", bold=True))
-        head.addWidget(self.radio)
-        if tag:
-            tag_label = QLabel(tag)
-            tag_label.setFont(theme.font("FONT_SIZE_SM"))
-            tag_label.setStyleSheet(f"color: {theme.hex('TEXT_MUTED')};")
-            head.addWidget(tag_label)
-        head.addStretch(1)
-        if recommended:
-            badge = QLabel(t("local.scenario_recommended"))
-            badge.setFont(theme.font("FONT_SIZE_SM", bold=True))
-            badge.setStyleSheet(f"color: {theme.hex('ACCENT')}; border: 1px solid {theme.hex('ACCENT')}; "
-                                "border-radius: 9px; padding: 1px 10px; background: transparent;")
-            head.addWidget(badge)
-        layout.addLayout(head)
-
-        # 要点与说明对齐到标题文字起点（跳过单选圆点）
-        style = self.radio.style()
-        indent = (style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorWidth)
-                  + style.pixelMetric(QStyle.PixelMetric.PM_RadioButtonLabelSpacing))
-        details = QVBoxLayout()
-        details.setContentsMargins(indent, 0, 0, 0)
-        details.setSpacing(1)
-        point_list = points.split("\n")
-        for index, point in enumerate(point_list):
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            dot = QLabel("•")
-            dot.setFont(theme.font("FONT_SIZE_BASE"))
-            dot.setStyleSheet(f"color: {theme.hex('ACCENT')}; background: transparent;")
-            dot.setAlignment(Qt.AlignmentFlag.AlignTop)
-            text = QLabel(point)
-            text.setWordWrap(True)
-            text.setFont(theme.font("FONT_SIZE_BASE"))
-            text.setStyleSheet("background: transparent;")
-            row.addWidget(dot)
-            row.addWidget(text, 1)
-            if corner and index == len(point_list) - 1:
-                corner_label = QLabel(corner)
-                corner_label.setFont(theme.font("FONT_SIZE_SM"))
-                corner_label.setStyleSheet(f"color: {theme.hex(corner_color)}; background: transparent;")
-                row.addWidget(corner_label, 0, Qt.AlignmentFlag.AlignBottom)
-            details.addLayout(row)
-        if hint:
-            hint_label = QLabel(hint)
-            hint_label.setWordWrap(True)
-            hint_label.setFont(theme.font("FONT_SIZE_SM"))
-            hint_label.setStyleSheet(f"color: {theme.hex('TEXT_MUTED')}; background: transparent;")
-            details.addWidget(hint_label)
-        layout.addLayout(details)
-
-    def set_selected(self, selected: bool) -> None:
-        border, background = ("PRIMARY", "PRIMARY_LIGHT") if selected else ("CARD_BORDER", "CARD_BG")
-        self.setStyleSheet(f"QFrame#optionCard {{ border: 2px solid {theme.hex(border)}; border-radius: 10px; "
-                           f"background: {theme.hex(background)}; }}")
-        self.radio.setStyleSheet(f"color: {theme.hex('ACCENT' if selected else 'HEADING')};")
-
-    def mousePressEvent(self, event) -> None:
-        self.radio.click()
-        super().mousePressEvent(event)
-
-
-class _OptionCardsDialog(dialogs.Dialog):
-    """选项卡单选窗口的公共部分（开服场景、切换程序共用）：卡片互斥选中、选中样式、显示后收紧高度。"""
-
-    def _add_cards(self, cards: list, current) -> None:
-        """cards 为 [(选项值, _OptionCard)]，按顺序加入正文，选中 current 对应的一张。"""
-        group = QButtonGroup(self)
-        self._cards = dict(cards)
-        for value, card in cards:
-            group.addButton(card.radio)
-            card.radio.toggled.connect(self._restyle_cards)
-            card.radio.setChecked(value == current)
-            self.body.addWidget(card)
-        self._restyle_cards()
-
-    def _selected(self):
-        return next(value for value, card in self._cards.items() if card.radio.isChecked())
-
-    def _restyle_cards(self) -> None:
-        for card in self._cards.values():
-            card.set_selected(card.radio.isChecked())
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        # 自动换行的文字首次排版按较窄宽度估高，窗口底部多出空白：显示后按实际宽度收紧到内容高度
-        QTimer.singleShot(0, self._fit_height)
-
-    def _fit_height(self) -> None:
-        layout = self.layout()
-        if layout.hasHeightForWidth():
-            self.resize(self.width(), layout.heightForWidth(self.width()))
-
-
-class _RuntimeModeDialog(_OptionCardsDialog):
+class _RuntimeModeDialog(OptionCardsDialog):
     """"切换程序"窗口：游戏专服 / 独立专服两张选项卡，右下角标明本机是否已安装，点"保存"才生效。"""
 
     _MODES = ((RuntimeMode.CLIENT, RuntimeKind.CLIENT, "local.runtime_mode_client_points"),
@@ -480,7 +370,7 @@ class _RuntimeModeDialog(_OptionCardsDialog):
         for mode, kind, points_key in self._MODES:
             ok = installed[kind]
             # 没装某一种是正常情况（一般只用游戏专服），不算错误：已安装用绿色，未安装用灰色
-            card = _OptionCard(t(_RUNTIME_KIND_KEYS[kind]), t(points_key), recommended=mode is RuntimeMode.CLIENT,
+            card = OptionCard(t(_RUNTIME_KIND_KEYS[kind]), t(points_key), recommended=mode is RuntimeMode.CLIENT,
                                tag=t("local.runtime_mode_current_tag") if mode is current else "",
                                corner=t("local.runtime_installed" if ok else "local.runtime_not_installed"),
                                corner_color="SUCCESS" if ok else "TEXT_MUTED")
@@ -494,7 +384,7 @@ class _RuntimeModeDialog(_OptionCardsDialog):
         self.accept()
 
 
-class _UsageScenarioDialog(_OptionCardsDialog):
+class _UsageScenarioDialog(OptionCardsDialog):
     """"开服场景"窗口：自己电脑 / 云服务器两张选项卡二选一。
     首次启动时没有"取消"，关掉窗口（含按 Esc）也按当前选中的场景处理。"""
 
@@ -510,7 +400,7 @@ class _UsageScenarioDialog(_OptionCardsDialog):
         self._first_run = first_run
         self.body.addWidget(self.heading_label(t("local.scenario_heading")))
         self.body.addWidget(self.text_label(t("local.scenario_intro"), muted=True))
-        self._add_cards([(scenario, _OptionCard(t(title_key), t(points_key), t(hint_key),
+        self._add_cards([(scenario, OptionCard(t(title_key), t(points_key), t(hint_key),
                                                 recommended=scenario is UsageScenario.LOCAL,
                                                 tag=t("local.runtime_mode_current_tag")
                                                 if scenario is current and not first_run else ""))

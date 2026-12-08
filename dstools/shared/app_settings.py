@@ -35,6 +35,9 @@ _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
 _KEY_LITE_MODE_PROMPTED = "lite_mode_prompted"
+_KEY_APP_MODE = "app_mode"  # 使用模式："full" 完整（开服、管理存档）/ "client" 只加入朋友的房间，见 get_app_mode
+APP_MODE_FULL = "full"
+APP_MODE_CLIENT = "client"
 _KEY_CONNECT_CODE_USE_IP = "connect_code_use_ip"
 _DEFAULT_CUSTOM_BG_OPACITY = 0.35
 _KEY_WINDOW_POS = "window_pos"
@@ -672,6 +675,25 @@ def set_lite_mode_enabled(value: bool) -> None:
     data = load_settings()
     data[_KEY_LITE_MODE] = value
     save_settings(data)
+
+
+def get_app_mode() -> str | None:
+    """使用模式：APP_MODE_FULL（开服、管理存档）或 APP_MODE_CLIENT（只加入朋友的房间）；还没定过返回 None
+    （新用户首次启动时选，老用户启动时定为完整模式，见 app.py）。"""
+    value = load_settings().get(_KEY_APP_MODE)
+    return value if value in (APP_MODE_FULL, APP_MODE_CLIENT) else None
+
+
+def set_app_mode(mode: str) -> None:
+    if mode not in (APP_MODE_FULL, APP_MODE_CLIENT):
+        raise ValueError(mode)
+    data = load_settings()
+    data[_KEY_APP_MODE] = mode
+    save_settings(data)
+
+
+def is_client_mode() -> bool:
+    return get_app_mode() == APP_MODE_CLIENT
 
 
 def get_hide_local_saves() -> bool:

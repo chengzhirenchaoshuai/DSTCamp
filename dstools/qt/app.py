@@ -45,6 +45,25 @@ def notify_old_instance_busy(server_count: int) -> None:
     dialogs.show_info(None, t("app.old_instance_title"), t("app.old_instance_msg", count=server_count))
 
 
+def _ensure_app_mode(new_user: bool) -> None:
+    """使用模式还没定时：新用户在主窗口建好之前选一次（窗口按模式装配，选完不用重启）；
+    老用户一直用的就是完整功能，直接定为完整模式，不弹窗。"""
+    from dstools.shared import app_settings
+
+    if app_settings.get_app_mode() is not None:
+        return
+    if not new_user:
+        app_settings.set_app_mode(app_settings.APP_MODE_FULL)
+        return
+    from dstools.qt.app_mode_dialog import AppModeDialog
+
+    theme.load_fonts()
+    theme.apply_to_app()
+    dialog = AppModeDialog()
+    dialog.exec()
+    app_settings.set_app_mode(dialog.result_mode)
+
+
 def main() -> int:
     # 最先装上崩溃记录：窗口版没有控制台，之后任何未捕获异常或进程崩溃都写进 data/crash_log/
     from dstools.shared import crash_log
@@ -64,13 +83,17 @@ def main() -> int:
     clear_download_mark()
     cleanup_stale_update_artifacts()
     cleanup_stale_worker_dirs()
-    # 开服场景的老用户迁移要在建窗口（会写设置）之前做，靠设置文件是否为空区分新老用户
+    # 新老用户都靠设置文件是否为空区分，要在任何一步写设置之前取
+    from dstools.shared.app_settings import load_settings
+    new_user = not load_settings()
+    # 开服场景的老用户迁移要在建窗口（会写设置）之前做
     from dstools.features.local_service.usage_scenario import migrate_usage_scenario
     migrate_usage_scenario()
     # Qt 枚举系统字体时，Fixedsys/Terminal 等老式位图字体 DirectWrite 不支持，会刷一串
     # "CreateFontFaceFromHDC() failed" 警告（从终端启动时可见）。不影响任何显示，屏蔽这一类。
     QLoggingCategory.setFilterRules("qt.qpa.fonts.warning=false")
     app = _application()
+    _ensure_app_mode(new_user)
     window = create_window(app)
     window.show()
     if update_failure:
