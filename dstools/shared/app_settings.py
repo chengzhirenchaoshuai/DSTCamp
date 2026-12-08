@@ -884,7 +884,8 @@ def get_netbridge_host(cluster_path: Path) -> dict | None:
      "provider": 桥接隧道所在穿透（"lolia"/"selfhost"/"sakura"）或 None, "tunnel": 隧道名或 ID, "host": 节点地址,
      "relay_port": 中继口（= 隧道远程端口）, "node": 节点 ID（自建节点和早期记录为 None）,
      "nodes": {隧道类型: 节点 ID}，这个存档的牵线隧道在 Lolia/樱花上选的节点（关闭后保留，下次开启用）}。
-    密钥在关闭后保留，重新开启时房间码不变。"""
+    关闭（enabled 为 False）时密钥和隧道信息都保留，隧道也不删，重新开启复用同一条隧道、房间码不变；
+    删除存档时按这里记的隧道删除。"""
     raw = (load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}).get(str(cluster_path))
     if not isinstance(raw, dict):
         return None

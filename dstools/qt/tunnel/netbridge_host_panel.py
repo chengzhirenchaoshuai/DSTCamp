@@ -8,7 +8,8 @@
   Lolia、樱花的节点在下拉框后面单独选、按存档记，可以跟游戏映射不同（没选过时沿用「内网穿透」页当前选的节点）；
   已开启时换节点就是迁移，房间码随之改变。
 - 开启：确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
-- 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变（换了隧道类型或节点除外）。
+- 关闭：确认后停止桥接，牵线隧道和设置都保留（仍占 1 个隧道名额 / 自建节点端口），下次开启复用同一条隧道，
+  房间码不变；删除存档时才删隧道。关闭期间改选了别的隧道类型再开启，新隧道建好后删掉旧的那条。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
 - 连接日志：log_headline() / log_status_lines() 给「好友直连」页下面的日志卡片用（每个好友的路径、延迟、切换次数）。
 """
@@ -236,7 +237,9 @@ class HostPanel(QWidget):
     def _selected_provider(self, settings) -> str | None:
         if settings and settings["enabled"] and settings["provider"]:
             return settings["provider"]
-        return self._choice or self._pick_provider(self._cluster)
+        # 关闭时保留着隧道：默认还用它（重新开启房间码不变），用户在下拉框改选了才换
+        kept = settings["provider"] if settings else None
+        return self._choice or kept or self._pick_provider(self._cluster)
 
     def refresh(self) -> None:
         cluster = self._cluster
@@ -538,10 +541,13 @@ class HostPanel(QWidget):
 
         def done(result) -> None:
             settings, info = result
+            old = dict(settings)
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
             self._choice = None
             self._after_bridge_built(cluster, provider, info.get("node"))
+            # 关闭期间改选了别的隧道类型：保留着的旧类型隧道删掉（同一种隧道已被复用或迁移，不用管）
+            self._delete_old_provider(cluster, old, provider)
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
@@ -570,13 +576,7 @@ class HostPanel(QWidget):
             settings.update(enabled=True, provider=provider, **info)
             app_settings.set_netbridge_host(cluster.path, settings)
             self._after_bridge_built(cluster, provider, info.get("node"))
-            # 同一种隧道迁移时旧隧道已处理（Lolia 建新删旧，樱花原隧道迁移）；换类型才删旧的。
-            # Lolia、自建节点共用一个 frpc 配置文件：新隧道是这两种时配置已写好，清理旧隧道时不能删
-            if old["provider"] and old["provider"] != provider:
-                keep = provider != host_setup.PROVIDER_SAKURA
-                run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: None,
-                          lambda exc: dialogs.show_warning(self.window(), t("netbridge.label"),
-                                                           t("netbridge.disable_failed", detail=exc)))
+            self._delete_old_provider(cluster, old, provider)
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
@@ -584,29 +584,28 @@ class HostPanel(QWidget):
 
         run_async(self._prepare_work(cluster, provider, node_id), done, error)
 
+    def _delete_old_provider(self, cluster, old: dict, provider: str) -> None:
+        """换了隧道类型（开启时改选、已开启时切换）：新隧道建好后删掉旧类型那条。同一种隧道迁移时旧隧道已处理
+        （Lolia 建新删旧，樱花原隧道迁移）。Lolia、自建节点共用一个 frpc 配置文件：新隧道是这两种时配置已写好，
+        清理旧隧道时不能删。"""
+        if not old.get("provider") or old["provider"] == provider:
+            return
+        keep = provider != host_setup.PROVIDER_SAKURA
+        run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: None,
+                  lambda exc: dialogs.show_warning(self.window(), t("netbridge.label"),
+                                                   t("netbridge.disable_failed", detail=exc)))
+
     def _disable(self, settings: dict) -> None:
+        """关闭：停止桥接，牵线隧道和设置都保留，下次开启复用同一条隧道、房间码不变；删除存档时才删隧道。"""
         cluster = self._cluster
         if not dialogs.ask_yes_no(self.window(), t("netbridge.label"), t("netbridge.disable_confirm"),
                                   danger=True):
             return
-        old = dict(settings)
-        # 先改设置并停掉桥接：删隧道失败也不再随开服启动；下拉框保持刚才用的类型
-        self._choice = old["provider"]
-        settings.update(enabled=False, provider=None, tunnel=None, host="", relay_port=None, node=None)
+        self._choice = None
+        settings.update(enabled=False)
         app_settings.set_netbridge_host(cluster.path, settings)
-        self._codes.pop(str(cluster.path), None)
         self.ctx.netbridge_host.restart(cluster)
-        self._set_busy(True)
-
-        def done(_result) -> None:
-            self._set_busy(False)
-            self._load_overview(force=True)
-
-        def error(exc: Exception) -> None:
-            self._set_busy(False)
-            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.disable_failed", detail=exc))
-
-        run_async(lambda: host_setup.delete_bridge(cluster, old), done, error)
+        self.refresh()
 
     # ---- 复制房间码 ----
     def _copy_code(self) -> None:
