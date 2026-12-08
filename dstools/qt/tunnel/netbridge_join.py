@@ -178,7 +178,8 @@ def _label(muted: bool = False, wrap: bool = True) -> QLabel:
 class JoinRoomPanel(QWidget):
     """「加入好友房间」面板（客户端模式页面、完整模式的 JoinRoomDialog 共用）。只负责显示和操作 PlayerSession，切页签不断开连接。"""
 
-    def __init__(self, session: PlayerSession, is_steam=lambda: True, parent=None):
+    def __init__(self, session: PlayerSession, is_steam=lambda: True, log_button: bool = True, parent=None):
+        """log_button 为 False 时不显示「连接日志」按钮（客户端模式页面直接嵌着日志）。"""
         super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
@@ -227,6 +228,7 @@ class JoinRoomPanel(QWidget):
         self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
         bottom_row.addWidget(self.copy_log_button)
+        self.copy_log_button.setVisible(log_button)
         bottom_row.addWidget(self.bundle_button)
         layout.addLayout(bottom_row)
 

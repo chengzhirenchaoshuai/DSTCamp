@@ -2,8 +2,9 @@
 
 - LogBuffer：线程安全的定长日志，引擎线程写、界面线程按"已看过几行"增量取。每行可带标记
   （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗。
-- ConnectionLogDialog：非模态窗口，最上面一行大字是当前连接（直连绿色、中继琥珀色），下面是详细状态
-  （延迟、切换次数、流量等），再下面是实时追加的日志；每 0.5 秒刷新。可复制（状态加日志一起，方便发群）。
+- ConnectionLogView：最上面一行大字是当前连接（直连绿色、中继琥珀色），下面是详细状态
+  （延迟、切换次数、流量等），再下面是实时追加的日志；显示时每 0.5 秒刷新。客户端模式页面直接嵌入。
+- ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，可复制（状态加日志一起，方便发群），
   关掉窗口不影响连接。
 """
 
@@ -14,7 +15,7 @@ from html import escape
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.netbridge import path_state
 from dstools.i18n import t
@@ -79,52 +80,61 @@ class LogBuffer:
         return total, lines[len(lines) - missing:] if missing else [], False
 
 
-class ConnectionLogDialog(dialogs.Dialog):
-    """连接日志窗口。buffer() 返回当前要看的 LogBuffer（房主侧随存档切换，可能为 None），
-    headline() 返回 (当前连接一行文字, 标记或 None)，status() 返回详细状态的若干行；每 0.5 秒取一次。"""
+class ConnectionLogView(QWidget):
+    """连接日志内容：当前连接大字（可省略）、详细状态、实时日志。只在显示时刷新（每 0.5 秒），
+    切走页签、最小化到托盘时不空转。窗口（ConnectionLogDialog）和客户端模式页面都用它。
 
-    def __init__(self, parent, title: str, buffer, headline, status, copied_text: str):
-        super().__init__(parent, title, "lg")
-        self.setModal(False)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    buffer() 返回当前要看的 LogBuffer（房主侧随存档切换，可能为 None），headline() 返回
+    (当前连接一行文字, 标记或 None)，为 None 时不显示这一行（页面上已有状态行），status() 返回详细状态的若干行。"""
+
+    def __init__(self, buffer, headline, status, min_log_height: int = 260, parent=None):
+        super().__init__(parent)
         self._buffer_func, self._headline_func, self._status_func = buffer, headline, status
-        self._copied_text = copied_text
         self._buffer = None
         self._seen = 0
-
-        self.headline_label = self.text_label("", size_key="FONT_SIZE_MD")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(dialogs.DIALOG_SPACING)
+        self.headline_label = QLabel()
+        self.headline_label.setWordWrap(True)
         self.headline_label.setFont(theme.font("FONT_SIZE_MD", bold=True))
-        self.body.addWidget(self.headline_label)
-        self.status_label = self.text_label("")
+        self.headline_label.setVisible(headline is not None)
+        layout.addWidget(self.headline_label)
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_label.setFont(theme.font("FONT_SIZE_SM"))
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.body.addWidget(self.status_label)
+        layout.addWidget(self.status_label)
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
         self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.view.setFont(theme.font("FONT_SIZE_SM"))
         self.view.setPlaceholderText(t("netlog.empty"))
-        self.view.setMinimumHeight(260)
-        self.body.addWidget(self.view, 1)
-        self.copy_button = dialogs.style_button(QPushButton(t("netlog.copy_btn")), "secondary")
-        self.copy_button.setAutoDefault(False)
-        self.copy_button.clicked.connect(self._copy)
-        close = QPushButton(t("dlg.close_btn"))
-        close.clicked.connect(self.close)
-        self.add_footer([self.copy_button], [close])
-        dialogs.fit_to_screen(self, dialogs.DIALOG_WIDTHS["lg"], 560)
+        self.view.setMinimumHeight(min_log_height)
+        layout.addWidget(self.view, 1)
 
         self._timer = QTimer(self)
         self._timer.setInterval(_REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event) -> None:
         self._timer.start()
         self.refresh()
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
 
     def refresh(self) -> None:
-        text, tag = self._headline_func()
-        self.headline_label.setText(text)
-        color = _TAG_COLORS.get(tag)
-        self.headline_label.setStyleSheet(f"color: {theme.hex(color)};" if color else "")
-        self.status_label.setText("\n".join(self._status_func()))
+        if self._headline_func is not None:
+            text, tag = self._headline_func()
+            self.headline_label.setText(text)
+            color = _TAG_COLORS.get(tag)
+            self.headline_label.setStyleSheet(f"color: {theme.hex(color)};" if color else "")
+        status = self._status_func()
+        self.status_label.setText("\n".join(status))
+        self.status_label.setVisible(bool(status))
         buffer = self._buffer_func()
         if buffer is not self._buffer:            # 房主侧切了存档：换成那个存档的日志
             self._buffer, self._seen = buffer, 0
@@ -151,11 +161,36 @@ class ConnectionLogDialog(dialogs.Dialog):
         else:                                     # 标记行加粗上色；appendHtml 每次是新的一段，不影响后面的行
             self.view.appendHtml(f'<b style="color:{theme.hex(color)}">{escape(line)}</b>')
 
+    def copy_text(self) -> str:
+        """「复制状态和日志」的内容：当前连接、详细状态、全部日志（不只是已显示的）。"""
+        head = [self._headline_func()[0]] if self._headline_func is not None else []
+        text = "\n".join(head + self._status_func())
+        buffer = self._buffer_func()
+        if buffer is not None:
+            text += "\n\n" + buffer.text()
+        return text.strip()
+
+
+class ConnectionLogDialog(dialogs.Dialog):
+    """连接日志窗口：非模态，关掉即销毁，不影响连接。"""
+
+    def __init__(self, parent, title: str, buffer, headline, status, copied_text: str):
+        super().__init__(parent, title, "lg")
+        self.setModal(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._copied_text = copied_text
+        self.log_view = ConnectionLogView(buffer, headline, status)
+        self.body.addWidget(self.log_view, 1)
+        self.copy_button = dialogs.style_button(QPushButton(t("netlog.copy_btn")), "secondary")
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self._copy)
+        close = QPushButton(t("dlg.close_btn"))
+        close.clicked.connect(self.close)
+        self.add_footer([self.copy_button], [close])
+        dialogs.fit_to_screen(self, dialogs.DIALOG_WIDTHS["lg"], 560)
+
     def _copy(self) -> None:
-        text = "\n".join([self._headline_func()[0], *self._status_func()])
-        if self._buffer is not None:
-            text += "\n\n" + self._buffer.text()
-        QGuiApplication.clipboard().setText(text)
+        QGuiApplication.clipboard().setText(self.log_view.copy_text())
         dialogs.show_toast(self, self._copied_text, near=self.copy_button)
 
 
