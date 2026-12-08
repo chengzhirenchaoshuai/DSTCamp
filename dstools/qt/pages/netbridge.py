@@ -37,24 +37,26 @@ class NetbridgePage(Page):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        host_card, host_layout = section_card(t("netbridge.host_title"))
-        self._host_heading = host_layout.itemAt(0).widget()
+        host_card, host_layout = section_card()          # 标题在 HostPanel 的标题行里（与状态、按钮同一行）
         self.host = HostPanel(ctx)
         host_layout.addWidget(self.host)
         layout.addWidget(host_card)
 
         # 房主侧连接日志直接放在页面上：当前连接已在上面的状态行，这里只放详细状态和日志
-        self.log_card, log_layout = section_card(t("netlog.card_title"))
-        self._log_heading = log_layout.itemAt(0).widget()
-        self.log_view = ConnectionLogView(lambda: ctx.netbridge_host.log_buffer(self.host._cluster), None,
-                                          self.host.log_status_lines, min_log_height=160)
-        log_layout.addWidget(self.log_view, 1)
-        copy_row = QHBoxLayout()
-        copy_row.addStretch(1)
+        self.log_card, log_layout = section_card()
+        log_header = QHBoxLayout()                    # 标题和复制按钮同一行，省出一行给日志
+        self._log_heading = QLabel()
+        self._log_heading.setProperty("heading", True)
+        self._log_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
         self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_log_button.clicked.connect(self._copy_log)
-        copy_row.addWidget(self.copy_log_button)
-        log_layout.addLayout(copy_row)
+        log_header.addWidget(self._log_heading)
+        log_header.addStretch(1)
+        log_header.addWidget(self.copy_log_button)
+        log_layout.addLayout(log_header)
+        self.log_view = ConnectionLogView(lambda: ctx.netbridge_host.log_buffer(self.host._cluster), None,
+                                          self.host.log_status_lines, min_log_height=140)
+        log_layout.addWidget(self.log_view, 1)
         layout.addWidget(self.log_card, 1)             # 占满剩余空间；本地存档隐藏时由末尾的伸缩项占位
 
         # 自己开服的人也会去朋友房间玩：留一个入口，不用为此切到客户端模式（要重启）
@@ -69,6 +71,7 @@ class NetbridgePage(Page):
         join_row.addWidget(self.join_button)
         layout.addLayout(join_row)
         layout.addStretch()
+        self._log_heading.setText(t("netlog.card_title"))
         self.copy_log_button.setText(t("netlog.copy_btn"))
         self._join_dialog: JoinRoomDialog | None = None
         ctx.netbridge_player.changed.connect(self._update_join_button)
@@ -91,7 +94,7 @@ class NetbridgePage(Page):
 
     def _copy_log(self) -> None:
         # 当前连接一行放最前面，发到群里一眼能看出直连还是中继
-        text = self.host.log_headline()[0] + "\n" + self.log_view.copy_text()
+        text = "\n".join(self.host.log_copy_header()) + "\n" + self.log_view.copy_text()
         QGuiApplication.clipboard().setText(text)
         dialogs.show_toast(self.window(), t("netlog.copied"), near=self.copy_log_button)
 
@@ -101,7 +104,6 @@ class NetbridgePage(Page):
         self.log_card.setVisible(cluster is not None and cluster.source == SaveSource.SERVER)
 
     def retranslate(self) -> None:
-        self._host_heading.setText(t("netbridge.host_title"))
         self.host.retranslate()
         self._log_heading.setText(t("netlog.card_title"))
         self.copy_log_button.setText(t("netlog.copy_btn"))

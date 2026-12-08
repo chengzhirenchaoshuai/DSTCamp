@@ -1,4 +1,5 @@
-"""「好友直连」页签的「我开房」卡片：开启/关闭、牵线隧道选择与迁移、复制房间码、运行状态和已连接的好友。
+"""「好友直连」页签的「我开房」卡片：标题行是状态与「复制房间码」「开启/关闭」，下面是牵线隧道选择与迁移。
+已连接好友的明细在页面下方的「连接日志」卡片里（log_headline / log_status_lines），这里只显示人数。
 
 跟着主窗口当前选的存档走；只有服务器存档能开房。
 - 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
@@ -83,23 +84,30 @@ class HostPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self.cluster_label = _label(muted=True)
+        layout.setSpacing(8)
+        # 标题行：「我开房」+ 状态，右边是复制房间码和开启/关闭（存档名上方存档栏已有，不再重复）
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        self.heading = QLabel()
+        self.heading.setProperty("heading", True)
+        self.heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
+        self.status_label = _label()
+        self.copy_button = dialogs.style_button(QPushButton(), "secondary")
+        self.copy_button.clicked.connect(self._copy_code)
+        self.toggle_button = QPushButton()
+        self.toggle_button.clicked.connect(self._on_toggle)
+        header.addWidget(self.heading)
+        header.addWidget(self.status_label, 1)
+        header.addWidget(self.copy_button)
+        header.addWidget(self.toggle_button)
+        layout.addLayout(header)
         self.not_server_label = _label(muted=True)
-        layout.addWidget(self.cluster_label)
         layout.addWidget(self.not_server_label)
 
         self.body = QWidget()
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(6)
-        status_row = QHBoxLayout()
-        self.status_label = _label()
-        self.toggle_button = QPushButton()
-        self.toggle_button.clicked.connect(self._on_toggle)
-        status_row.addWidget(self.status_label, 1)
-        status_row.addWidget(self.toggle_button)
-        body.addLayout(status_row)
 
         tunnel_row = QHBoxLayout()
         self.tunnel_title = _label(wrap=False)
@@ -116,25 +124,12 @@ class HostPanel(QWidget):
         tunnel_row.addWidget(self.node_button)
         tunnel_row.addWidget(self.refresh_button)
         tunnel_row.addStretch(1)
-        body.addSpacing(4)
         body.addLayout(tunnel_row)
         self.desc_label = _label(muted=True)
         body.addWidget(self.desc_label)
-        body.addSpacing(4)
-
-        code_row = QHBoxLayout()
-        self.code_label = _label(wrap=False)
-        self.copy_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_button.clicked.connect(self._copy_code)
-        code_row.addWidget(self.code_label)
-        code_row.addWidget(self.copy_button)
-        code_row.addStretch(1)
-        body.addLayout(code_row)
-        self.players_label = _label()
-        body.addWidget(self.players_label)
-        # 通用说明跟上面这种隧道的说明隔开，免得连成一大段
+        # 通用说明压成一行，跟上面这种隧道的说明稍微隔开
         self.hint_label = _label(muted=True)
-        body.addSpacing(10)
+        body.addSpacing(4)
         body.addWidget(self.hint_label)
         layout.addWidget(self.body)
 
@@ -158,11 +153,12 @@ class HostPanel(QWidget):
         self.refresh()
 
     def retranslate(self) -> None:
-        self.copy_button.setText(t("netbridge.copy_code_btn"))
-        self.code_label.setText(t("netbridge.code_label"))   # 房间码是进房凭证，界面上不显示内容
+        self.heading.setText(t("netbridge.host_title"))
+        self.copy_button.setText(t("netbridge.copy_code_btn"))   # 房间码是进房凭证，界面上不显示内容
         self.hint_label.setText(t("netbridge.hint"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
+        self.tunnel_title.setToolTip(t("netbridge.tunnel_tip"))
         self.refresh_button.setText(t("netbridge.refresh_quota_btn"))
         self._update_row_widths()
         self.refresh()
@@ -239,10 +235,10 @@ class HostPanel(QWidget):
     def refresh(self) -> None:
         cluster = self._cluster
         is_server = cluster is not None and cluster.source == SaveSource.SERVER
-        self.cluster_label.setText(t("netbridge.host_cluster", name=cluster.name) if cluster else "")
-        self.cluster_label.setVisible(cluster is not None)
         self.not_server_label.setVisible(not is_server)
         self.body.setVisible(is_server)
+        for widget in (self.status_label, self.copy_button, self.toggle_button):
+            widget.setVisible(is_server)
         if not is_server:
             return
         settings = self._settings()
@@ -252,12 +248,10 @@ class HostPanel(QWidget):
         self.toggle_button.setEnabled(not self._busy)
         self.provider_combo.setEnabled(not self._busy)
         self.copy_button.setEnabled(enabled and not self._busy)
-        self.code_label.setVisible(enabled)
         self.copy_button.setVisible(enabled)
         self._fill_providers(settings, enabled)
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
-        self._show_players(status)
 
     def _fill_providers(self, settings, enabled: bool) -> None:
         selected = self._selected_provider(settings)
@@ -313,22 +307,6 @@ class HostPanel(QWidget):
         else:
             self._set_status(t("netbridge.status_waiting"), "TEXT_MUTED")
 
-    def _show_players(self, status: dict) -> None:
-        running = status.get("state") == "running"
-        players = (status.get("players") or []) if running else []
-        self.players_label.setVisible(running)
-        if not players:
-            self.players_label.setText(t("netbridge.no_players"))
-            return
-        lines = [t("netbridge.players_title")]
-        for index, player in enumerate(players, 1):
-            direct = player.get("path") == path_state.DIRECT
-            rtt = player.get("direct_rtt_ms" if direct else "relay_rtt_ms")
-            lines.append(t("netbridge.player_line", n=index,
-                           path=t("netbridge.path_direct" if direct else "netbridge.path_relay"),
-                           rtt=f"{rtt} ms" if rtt is not None else "--"))
-        self.players_label.setText("\n".join(lines))
-
     def log_headline(self) -> tuple[str, str | None]:
         """连接日志窗口最上面的大字：沿用状态行（「直连 N · 中继 N」等）；有人走中继时琥珀色，全直连绿色。"""
         cluster = self._cluster
@@ -344,23 +322,31 @@ class HostPanel(QWidget):
             return text, TAG_RELAY if status.get("relay") else TAG_DIRECT
         return text, None
 
-    def log_status_lines(self) -> list[str]:
-        """连接日志窗口顶部的详细状态（每秒取一次）：存档、状态、牵线隧道、直连通道和每个好友的路径详情。
-        不写房间码和节点地址。"""
+    def log_copy_header(self) -> list[str]:
+        """「复制状态和日志」开头几行：当前连接（放第一行，发群一眼看出直连还是中继）、存档、牵线隧道
+        （页面上这些在上面已有，只在复制时带上）。"""
         cluster = self._cluster
         if cluster is None:
             return []
-        lines = [t("netbridge.host_cluster", name=cluster.name)]
-        if cluster.source != SaveSource.SERVER:
-            return lines + [t("netbridge.host_not_server")]
+        lines = [self.log_headline()[0], t("netbridge.host_cluster", name=cluster.name)]
+        settings = self._settings()
+        if settings and settings["enabled"] and settings["provider"]:
+            lines.append(t("netlog.host_tunnel", provider=t(f"netbridge.provider_{settings['provider']}"),
+                           port=settings["relay_port"] or "--"))
+        return lines
+
+    def log_status_lines(self) -> list[str]:
+        """连接日志卡片的详细状态（定时取）：开着房时的直连通道和每个好友的路径详情；其它时候为空。
+        不写房间码和节点地址。"""
+        cluster = self._cluster
+        if cluster is None or cluster.source != SaveSource.SERVER:
+            return []
         settings = self._settings()
         enabled = bool(settings and settings["enabled"])
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
-        if enabled and settings["provider"]:
-            lines.append(t("netlog.host_tunnel", provider=t(f"netbridge.provider_{settings['provider']}"),
-                           port=settings["relay_port"] or "--"))
         if status.get("state") != "running":
-            return lines
+            return []
+        lines = []
         lines.append(t("netlog.direct_ready" if status.get("direct_ready") else "netlog.direct_none"))
         players = status.get("players") or []
         if not players:
