@@ -192,7 +192,7 @@ class NetbridgeHost(QObject):
 
     def _mark(self, cluster, text: str, tag: str) -> None:
         """醒目的状态标记行（好友连上、切换路径、断开）：落盘并记进内存日志。"""
-        FrpcOutputLog(cluster.path, _LOG_SOURCE).note(f"==== {text} ====")
+        FrpcOutputLog(cluster.path, _LOG_SOURCE).note(text)   # 落盘时 note 自带「==== [好友直连]」前缀，不再包一层
         self._buffer(str(cluster.path)).mark(text, tag)
 
     def _mark_paths(self, run: _Run, players: list[dict]) -> None:
