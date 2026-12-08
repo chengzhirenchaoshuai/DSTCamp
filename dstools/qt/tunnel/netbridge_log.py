@@ -2,10 +2,10 @@
 
 - LogBuffer：线程安全的定长日志，引擎线程写、界面线程按"已看过几行"增量取。每行可带标记
   （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗；
-  标记为「明细」（frpc 的普通输出、引擎的英文调试行）的行默认折叠，勾选「显示详细日志」才显示，复制时都带上。
+  标记为「明细」（frpc 的普通输出、引擎的英文调试行）的行默认折叠，勾选「显示详细日志」才显示。
 - ConnectionLogView：最上面一行大字是当前连接（直连绿色、中继琥珀色），下面是详细状态
   （延迟、切换次数、流量等），再下面是实时追加的日志；显示时每 0.5 秒刷新。客户端模式页面直接嵌入。
-- ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，可复制（状态加日志一起，方便发群），
+- ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，
   关掉窗口不影响连接。
 """
 
@@ -14,7 +14,7 @@ import time
 from collections import deque
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.netbridge import path_state
@@ -136,7 +136,6 @@ class ConnectionLogView(QWidget):
         status_row.addWidget(self.status_label, 1)
         self.detail_check = QCheckBox(t("netlog.show_detail"), self)
         self.detail_check.setFont(theme.font("FONT_SIZE_SM"))
-        self.detail_check.setToolTip(t("netlog.show_detail_tip"))
         self.detail_check.toggled.connect(self._on_detail_toggled)
         status_row.addWidget(self.detail_check, 0, Qt.AlignmentFlag.AlignBottom)
         layout.addLayout(status_row)
@@ -228,40 +227,23 @@ class ConnectionLogView(QWidget):
             cursor.insertBlock(QTextBlockFormat(), fmt)
         cursor.insertText(line, fmt)
 
-    def copy_text(self) -> str:
-        """「复制状态和日志」的内容：当前连接、详细状态、全部日志（不只是已显示的）。"""
-        head = [self._headline_func()[0]] if self._headline_func is not None else []
-        text = "\n".join(head + self._status_func())
-        buffer = self._buffer_func()
-        if buffer is not None:
-            text += "\n\n" + buffer.text()
-        return text.strip()
-
 
 class ConnectionLogDialog(dialogs.Dialog):
     """连接日志窗口：非模态，关掉即销毁，不影响连接。"""
 
-    def __init__(self, parent, title: str, buffer, headline, status, copied_text: str):
+    def __init__(self, parent, title: str, buffer, headline, status):
         super().__init__(parent, title, "lg")
         self.setModal(False)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self._copied_text = copied_text
         self.log_view = ConnectionLogView(buffer, headline, status)
         self.body.addWidget(self.log_view, 1)
-        self.copy_button = dialogs.style_button(QPushButton(t("netlog.copy_btn")), "secondary")
-        self.copy_button.setAutoDefault(False)
-        self.copy_button.clicked.connect(self._copy)
         close = QPushButton(t("dlg.close_btn"))
         close.clicked.connect(self.close)
-        self.add_footer([self.copy_button], [close])
+        self.add_footer(right=[close])
         dialogs.fit_to_screen(self, dialogs.DIALOG_WIDTHS["lg"], 560)
 
-    def _copy(self) -> None:
-        QGuiApplication.clipboard().setText(self.log_view.copy_text())
-        dialogs.show_toast(self, self._copied_text, near=self.copy_button)
 
-
-def open_log_dialog(owner, attr: str, title: str, buffer, headline, status, copied_text: str) -> None:
+def open_log_dialog(owner, attr: str, title: str, buffer, headline, status) -> None:
     """打开（已开着时切到前台）owner 上记在 attr 的日志窗口。"""
     dialog = getattr(owner, attr, None)
     try:
@@ -271,6 +253,6 @@ def open_log_dialog(owner, attr: str, title: str, buffer, headline, status, copi
             return
     except RuntimeError:                          # 窗口关闭后 C++ 对象已删除
         pass
-    dialog = ConnectionLogDialog(owner.window(), title, buffer, headline, status, copied_text)
+    dialog = ConnectionLogDialog(owner.window(), title, buffer, headline, status)
     setattr(owner, attr, dialog)
     dialog.show()

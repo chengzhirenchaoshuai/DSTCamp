@@ -602,7 +602,7 @@ class JoinRoomPanel(QWidget):
 
     def _open_log(self) -> None:
         open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,
-                        self.log_headline, self.log_status_lines, t("netjoin.log_copied"))
+                        self.log_headline, self.log_status_lines)
 
     def log_headline(self) -> tuple[str, str | None]:
         """连接日志窗口最上面的大字：当前连接（直连 / 中继 / 连不上），沿用面板上的状态文字。"""

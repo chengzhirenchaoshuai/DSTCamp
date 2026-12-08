@@ -1,15 +1,14 @@
 """客户端模式的唯一页面：「加入好友房间」（标题行带状态；粘贴房间码、连接，连上后复制命令、启动游戏），
-下面直接嵌着「连接日志」（标题行有「复制状态和日志」「生成日志包」；详细状态 + 实时日志，占满剩余空间）。
+下面直接嵌着「连接日志」（标题行有「生成日志包」；详细状态 + 实时日志，占满剩余空间）。
 
 连接本身在 ctx.netbridge_player；完整模式在「好友直连」页签点「加入好友房间…」打开同一个面板。
 """
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from dstools.i18n import t
-from dstools.qt import dialogs
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.tunnel.netbridge_join import JoinRoomPanel
@@ -44,15 +43,12 @@ class ClientPage(Page):
 
         # 连接日志直接放在页面上：当前连接已在上面的状态行，这里不再重复大字，只放详细状态和日志
         log_card, log_layout = section_card()
-        log_header = QHBoxLayout()                    # 标题和两个日志按钮同一行，省出一行给日志
+        log_header = QHBoxLayout()                    # 标题和日志包按钮同一行，省出一行给日志
         self._log_heading = QLabel()
         self._log_heading.setProperty("heading", True)
         self._log_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
-        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_log_button.clicked.connect(self._copy_log)
         log_header.addWidget(self._log_heading)
         log_header.addStretch(1)
-        log_header.addWidget(self.copy_log_button)
         log_header.addWidget(self.join.bundle_button)  # 面板的「生成日志包」放到这里（逻辑仍在面板）
         log_layout.addLayout(log_header)
         self.log_view = ConnectionLogView(lambda: ctx.netbridge_player.log, None, self.join.log_status_lines,
@@ -78,14 +74,7 @@ class ClientPage(Page):
         if state == Qt.ApplicationState.ApplicationActive and self.isVisible():
             self.join.fill_from_clipboard()
 
-    def _copy_log(self) -> None:
-        # 当前连接一行放最前面，发到群里一眼能看出直连还是中继
-        state = t("netlog.headline", state=self.join.status_label.text() or t("netjoin.status_idle"))
-        QGuiApplication.clipboard().setText(state + "\n" + self.log_view.copy_text())
-        dialogs.show_toast(self.window(), t("netjoin.log_copied"), near=self.copy_log_button)
-
     def retranslate(self) -> None:
         self._log_heading.setText(t("netlog.card_title"))
-        self.copy_log_button.setText(t("netlog.copy_btn"))
         self.mode_hint.setText(t("client.mode_hint"))
         self.join.retranslate()

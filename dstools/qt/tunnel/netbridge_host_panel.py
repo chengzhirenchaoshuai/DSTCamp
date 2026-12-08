@@ -1,5 +1,5 @@
 """「好友直连」页签的房间卡片：标题行是房间名（存档的服务器名）、状态（房间是否开放 + 专服情况），
-右边是「重试直连」「复制房间码」（开着房时）或「开启房间」（没开时）和「房间设置」；
+右边是「复制房间码」（开着房时）或「开启房间」（没开时）和「房间设置」；「重试直连」由页面放在连接日志标题行；
 下面是一句说明、「房间成员」（房主自己 + 连进来的好友：名字、直连/中继、延迟）。
 「房间设置」弹窗里是牵线隧道选择与迁移、节点、名额用量和「关闭房间」。
 房间开着就常驻（见 NetbridgeHost），不用开服好友也能先连进来。
@@ -109,10 +109,11 @@ class HostPanel(QWidget):
         self._settings_dialog: dialogs.Dialog | None = None
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
-        # 有好友走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试）
-        self.retry_button = dialogs.style_button(QPushButton(), "secondary")
+        # 有好友走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试）。
+        # 由「好友直连」页放到连接日志标题行；先挂在面板下隐藏，没父控件时设可见会闪独立小窗口
+        self.retry_button = dialogs.style_button(QPushButton(self), "secondary")
+        self.retry_button.hide()
         self.retry_button.clicked.connect(self._retry_direct)
-        header.addWidget(self.retry_button)
         header.addWidget(self.copy_button)
         header.addWidget(self.toggle_button)
         header.addWidget(self.settings_button)
@@ -474,19 +475,6 @@ class HostPanel(QWidget):
         if status.get("state") == "running" and status.get("players"):
             return text, TAG_RELAY if status.get("relay") else TAG_DIRECT
         return text, None
-
-    def log_copy_header(self) -> list[str]:
-        """「复制状态和日志」开头几行：当前连接（放第一行，发群一眼看出直连还是中继）、存档、牵线隧道
-        （页面上这些在上面已有，只在复制时带上）。"""
-        cluster = self._cluster
-        if cluster is None:
-            return []
-        lines = [self.log_headline()[0], t("netbridge.host_cluster", name=cluster.name)]
-        settings = self._settings()
-        if settings and settings["enabled"] and settings["provider"]:
-            lines.append(t("netlog.host_tunnel", provider=t(f"netbridge.provider_{settings['provider']}"),
-                           port=settings["relay_port"] or "--"))
-        return lines
 
     def log_status_lines(self) -> list[str]:
         """连接日志卡片的详细状态（定时取）：开着房时的直连通道和每个好友的路径详情；其它时候为空。

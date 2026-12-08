@@ -6,7 +6,6 @@
 页面第一次切过来才创建；加入房间窗口关掉、切走页签后连接照常保持。
 """
 
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from dstools.i18n import t
@@ -44,15 +43,14 @@ class NetbridgePage(Page):
 
         # 房主侧连接日志直接放在页面上：当前连接已在上面的状态行，这里只放详细状态和日志
         self.log_card, log_layout = section_card()
-        log_header = QHBoxLayout()                    # 标题和复制按钮同一行，省出一行给日志
+        # 标题行右边是房间卡片的「重试直连」（有好友走中继时才显示；按钮和逻辑仍归 HostPanel）
+        log_header = QHBoxLayout()
         self._log_heading = QLabel()
         self._log_heading.setProperty("heading", True)
         self._log_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
-        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_log_button.clicked.connect(self._copy_log)
         log_header.addWidget(self._log_heading)
         log_header.addStretch(1)
-        log_header.addWidget(self.copy_log_button)
+        log_header.addWidget(self.host.retry_button)
         log_layout.addLayout(log_header)
         self.log_view = ConnectionLogView(lambda: ctx.netbridge_host.log_buffer(self.host._cluster), None,
                                           self.host.log_status_lines, min_log_height=140)
@@ -72,7 +70,6 @@ class NetbridgePage(Page):
         layout.addLayout(join_row)
         layout.addStretch()
         self._log_heading.setText(t("netlog.card_title"))
-        self.copy_log_button.setText(t("netlog.copy_btn"))
         self._join_dialog: JoinRoomDialog | None = None
         ctx.netbridge_player.changed.connect(self._update_join_button)
         self._update_join_button()
@@ -92,12 +89,6 @@ class NetbridgePage(Page):
             "netjoin.entry_btn_connecting" if session.running else "netjoin.entry_btn"
         self.join_button.setText(t(key))
 
-    def _copy_log(self) -> None:
-        # 当前连接一行放最前面，发到群里一眼能看出直连还是中继
-        text = "\n".join(self.host.log_copy_header()) + "\n" + self.log_view.copy_text()
-        QGuiApplication.clipboard().setText(text)
-        dialogs.show_toast(self.window(), t("netlog.copied"), near=self.copy_log_button)
-
     def on_cluster_changed(self, cluster) -> None:
         self.host.set_cluster(cluster)
         # 只有服务器存档能开房；本地存档没有日志可看
@@ -106,7 +97,6 @@ class NetbridgePage(Page):
     def retranslate(self) -> None:
         self.host.retranslate()
         self._log_heading.setText(t("netlog.card_title"))
-        self.copy_log_button.setText(t("netlog.copy_btn"))
         self.join_hint.setText(t("netjoin.entry_hint"))
         self._update_join_button()
         if self._join_dialog is not None:
