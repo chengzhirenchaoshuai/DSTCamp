@@ -29,6 +29,7 @@ from dstools.qt.background import Background
 from dstools.qt.text_halo import TextHaloManager
 from dstools.qt.context import AppContext
 from dstools.qt.ornaments import WindowOrnaments, paint_frame_accent
+from dstools.qt.pages.client import ClientPage
 from dstools.qt.pages.local_service import LocalServicePage
 from dstools.qt.pages.mod import ModPage
 from dstools.qt.pages.netbridge import NetbridgePage
@@ -42,6 +43,7 @@ from dstools.qt.self_update import SelfUpdater, is_update_available
 from dstools.qt.widgets import (
     CheckMenuItem, FrostedMenu, PillTabBar, ThemeMenuItem, TitleButton, resize_border_result,
 )
+from dstools.shared.app_settings import is_client_mode
 from dstools.shared.app_settings import (
     get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_hide_local_saves, get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
@@ -52,6 +54,8 @@ from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.single_instance import activate_message_id, version_code
 
 TAB_KEYS = ["local", "world", "mods", "server", "saves", "sakura", "netbridge"]
+# 客户端模式（只加入朋友的房间）只有这一页，页签栏和存档栏都隐藏；开服相关的页一个都不建
+CLIENT_TAB_KEYS = ["client"]
 _EAGER_PAGE_KEYS = ("local", "sakura")  # 带后台监督逻辑、启动就要建好的页
 _SM_REMOTESESSION = 0x1000
 
@@ -226,6 +230,17 @@ class MenuStrip(QWidget):
         self.setFixedHeight(31)
         theme.changed.connect(self.update)
         self.retranslate()
+        if window.client_mode:
+            self._hide_for_client_mode()
+
+    def _hide_for_client_mode(self) -> None:
+        """客户端模式：「文件」菜单（刷新、清理缓存、运行库）和设置里开服相关的项都用不到，隐藏；
+        保留语言、关闭时最小化到托盘。隐藏项两侧的分隔线由菜单自动合并。"""
+        self._buttons["menu.file"].setVisible(False)
+        for action in (self._scenario_action, self._klei_root_action, self._hide_local_action,
+                       self._defender_action, self._cache_dir_action, self._public_host_action,
+                       self._use_ip_action, self._lite_action):
+            action.setVisible(False)
 
     def paintEvent(self, _event):
         # 菜单文字下方一条主题色分隔线，左右与菜单内容边距对齐；颜色和画法跟
@@ -782,6 +797,8 @@ class MainWindow(QWidget):
         self._quitting = False
         self._settle = QTimer(self, singleShot=True, interval=150)
         self._settle.timeout.connect(self._end_resize)
+        self.client_mode = is_client_mode()   # 启动时定下，切换模式要重启
+        self._tab_keys = CLIENT_TAB_KEYS if self.client_mode else TAB_KEYS
 
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(t("app.title"))
@@ -794,7 +811,8 @@ class MainWindow(QWidget):
         self.titlebar = TitleBar(self)
         self.menu_strip = MenuStrip(self)
         # 主页签显式比子页签（FONT_SIZE_BASE）大一档，保持"主页签 > 子页签 > 正文"的层级
-        self.tabbar = PillTabBar([t(f"tab.{key}") for key in TAB_KEYS], font_size_key="FONT_SIZE_MD", bold=True)
+        self.tabbar = PillTabBar([t(f"tab.{key}") for key in self._tab_keys], font_size_key="FONT_SIZE_MD",
+                                 bold=True)
         self.cluster_bar = ClusterBar(ctx, self)
         self.stack = QStackedWidget()
         self.status = QLabel()
@@ -817,6 +835,10 @@ class MainWindow(QWidget):
         status_row.addWidget(self._update_notice)
         for widget in (self.titlebar, self.menu_strip, self.tabbar, self.cluster_bar):
             root.addWidget(widget)
+        if self.client_mode:
+            # 只有一页、不依赖存档：页签栏和存档栏都用不到
+            self.tabbar.setVisible(False)
+            self.cluster_bar.setVisible(False)
         root.addWidget(self.stack, 1)
         root.addLayout(status_row)
 
@@ -845,9 +867,10 @@ class MainWindow(QWidget):
     # ── 装配 ────────────────────────────────────────────────────────────
     def _build_pages(self) -> None:
         """专服页、穿透页带着开服/frpc 监督逻辑，启动就建；其余页先放空白占位，第一次切过去才建，
-        省下启动时间和常驻内存（云服务器用户多半只开服不碰其它页）。self.pages 只登记已建好的页。"""
-        for key in TAB_KEYS:
-            if key in _EAGER_PAGE_KEYS:
+        省下启动时间和常驻内存（云服务器用户多半只开服不碰其它页）。self.pages 只登记已建好的页。
+        客户端模式只有加入房间这一页，开服相关的页（含它们的监督逻辑）一个都不建。"""
+        for key in self._tab_keys:
+            if key in _EAGER_PAGE_KEYS or self.client_mode:
                 page = self._make_page(key)
                 self.pages[key] = page
                 self.stack.addWidget(page)
@@ -859,7 +882,7 @@ class MainWindow(QWidget):
     def _ensure_page(self, key: str):
         page = self.pages.get(key)
         if page is None:
-            index = TAB_KEYS.index(key)
+            index = self._tab_keys.index(key)
             placeholder = self.stack.widget(index)
             page = self._make_page(key)
             self.pages[key] = page
@@ -872,20 +895,22 @@ class MainWindow(QWidget):
         page_cls = {
             "local": LocalServicePage, "world": WorldSettingsPage, "mods": ModPage,
             "server": ServerConfigPage, "saves": SaveInfoPage, "sakura": SakuraPage,
-            "netbridge": NetbridgePage,
+            "netbridge": NetbridgePage, "client": ClientPage,
         }[key]
         return page_cls(self.ctx)
 
     def goto_tab(self, key: str) -> None:
-        index = TAB_KEYS.index(key)
+        if key not in self._tab_keys:   # 客户端模式没有这一页
+            return
+        index = self._tab_keys.index(key)
         self.tabbar.set_current_index(index)
         self._on_tab_changed(index)
 
     def current_page(self):
-        return self._ensure_page(TAB_KEYS[self.tabbar.current_index()])
+        return self._ensure_page(self._tab_keys[self.tabbar.current_index()])
 
     def _on_tab_changed(self, index: int) -> None:
-        page = self._ensure_page(TAB_KEYS[index])
+        page = self._ensure_page(self._tab_keys[index])
         self.stack.setCurrentIndex(index)
         if page.stale:
             page.load()
@@ -898,7 +923,7 @@ class MainWindow(QWidget):
     def _update_tab_labels(self) -> None:
         """页签名；有未保存改动的页在名字后加圆点（名字两侧的留白保持不变）。"""
         labels = []
-        for key in TAB_KEYS:
+        for key in self._tab_keys:
             label = t(f"tab.{key}")
             page = self.pages.get(key) if hasattr(self, "pages") else None
             if page is not None and page.has_unsaved_changes():
@@ -913,7 +938,7 @@ class MainWindow(QWidget):
             selected = self.ctx.selected_cluster()
             if selected is None or str(selected.path) != str(cluster.path):
                 return True
-        keys = [key for key in TAB_KEYS if key in self.pages and self.pages[key].has_unsaved_changes()]
+        keys = [key for key in self._tab_keys if key in self.pages and self.pages[key].has_unsaved_changes()]
         if not keys:
             return True
         sep = "、" if get_lang() == "zh" else ", "
@@ -1000,7 +1025,10 @@ class MainWindow(QWidget):
         self.pages["local"].choose_scenario()
 
     def run_startup_checks(self) -> None:
-        """主窗口显示后依次做的启动检查，一个弹窗关掉再出下一个，不叠在一起。"""
+        """主窗口显示后依次做的启动检查，一个弹窗关掉再出下一个，不叠在一起。
+        开服场景、缓存目录、轻量模式都是开服用的，客户端模式不检查。"""
+        if self.client_mode:
+            return
         self.check_usage_scenario_on_startup()
         self.check_cache_dir_on_startup()
         self.suggest_lite_mode_on_startup()
@@ -1198,7 +1226,8 @@ class MainWindow(QWidget):
             self.pages["local"].launch_current_cluster()
 
     def _update_status(self) -> None:
-        self.status.setText(self.ctx.status_text())
+        # 客户端模式不涉及存档目录和账号，状态栏左侧留空（右侧照常显示更新提示）
+        self.status.setText("" if self.client_mode else self.ctx.status_text())
 
     def _on_theme_changed(self) -> None:
         self.tabbar.update()

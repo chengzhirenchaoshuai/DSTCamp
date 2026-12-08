@@ -105,6 +105,9 @@ def main() -> int:
     window.start_update_check()
     # 延迟到主窗口渲染稳定后再弹开服场景选择、缓存目录警告，避免弹窗抢在窗口还没显示完整前出现
     QTimer.singleShot(500, window.run_startup_checks)
+    if window.client_mode:
+        # 客户端模式没有 Mod 页：不同步 Mod 配置、不预热 Mod 缓存
+        return app.exec()
     # Mod 配置记忆与游戏客户端同步：启动时静默跑一次（结果写 sync.log），打开 Mod 页时再跑并提示
     from dstools.qt.mod.mod_config_sync import set_notify_window, start_sync, sync_if_account_changed
     set_notify_window(window)  # 游戏关闭后自动写入待写入配置时在主窗口轻提示
