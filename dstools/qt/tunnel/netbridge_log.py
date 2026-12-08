@@ -133,7 +133,8 @@ class ConnectionLogView(QWidget):
         layout.addWidget(self.status_label)
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
-        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # 长行（frpc 配置路径等）按宽度换行，不出横向滚动条
+        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.view.setFont(theme.font("FONT_SIZE_SM"))
         self.view.setPlaceholderText(t("netlog.empty"))
         self.view.setMinimumHeight(min_log_height)

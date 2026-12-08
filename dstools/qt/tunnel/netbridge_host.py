@@ -340,6 +340,8 @@ class NetbridgeHost(QObject):
             buffer = self._buffer(key)
             for line in lines:
                 line = frpc_diagnosis.strip_ansi(line)  # frpc 带终端颜色代码，日志框里会显示成「□[0m」
+                if not line.strip():               # frpc 退出时的空行，显示成孤零零的「frpc |」
+                    continue
                 buffer.append(f"frpc | {line.replace(token, '<Token>') if token else line}")
             if proc.proc is not None and proc.status == status.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
