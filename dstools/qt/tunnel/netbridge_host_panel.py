@@ -1,5 +1,7 @@
-"""「好友直连」页签的「我开房」卡片：标题行是状态与「复制房间码」「开启/关闭」，下面是牵线隧道选择与迁移。
-已连接好友的明细在页面下方的「连接日志」卡片里（log_headline / log_status_lines），这里只显示人数。
+"""「好友直连」页签的房间卡片：标题行是房间名（存档的服务器名）、状态与「复制房间码」「开启/关闭房间」，
+下面是一句说明、「房间成员」（房主自己 + 连进来的好友：名字、直连/中继、延迟），最下面是可折叠的「房间设置」
+（牵线隧道选择与迁移；没开房时默认展开，开着时收起只显示一行摘要）。
+好友的详细统计（切换次数、流量）在页面下方的「连接日志」卡片里（log_headline / log_status_lines）。
 
 跟着主窗口当前选的存档走；只有服务器存档能开房。
 - 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
@@ -21,13 +23,14 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.lolia import api as lolia_api
-from dstools.features.netbridge import host_setup, path_state
+from dstools.features.netbridge import host_setup, identity, path_state
 from dstools.i18n import t
 from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
 from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms
+from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.shared import app_settings
 
@@ -82,16 +85,18 @@ class HostPanel(QWidget):
         self._overview: dict[str, dict] = {}  # 隧道类型 -> host_setup.provider_status() 的结果
         self._overview_at = 0.0
         self._overview_gen = 0
+        self._settings_open: bool | None = None   # 「房间设置」展开状态；None 表示按是否开着房自动决定
+        self._room_names: dict[str, str] = {}     # 存档路径 -> 房间名（cluster.ini 的服务器名，保存配置时重读）
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        # 标题行：「我开房」+ 状态，右边是复制房间码和开启/关闭（存档名上方存档栏已有，不再重复）
+        # 标题行：房间名 + 状态，右边是重试直连、复制房间码和开启/关闭房间
         header = QHBoxLayout()
         header.setSpacing(10)
         self.heading = QLabel()
         self.heading.setProperty("heading", True)
-        self.heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
+        self.heading.setFont(theme.font("FONT_SIZE_MD", bold=True))
         self.status_label = _label()
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_button.clicked.connect(self._copy_code)
@@ -108,6 +113,23 @@ class HostPanel(QWidget):
         layout.addLayout(header)
         self.not_server_label = _label(muted=True)
         layout.addWidget(self.not_server_label)
+        # 一句说明：没开房时说开了能干什么，开着时说好友怎么进
+        self.hint_label = _label(muted=True)
+        layout.addWidget(self.hint_label)
+
+        # 房间成员：开着房时显示
+        self.members = RoomMembersView(self)
+        self.members.rename_requested.connect(self._rename_me)
+        layout.addSpacing(2)
+        layout.addWidget(self.members)
+
+        # 房间设置（牵线隧道）：按钮上是一行摘要，点击展开/收起
+        self.settings_button = dialogs.style_button(QPushButton(self), "secondary")
+        self.settings_button.clicked.connect(self._toggle_settings)
+        settings_row = QHBoxLayout()
+        settings_row.addWidget(self.settings_button)
+        settings_row.addStretch(1)
+        layout.addLayout(settings_row)
 
         self.body = QWidget()
         body = QVBoxLayout(self.body)
@@ -132,16 +154,13 @@ class HostPanel(QWidget):
         body.addLayout(tunnel_row)
         self.desc_label = _label(muted=True)
         body.addWidget(self.desc_label)
-        # 通用说明压成一行，跟上面这种隧道的说明稍微隔开
-        self.hint_label = _label(muted=True)
-        body.addSpacing(4)
-        body.addWidget(self.hint_label)
         layout.addWidget(self.body)
 
         self._timer = QTimer(self)
         self._timer.setInterval(_PLAYERS_REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         ctx.netbridge_host.changed.connect(self._on_host_changed)
+        ctx.netbridge_player.renamed.connect(self.refresh)
         ctx.cluster_config_saved.connect(self._on_config_saved)
         theme.changed.connect(self._update_row_widths)
         theme.changed.connect(self.refresh)
@@ -158,11 +177,9 @@ class HostPanel(QWidget):
         self.refresh()
 
     def retranslate(self) -> None:
-        self.heading.setText(t("netbridge.host_title"))
         self.copy_button.setText(t("netbridge.copy_code_btn"))   # 房间码是进房凭证，界面上不显示内容
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
-        self.hint_label.setText(t("netbridge.hint"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
         self.tunnel_title.setToolTip(t("netbridge.tunnel_tip"))
@@ -245,16 +262,23 @@ class HostPanel(QWidget):
         cluster = self._cluster
         is_server = cluster is not None and cluster.source == SaveSource.SERVER
         self.not_server_label.setVisible(not is_server)
-        self.body.setVisible(is_server)
-        for widget in (self.status_label, self.retry_button, self.copy_button, self.toggle_button):
+        for widget in (self.status_label, self.retry_button, self.copy_button, self.toggle_button,
+                       self.hint_label, self.settings_button):
             widget.setVisible(is_server)
         if not is_server:
+            self.heading.setText(t("netroom.title_none"))
+            self.members.setVisible(False)
+            self.body.setVisible(False)
             return
         settings = self._settings()
         enabled = bool(settings and settings["enabled"])
+        self.heading.setText(self._room_name(cluster))
         self.toggle_button.setText(t("netbridge.busy") if self._busy else
-                                   t("netbridge.disable_btn") if enabled else t("netbridge.enable_btn"))
+                                   t("netroom.close_btn") if enabled else t("netroom.open_btn"))
         self.toggle_button.setEnabled(not self._busy)
+        variant = "secondary" if enabled else "primary"
+        if self.toggle_button.property("variant") != variant:    # 开房是主操作，关房退成次要按钮
+            dialogs.style_button(self.toggle_button, variant)
         self.provider_combo.setEnabled(not self._busy)
         self.copy_button.setEnabled(enabled and not self._busy)
         self.copy_button.setVisible(enabled)
@@ -262,6 +286,60 @@ class HostPanel(QWidget):
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
         self.retry_button.setVisible(status.get("state") == "running" and bool(status.get("relay")))
+        self._show_members(enabled, status)
+        opened = self._settings_open if self._settings_open is not None else not enabled
+        self.body.setVisible(opened)
+        self.settings_button.setText(t("netroom.settings_open" if opened else "netroom.settings_closed",
+                                       summary=self._settings_summary(settings)))
+
+    def _room_name(self, cluster) -> str:
+        key = str(cluster.path)
+        if key not in self._room_names:
+            self._room_names[key] = host_setup.room_name(cluster)
+        return self._room_names[key]
+
+    def _show_members(self, enabled: bool, status: dict) -> None:
+        state = status.get("state")
+        self.hint_label.setText(t("netbridge.hint") if enabled else t("netroom.intro_off"))
+        self.members.setVisible(enabled)
+        if not enabled:
+            return
+        name, source = self.ctx.netbridge_host.host_name()
+        players = (status.get("players") or []) if state == "running" else []
+        empty = {"running": t("netroom.empty"), "starting": t("netroom.empty_starting"),
+                 "error": ""}.get(state, t("netroom.empty_waiting"))
+        self.members.set_members(name, source, players, empty)
+
+    def _settings_summary(self, settings) -> str:
+        """「房间设置」按钮上的摘要：隧道类型 · 节点（下拉框选的，开着房时是实际在用的）。"""
+        provider = self._selected_provider(settings)
+        if not provider:
+            return t("netroom.settings_none")        # 原因在展开后的说明里，摘要只写一句
+        parts = [t(f"netbridge.provider_{provider}")]
+        node = (self._overview.get(provider) or {}).get("node_name")
+        if node and provider != host_setup.PROVIDER_SELFHOST:
+            parts.append(node)
+        return " · ".join(parts)
+
+    def _toggle_settings(self) -> None:
+        settings = self._settings()
+        enabled = bool(settings and settings["enabled"])
+        opened = self._settings_open if self._settings_open is not None else not enabled
+        self._settings_open = not opened
+        self.refresh()
+
+    def _rename_me(self) -> None:
+        from dstools.qt.tunnel.netbridge_join import TextInputDialog
+        from dstools.shared.app_settings import set_netbridge_my_name
+
+        name, source = self.ctx.netbridge_host.host_name()
+        dialog = TextInputDialog(self.window(), t("netjoin.rename_me_title"), t("netroom.rename_prompt"),
+                                 name if source == identity.SOURCE_CUSTOM else "", identity.MAX_NAME,
+                                 placeholder=t("netjoin.rename_me_placeholder"))
+        if not dialog.exec() or dialog.value is None:
+            return
+        set_netbridge_my_name(identity.clean_name(dialog.value))
+        self.ctx.netbridge_player.name_changed()   # 主窗口据此给在线好友补发房主名字，这里随 renamed 刷新
 
     def _fill_providers(self, settings, enabled: bool) -> None:
         selected = self._selected_provider(settings)
@@ -312,10 +390,10 @@ class HostPanel(QWidget):
             self._set_status(f"{t('netbridge.status_error')}：{status.get('error', '')}", "ERROR")
         elif state == "running":
             if status.get("players"):
-                self._set_status(t("netbridge.status_players", direct=status.get("direct", 0),
+                self._set_status(t("netroom.status_players", n=len(status["players"]), direct=status.get("direct", 0),
                                    relay=status.get("relay", 0)), "SUCCESS")
             else:
-                self._set_status(t("netbridge.status_ready"), "SUCCESS")
+                self._set_status(t("netroom.status_open"), "SUCCESS")
         elif state == "starting":
             self._set_status(t("netbridge.status_starting"), "TEXT_MUTED")
         else:
@@ -365,9 +443,10 @@ class HostPanel(QWidget):
         players = status.get("players") or []
         if not players:
             lines.append(t("netlog.host_no_players"))
-        for index, player in enumerate(players, 1):
+        for player in players:
             direct = player.get("path") == path_state.DIRECT
-            lines.append(t("netlog.host_player", n=index, id=player.get("id", "?"),
+            pid = player.get("id", "?")
+            lines.append(t("netlog.host_player", who=f"{player['name']}（{pid}）" if player.get("name") else pid,
                            path=t("netbridge.path_direct" if direct else "netbridge.path_relay"),
                            switches=player.get("switches", 0), direct=fmt_ms(player.get("direct_rtt_ms")),
                            relay=fmt_ms(player.get("relay_rtt_ms")),
@@ -380,6 +459,8 @@ class HostPanel(QWidget):
 
     def _on_config_saved(self, cluster) -> None:
         self._codes.pop(str(cluster.path), None)        # 服务器密码、端口可能变了
+        self._room_names.pop(str(cluster.path), None)   # 服务器名可能改了（好友那边开服时才更新）
+        self.refresh()
 
     # ---- 选择隧道类型 ----
     def _pick_provider(self, cluster) -> str | None:

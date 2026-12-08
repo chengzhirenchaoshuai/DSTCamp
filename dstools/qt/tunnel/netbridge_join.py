@@ -290,7 +290,7 @@ class JoinRoomPanel(QWidget):
         self.room_combo = QComboBox()
         self.room_combo.setFont(theme.font("FONT_SIZE_BASE"))
         self.room_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.room_combo.setMinimumContentsLength(16)
+        self.room_combo.setMinimumContentsLength(30)   # 备注 + 「月-日 时:分」放得下（中文字宽约两个字符）
         self.room_combo.currentIndexChanged.connect(self._on_room_changed)
         self.rename_button = dialogs.style_button(QPushButton(), "secondary")
         self.rename_button.clicked.connect(self._rename_room)
@@ -356,6 +356,7 @@ class JoinRoomPanel(QWidget):
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
+        bottom_row.addStretch(1)                   # 没连接时「连接在后台保持」隐藏，按钮不被拉满整行
         if not embedded:
             bottom_row.addWidget(self.copy_log_button)
             bottom_row.addWidget(self.bundle_button)
