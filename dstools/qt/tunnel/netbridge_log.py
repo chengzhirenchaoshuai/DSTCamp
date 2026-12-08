@@ -1,7 +1,8 @@
 """好友直连「连接日志」：内存日志缓冲和实时查看窗口（房主侧、玩家侧共用）。
 
 - LogBuffer：线程安全的定长日志，引擎线程写、界面线程按"已看过几行"增量取。每行可带标记
-  （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗。
+  （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗；
+  标记为「明细」（frpc 的普通输出、引擎的英文调试行）的行默认折叠，勾选「显示详细日志」才显示，复制时都带上。
 - ConnectionLogView：最上面一行大字是当前连接（直连绿色、中继琥珀色），下面是详细状态
   （延迟、切换次数、流量等），再下面是实时追加的日志；显示时每 0.5 秒刷新。客户端模式页面直接嵌入。
 - ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，可复制（状态加日志一起，方便发群），
@@ -14,7 +15,7 @@ from collections import deque
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.netbridge import path_state
 from dstools.i18n import t
@@ -25,6 +26,7 @@ _REFRESH_MS = 500
 
 # 标记行的标记 -> 颜色键；直连是成功色，中继是横幅文字色（提醒但不算错误），断开是错误色
 TAG_DIRECT, TAG_RELAY, TAG_DOWN = "direct", "relay", "down"
+TAG_DETAIL = "detail"      # 明细行（frpc 普通输出、引擎调试）：默认折叠
 _TAG_COLORS = {TAG_DIRECT: "SUCCESS", TAG_RELAY: "BANNER_TEXT", TAG_DOWN: "ERROR"}
 
 
@@ -129,7 +131,15 @@ class ConnectionLogView(QWidget):
         self.status_label.setWordWrap(True)
         self.status_label.setFont(theme.font("FONT_SIZE_SM"))
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.status_label)
+        # 详细状态右下角：「显示详细日志」（frpc、引擎的英文明细默认折叠，出问题时再展开）
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status_label, 1)
+        self.detail_check = QCheckBox(t("netlog.show_detail"), self)
+        self.detail_check.setFont(theme.font("FONT_SIZE_SM"))
+        self.detail_check.setToolTip(t("netlog.show_detail_tip"))
+        self.detail_check.toggled.connect(self._on_detail_toggled)
+        status_row.addWidget(self.detail_check, 0, Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(status_row)
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
         # 长行（frpc 配置路径等）按宽度换行，不出横向滚动条
@@ -157,6 +167,11 @@ class ConnectionLogView(QWidget):
     def hideEvent(self, event) -> None:
         self._timer.stop()
         super().hideEvent(event)
+
+    def _on_detail_toggled(self, _checked: bool) -> None:
+        self._buffer = None                      # 下次刷新整体重填
+        self._follow = True
+        self.refresh()
 
     def _scroll_to_end(self) -> None:
         bar = self.view.verticalScrollBar()
@@ -191,8 +206,10 @@ class ConnectionLogView(QWidget):
         if reset:                                 # 重填（换存档、行被挤掉）后回到末尾
             self.view.clear()
             self._follow = True
+        detail = self.detail_check.isChecked()
         for line, line_tag in lines:
-            self._append(line, line_tag)
+            if line_tag != TAG_DETAIL or detail:
+                self._append(line, line_tag)
         if self._follow:
             self._scroll_to_end()
 

@@ -28,7 +28,8 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import (TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
+from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms,
+                                             log_path_name,
                                              open_log_dialog, path_tag, trying_notice_due, trying_text)
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.widgets import Card
@@ -123,7 +124,7 @@ class PlayerSession(QObject):
         try:
             bridge.run()
         except Exception as e:                     # 引擎意外出错：记日志，界面回到"未连接"
-            self._note(f"bridge crashed: {e!r}")
+            self._note(f"bridge crashed: {e!r}", detail=False)   # 意外出错要让人看到
         post_to_ui(self._ended, generation)
 
     def _ended(self, generation: int) -> None:
@@ -132,9 +133,10 @@ class PlayerSession(QObject):
             self._bridge, self._thread, self.status = None, None, None
             self.changed.emit()
 
-    def _note(self, text: str) -> None:
+    def _note(self, text: str, detail: bool = True) -> None:
+        """写一行日志并落盘。引擎的英文调试行默认算明细（界面上折叠），给人看的中文说明传 detail=False。"""
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
-        self.log.append(line)
+        self.log.append(line, TAG_DETAIL if detail else None)
         append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
 
     def connect_info(self) -> tuple[tuple[int, ...], str] | None:
@@ -166,7 +168,7 @@ class PlayerSession(QObject):
         if self._bridge is None:
             return False
         self._bridge.request_direct_retry()
-        self._note("手动重试直连：重新检测本机 IPv6、清掉等待时间，重新打洞")
+        self._note("手动重试直连：重新检测本机 IPv6、清掉等待时间，重新打洞", detail=False)
         self._reset_relay_notes()
         return True
 

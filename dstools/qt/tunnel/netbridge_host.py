@@ -32,7 +32,7 @@ from dstools.models import Platform
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
-from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, log_path_name, path_tag,
+from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DOWN, TAG_RELAY, LogBuffer, log_path_name, path_tag,
                                              trying_notice_due, trying_text)
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
@@ -378,7 +378,12 @@ class NetbridgeHost(QObject):
                 line = frpc_diagnosis.strip_ansi(line)  # frpc 带终端颜色代码，日志框里会显示成「□[0m」
                 if not line.strip():               # frpc 退出时的空行，显示成孤零零的「frpc |」
                     continue
-                buffer.append(f"frpc | {line.replace(token, '<Token>') if token else line}")
+                # 普通输出算明细（默认折叠），警告、错误照常显示；连上节点时补一句简单的中文
+                problem = "[W]" in line or "[E]" in line
+                buffer.append(f"frpc | {line.replace(token, '<Token>') if token else line}",
+                              None if problem else TAG_DETAIL)
+                if "start proxy success" in line or "启动成功" in line:
+                    buffer.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 牵线隧道已连上节点，好友可以进房间了")
             if proc.proc is not None and proc.status == status.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
                 proc.status = status.CRASHED
@@ -399,7 +404,7 @@ class NetbridgeHost(QObject):
 
         def note(text: str) -> None:              # 引擎线程调用；FrpcOutputLog、LogBuffer 都有锁
             log.note(text)
-            buffer.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}")
+            buffer.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", TAG_DETAIL)   # 英文调试行，默认折叠
         return note
 
     def _on_snapshot(self, arg) -> None:
