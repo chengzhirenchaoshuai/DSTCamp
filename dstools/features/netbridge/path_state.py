@@ -13,6 +13,7 @@
 - 跟随对方：自己在走直连，看到对方的游戏包从直连改回中继，说明对方已判直连坏了，跟着切换；
   对方改走直连后 1.5 秒内中继上迟到的包不算。
 - 任一方地址变了：清空直连状态（保留退避记录），先走中继，重新打洞。
+- 走中继期间一直在打洞（HELLO 每 0.5 秒），打通并稳定后自动切回；手动重试（retry_direct）额外清掉退避记录。
 """
 
 from collections import deque
@@ -121,6 +122,7 @@ class Link:
         self.last_relay_data = 0.0    # 对方最近一次经中继发来游戏包
         self.peer_path = RELAY        # 对方最近的游戏包走哪条路
         self.peer_path_at = 0.0
+        self.trying_since = None      # 从何时起走中继、在尝试打通直连（对方报告了 IPv6 才算）；界面据此提示"仍在尝试"
         self.data_rx = self.data_tx = self.oversize = self.max_wire = 0
 
     # ---- 收包 ----
@@ -169,6 +171,11 @@ class Link:
             elif now - d.probe_at > max(PROBE_WAIT_MIN, 3 * (d.avg_rtt() or 0) / 1000):
                 self._degrade(now, f"{d.tx_since_rx} pkts sent, nothing back for {quiet:.1f}s")
         self.choose(now)
+        if self.current == RELAY and self.candidates:
+            if self.trying_since is None:
+                self.trying_since = now
+        else:
+            self.trying_since = None
         return want_probe
 
     def choose(self, now: float) -> None:
@@ -210,6 +217,17 @@ class Link:
         self.direct.fail_times = fails
         self.log(f"direct reset ({why})")
         self.choose(now)
+
+    def retry_direct(self, now: float) -> bool:
+        """手动重试直连：清空直连状态和退避记录（不用等翻倍的稳定窗口），立即重新打洞。
+        已在走直连时不动（免得点一下反而断开），返回是否重试了。"""
+        if self.current == DIRECT:
+            return False
+        self.direct = Path(DIRECT_TIMEOUT)
+        self.trying_since = None
+        self.log("direct retry requested (backoff cleared)")
+        self.choose(now)
+        return True
 
     def _degrade(self, now: float, why: str) -> None:
         self.direct.mark_degraded(now)

@@ -67,6 +67,7 @@ class _BridgeBase:
         self.local_addrs: list[str] = []
         self.direct_sock: socket.socket | None = None
         self._latest_addrs = None          # 检测线程最近一次的结果（整体替换，主循环只读）
+        self._retry = threading.Event()    # 界面线程请求手动重试直连，主循环下一轮处理
         self._stop = threading.Event()
         self._next_status = 0.0
 
@@ -125,6 +126,22 @@ class _BridgeBase:
     def _on_addr_changed(self) -> None:
         pass
 
+    def request_direct_retry(self) -> None:
+        """（任意线程）手动重试直连：主循环下一轮立即重新检测本机 IPv6，并对走中继的连接清掉退避、重新打洞。"""
+        self._retry.set()
+
+    def _retry_direct(self, now: float) -> None:
+        try:
+            self._latest_addrs = self._detect_addrs()   # 不等检测线程的下一轮（刚关掉 VPN、换回网络时）
+        except Exception as e:
+            self.log(f"address check failed: {e}")
+        self._check_addrs()
+        for link in self._links():
+            link.retry_direct(now)
+
+    def _links(self) -> list:
+        return []
+
     def _send(self, link: ps.Link, path: ps.Path, sock, ptype: int, pid: int, body: bytes = b"", addr=None):
         addr = addr or path.addr
         if sock is None or addr is None:
@@ -170,7 +187,11 @@ class _BridgeBase:
         def rtt(path):
             v = path.avg_rtt()
             return round(v) if v is not None else None
+        trying = link.trying_since
         return {"path": link.current, "switches": link.switches,
+                # 走中继时已尝试直连多少秒（None：在走直连，或对方没有 IPv6 不会尝试）；对方有没有报告 IPv6
+                "trying_s": round(time.monotonic() - trying) if trying is not None else None,
+                "peer_ipv6": bool(link.candidates),
                 "direct_rtt_ms": rtt(link.direct) if link.direct.rtts else None,
                 "relay_rtt_ms": rtt(link.relay) if link.relay.rtts else None,
                 "relay_bytes": link.relay.bytes_rx + link.relay.bytes_tx,
@@ -199,6 +220,9 @@ class _BridgeBase:
                     self._readable(s)
                 now = time.monotonic()
                 self._check_addrs()
+                if self._retry.is_set():
+                    self._retry.clear()
+                    self._retry_direct(now)
                 self._tick(now)
                 if self.on_status and now >= self._next_status:
                     self._next_status = now + STATUS_INTERVAL
@@ -248,6 +272,9 @@ class HostBridge(_BridgeBase):
         for pid, link in self.players.items():     # 经中继补发 ACK，告诉玩家新地址
             link.reset_direct(now, "host address changed")
             self._send_ack(link, pid)
+
+    def _links(self) -> list:
+        return list(self.players.values())
 
     def _drop(self, pid: int, why: str) -> None:
         link = self.players.pop(pid, None)
@@ -440,6 +467,9 @@ class PlayerBridge(_BridgeBase):
         self.link.reset_direct(time.monotonic(), "local address changed")
         self.joined = False                        # 立即重新 JOIN，把新地址报给房主
         self._last_join = 0.0
+
+    def _links(self) -> list:
+        return [self.link]
 
     def _open_listeners(self, ports) -> None:
         for gp in ports:

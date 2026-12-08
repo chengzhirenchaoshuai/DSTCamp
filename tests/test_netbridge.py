@@ -268,5 +268,39 @@ def test_engine_falls_back_to_relay_when_local_ipv6_disappears():
         lb.close()
 
 
+def test_manual_retry_clears_backoff_and_tracks_trying_time():
+    """走中继且对方有 IPv6 时记下开始尝试直连的时间；手动重试清掉翻倍的稳定窗口，在走直连时不动。"""
+    link = ps.Link()
+    link.candidates = ("2408::1",)
+    link.update(1.0)
+    assert link.current == ps.RELAY and link.trying_since == 1.0
+    link.direct.fail_times = [1.0, 2.0, 3.0]
+    assert link.direct.stable_window(3.0) == 12
+    assert link.retry_direct(3.0) is True
+    assert link.direct.stable_window(3.0) == ps.STABLE_WINDOW and link.trying_since is None
+    _run(link, 3.25, 7, each=lambda t: _both_alive(link, t))
+    assert link.current == ps.DIRECT and link.trying_since is None
+    assert link.retry_direct(7.0) is False and link.current == ps.DIRECT
+
+
+def test_engine_manual_retry_redetects_address_immediately():
+    """玩家起初没有 IPv6 只能走中继；地址恢复后不等检测线程，点「重试直连」立即重新检测并升级直连。"""
+    addrs = []
+    lb = _Loopback(addrs)
+    try:
+        assert lb.wait(lambda: lb.player.joined, 5)
+        eng.ADDR_CHECK_INTERVAL = 60                  # 检测线程这段时间不会自己发现新地址
+        time.sleep(0.5)
+        status = lb.player.status()
+        assert status["path"] == ps.RELAY and not status["direct_ready"] and status["peer_ipv6"]
+        assert not lb.host.status()["players"][0]["peer_ipv6"]   # 玩家没报 IPv6，房主不尝试
+        addrs.append("::1")
+        lb.player.request_direct_retry()
+        assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
+        assert lb.player.status()["trying_s"] is None
+    finally:
+        lb.close()
+
+
 if __name__ == "__main__":
     run(globals())

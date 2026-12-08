@@ -28,8 +28,8 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, LogBuffer, fmt_ms, log_path_name, open_log_dialog,
-                                             path_tag)
+from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
+                                             open_log_dialog, path_tag, trying_notice_due, trying_text)
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -63,6 +63,7 @@ class PlayerSession(QObject):
         self._generation = 0                       # 停止后迟到的状态快照按代号丢弃
         self.log = LogBuffer(_LOG_LINES)
         self._last_path: str | None = None         # 上一次状态快照里的路径（没连上为 None），变了就写标记行
+        self._reset_relay_notes()
         app = QGuiApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -82,6 +83,7 @@ class PlayerSession(QObject):
         generation = self._generation
         self.code, self.status, self.started_at = code, None, time.monotonic()
         self._last_path = None
+        self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, worlds {list(code.world_ports)}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
                               log=self._note,
@@ -127,6 +129,34 @@ class PlayerSession(QObject):
         self.log.append(line)
         append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
 
+    def retry_direct(self) -> bool:
+        """手动重试直连：引擎立即重新检测本机 IPv6、清掉退避并重新打洞（走中继期间本来也在自动重试）。"""
+        if self._bridge is None:
+            return False
+        self._bridge.request_direct_retry()
+        self._note("手动重试直连：重新检测本机 IPv6、清掉等待时间，重新打洞")
+        self._reset_relay_notes()
+        return True
+
+    def _reset_relay_notes(self) -> None:
+        self._trying_step = 0                     # 「仍在尝试直连」已提示几次
+        self._relay_reason_noted = False          # 「只能走中继」的原因已写过
+
+    def _note_relay_progress(self, status: dict) -> None:
+        """走中继时让日志看得出在干什么：只能走中继就写一次原因，否则隔一段时间提示仍在尝试直连。"""
+        if not status.get("direct_ready"):
+            if not self._relay_reason_noted:
+                self._relay_reason_noted = True
+                self._mark("本机没有可用的公网 IPv6，只能走中继（关掉 VPN/加速器或网络恢复后可点「重试直连」）",
+                           TAG_RELAY)
+        elif not status.get("peer_ipv6"):
+            if not self._relay_reason_noted:
+                self._relay_reason_noted = True
+                self._mark("房主没有可用的公网 IPv6，只能走中继", TAG_RELAY)
+        elif trying_notice_due(status.get("trying_s"), self._trying_step):
+            self._trying_step += 1
+            self._mark(f"仍在尝试 IPv6 直连（已 {trying_text(status['trying_s'])}），暂走中继", TAG_RELAY)
+
     def _mark(self, text: str, tag: str) -> None:
         append_player_bridge_log(self.log.mark(text, tag))
 
@@ -150,6 +180,9 @@ class PlayerSession(QObject):
                 self._mark(f"当前连接切换为：{log_path_name(path)}（第 {status.get('switches', 0)} 次切换）",
                            path_tag(path))
             self._last_path = path
+            self._trying_step = 0                  # 每次回到中继重新计「仍在尝试」
+        if path == path_state.RELAY:
+            self._note_relay_progress(status)
         self.changed.emit()
 
 
@@ -230,6 +263,10 @@ class JoinRoomPanel(QWidget):
         self.launch_button.clicked.connect(self._launch_game)
         command_row.addWidget(self.command_label)
         command_row.addStretch(1)                  # 命令没显示时按钮也保持原宽，靠右
+        # 走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试，刚关掉 VPN、网络刚恢复时更快）
+        self.retry_button = dialogs.style_button(QPushButton(), "secondary")
+        self.retry_button.clicked.connect(self._retry_direct)
+        command_row.addWidget(self.retry_button)
         command_row.addWidget(self.copy_button)
         command_row.addWidget(self.launch_button)
         layout.addWidget(self.command_box)
@@ -258,6 +295,8 @@ class JoinRoomPanel(QWidget):
         self.intro_label.setText(t("netjoin.intro"))
         self.copy_button.setText(t("netjoin.copy_btn"))
         self.launch_button.setText(t("netjoin.launch_btn"))
+        self.retry_button.setText(t("netlog.retry_btn"))
+        self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.keep_label.setText(t("netjoin.keep_hint"))
         self.copy_log_button.setText(t("netjoin.copy_log_btn"))
         self.bundle_button.setText(t("netjoin.bundle_busy" if self._bundle_busy else "netjoin.bundle_btn"))
@@ -290,6 +329,10 @@ class JoinRoomPanel(QWidget):
             self.session.start(code)
         except OSError as e:
             self._show_error(str(e))
+
+    def _retry_direct(self) -> None:
+        if self.session.retry_direct():
+            dialogs.show_toast(self.window(), t("netlog.retry_sent"), near=self.retry_button)
 
     def _copy_command(self) -> None:
         if self.session.code is None:
@@ -446,6 +489,7 @@ class JoinRoomPanel(QWidget):
         self.command_label.setText(connect_command(session.code, hide_password=True) if running else "")
         self.command_box.setVisible(running)
         self.keep_label.setVisible(running)
+        self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)
         if self.error.isVisible():
             self.error.setStyleSheet(f"color: {theme.hex('ERROR')};")
         if not running:

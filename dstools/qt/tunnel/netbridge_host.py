@@ -21,7 +21,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
-from dstools.features.netbridge import host_setup
+from dstools.features.netbridge import host_setup, path_state
 from dstools.features.netbridge.engine import HostBridge
 from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
 from dstools.features.sakura.api import SakuraApiError
@@ -30,7 +30,8 @@ from dstools.i18n import t
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
-from dstools.qt.tunnel.netbridge_log import TAG_DOWN, LogBuffer, log_path_name, path_tag
+from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, log_path_name, path_tag,
+                                             trying_notice_due, trying_text)
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 
@@ -58,6 +59,8 @@ class _Run:
         self.world_ready = False       # 主世界加载完成：之前好友连进来也进不了服，不显示"已就绪"
         self.master = _master_name(cluster)
         self.paths: dict[str, str] = {}  # 好友 ID -> 上一次快照里的路径，变了就在连接日志里写标记行
+        self.trying_steps: dict[str, int] = {}   # 好友 ID -> 「仍在尝试直连」已提示几次
+        self.relay_noted: set[str] = set()       # 已写过「只能走中继」原因的好友 ID（"*" 表示本机没有 IPv6）
 
 
 def _master_name(cluster) -> str | None:
@@ -111,6 +114,17 @@ class NetbridgeHost(QObject):
     def log_buffer(self, cluster) -> LogBuffer | None:
         """这个存档的连接日志；还没开过房时先建一个空的，开房后日志窗口不用重开也能看到。"""
         return self._buffer(str(cluster.path)) if cluster is not None else None
+
+    def retry_direct(self, cluster) -> bool:
+        """手动重试直连：引擎立即重新检测本机 IPv6，对走中继的好友清掉退避、重新打洞。"""
+        run = self._runs.get(str(cluster.path))
+        if run is None or run.bridge is None:
+            return False
+        run.bridge.request_direct_retry()
+        self._note(cluster, "手动重试直连：重新检测本机 IPv6、清掉等待时间，重新打洞")
+        run.trying_steps.clear()
+        run.relay_noted.clear()
+        return True
 
     def bundle_line(self, cluster) -> str:
         """日志包里的一行状态（中文，给群机器人和开发者看）；不写房间码和节点地址。"""
@@ -195,7 +209,8 @@ class NetbridgeHost(QObject):
         FrpcOutputLog(cluster.path, _LOG_SOURCE).note(text)   # 落盘时 note 自带「==== [好友直连]」前缀，不再包一层
         self._buffer(str(cluster.path)).mark(text, tag)
 
-    def _mark_paths(self, run: _Run, players: list[dict]) -> None:
+    def _mark_paths(self, run: _Run, snap: dict) -> None:
+        players = snap.get("players") or []
         paths = {p["id"]: p.get("path") for p in players}
         for pid, path in paths.items():
             old = run.paths.get(pid)
@@ -205,9 +220,32 @@ class NetbridgeHost(QObject):
                 switches = next((p.get("switches", 0) for p in players if p["id"] == pid), 0)
                 self._mark(run.cluster, f"好友 {pid} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
                            path_tag(path))
+                run.trying_steps.pop(pid, None)    # 每次回到中继重新计「仍在尝试」
         for pid in run.paths.keys() - paths.keys():
             self._mark(run.cluster, f"好友 {pid} 已断开", TAG_DOWN)
+            run.trying_steps.pop(pid, None)
+            run.relay_noted.discard(pid)
         run.paths = paths
+        for player in players:
+            if player.get("path") == path_state.RELAY:
+                self._note_relay_progress(run, snap, player)
+
+    def _note_relay_progress(self, run: _Run, snap: dict, player: dict) -> None:
+        """好友走中继时让日志看得出在干什么：只能走中继就写一次原因，否则隔一段时间提示仍在尝试直连。"""
+        pid = player["id"]
+        if not snap.get("direct_ready"):
+            if "*" not in run.relay_noted:
+                run.relay_noted.add("*")
+                self._mark(run.cluster, "本机没有可用的公网 IPv6，好友只能走中继（网络恢复后可点「重试直连」）",
+                           TAG_RELAY)
+        elif not player.get("peer_ipv6"):
+            if pid not in run.relay_noted:
+                run.relay_noted.add(pid)
+                self._mark(run.cluster, f"好友 {pid} 没有可用的公网 IPv6，只能走中继", TAG_RELAY)
+        elif trying_notice_due(player.get("trying_s"), run.trying_steps.get(pid, 0)):
+            run.trying_steps[pid] = run.trying_steps.get(pid, 0) + 1
+            self._mark(run.cluster, f"好友 {pid} 仍在尝试 IPv6 直连（已 {trying_text(player['trying_s'])}），暂走中继",
+                       TAG_RELAY)
 
     def _fail(self, run: _Run, message: str) -> None:
         run.error = message
@@ -326,7 +364,7 @@ class NetbridgeHost(QObject):
         changed = (run.snapshot.get("direct"), run.snapshot.get("relay"), len(run.snapshot.get("players", []))) != \
                   (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])))
         run.snapshot = snap
-        self._mark_paths(run, snap.get("players") or [])
+        self._mark_paths(run, snap)
         if changed:
             self.changed.emit(key)
 

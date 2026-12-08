@@ -98,6 +98,10 @@ class HostPanel(QWidget):
         self.toggle_button.clicked.connect(self._on_toggle)
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
+        # 有好友走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试）
+        self.retry_button = dialogs.style_button(QPushButton(), "secondary")
+        self.retry_button.clicked.connect(self._retry_direct)
+        header.addWidget(self.retry_button)
         header.addWidget(self.copy_button)
         header.addWidget(self.toggle_button)
         layout.addLayout(header)
@@ -155,6 +159,8 @@ class HostPanel(QWidget):
     def retranslate(self) -> None:
         self.heading.setText(t("netbridge.host_title"))
         self.copy_button.setText(t("netbridge.copy_code_btn"))   # 房间码是进房凭证，界面上不显示内容
+        self.retry_button.setText(t("netlog.retry_btn"))
+        self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.hint_label.setText(t("netbridge.hint"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
@@ -237,7 +243,7 @@ class HostPanel(QWidget):
         is_server = cluster is not None and cluster.source == SaveSource.SERVER
         self.not_server_label.setVisible(not is_server)
         self.body.setVisible(is_server)
-        for widget in (self.status_label, self.copy_button, self.toggle_button):
+        for widget in (self.status_label, self.retry_button, self.copy_button, self.toggle_button):
             widget.setVisible(is_server)
         if not is_server:
             return
@@ -252,6 +258,7 @@ class HostPanel(QWidget):
         self._fill_providers(settings, enabled)
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
+        self.retry_button.setVisible(status.get("state") == "running" and bool(status.get("relay")))
 
     def _fill_providers(self, settings, enabled: bool) -> None:
         selected = self._selected_provider(settings)
@@ -283,6 +290,10 @@ class HostPanel(QWidget):
                                     and (not status or status.get("used") is not None))
         self.node_button.setEnabled(not self._busy and not self._picking)
         self.desc_label.setText("\n".join(lines))
+
+    def _retry_direct(self) -> None:
+        if self._cluster is not None and self.ctx.netbridge_host.retry_direct(self._cluster):
+            dialogs.show_toast(self.window(), t("netlog.retry_sent"), near=self.retry_button)
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
         self.status_label.setText(f"● {text}")

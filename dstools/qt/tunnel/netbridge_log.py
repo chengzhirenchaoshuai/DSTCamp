@@ -34,6 +34,28 @@ def fmt_ms(value) -> str:
     return f"{value} ms" if value is not None else "--"
 
 
+# 走中继、仍在尝试直连时，在这些时刻（秒）往日志里写一行提示，之后每 10 分钟一次（不刷屏，又看得出没放弃）
+_TRYING_NOTICES = (60, 120, 300, 600)
+_TRYING_NOTICE_EVERY = 600
+
+
+def trying_notice_due(trying_s, step: int) -> bool:
+    """已尝试直连 trying_s 秒、已提示过 step 次：现在该不该再提示一次。"""
+    if trying_s is None:
+        return False
+    if step < len(_TRYING_NOTICES):
+        due = _TRYING_NOTICES[step]
+    else:
+        due = _TRYING_NOTICES[-1] + (step - len(_TRYING_NOTICES) + 1) * _TRYING_NOTICE_EVERY
+    return trying_s >= due
+
+
+def trying_text(trying_s: int) -> str:
+    """日志里「已尝试多久」（中文，与日志其它行一致）。"""
+    minutes = trying_s // 60
+    return f"{minutes} 分钟" if minutes else f"{trying_s} 秒"
+
+
 def path_tag(path) -> str:
     return TAG_DIRECT if path == path_state.DIRECT else TAG_RELAY
 
