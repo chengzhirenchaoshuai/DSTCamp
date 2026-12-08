@@ -3,6 +3,8 @@
 连接本身在 ctx.netbridge_player，与完整模式「好友直连」页签下半部分是同一个面板。
 """
 
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from dstools.i18n import t
@@ -43,6 +45,16 @@ class ClientPage(Page):
         layout.addWidget(self.mode_hint)
         layout.addStretch()
         self.retranslate()
+        # 朋友多半是先复制好房间码再打开 DSTCamp，或复制后切回窗口：启动和每次切回时看一眼剪贴板
+        QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(300, self.join.fill_from_clipboard)   # 等窗口显示稳定再弹轻提示
+
+    def _on_app_state(self, state) -> None:
+        if state == Qt.ApplicationState.ApplicationActive and self.isVisible():
+            self.join.fill_from_clipboard()
 
     def retranslate(self) -> None:
         self._join_heading.setText(t("netjoin.title"))

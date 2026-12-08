@@ -66,6 +66,11 @@ class PlayerSession(QObject):
     def running(self) -> bool:
         return self._bridge is not None
 
+    @property
+    def joined(self) -> bool:
+        """已连上房主（游戏可能正在里面玩）；正在连接、重试中不算。"""
+        return bool(self.status and self.status.get("joined"))
+
     def start(self, code: room_code.RoomCode) -> None:
         self.stop()
         self._generation += 1
@@ -144,6 +149,7 @@ class JoinRoomPanel(QWidget):
         super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
+        self._clipboard_filled = ""                # 上次从剪贴板填入的房间码，同一个不重复填
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -248,7 +254,25 @@ class JoinRoomPanel(QWidget):
 
     # ---- 显示 ----
     def _joined(self) -> bool:
-        return bool(self.session.status and self.session.status.get("joined"))
+        return self.session.joined
+
+    def fill_from_clipboard(self) -> bool:
+        """（客户端模式）输入框空着、没在连接时，剪贴板里是有效房间码就填进去并轻提示，不自动连接。
+        同一个房间码只填一次：用户清空输入框后切回窗口不会又被填上。房间码含服务器密码，只填进输入框，不另外显示。"""
+        if self.session.running or self.code_edit.text().strip():
+            return False
+        text = (QGuiApplication.clipboard().text() or "").strip()
+        if not text or text == self._clipboard_filled:
+            return False
+        try:
+            room_code.decode(text)
+        except room_code.RoomCodeError:
+            return False
+        self._clipboard_filled = text
+        self.code_edit.setText(text)
+        self._show_error("")
+        dialogs.show_toast(self.window(), t("netjoin.filled_from_clipboard"), ms=2400, near=self.code_edit)
+        return True
 
     def _show_error(self, text: str) -> None:
         self.error.setText(text)

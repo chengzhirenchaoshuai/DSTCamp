@@ -1417,8 +1417,13 @@ class MainWindow(QWidget):
             self._confirm_and_quit()
 
     def _confirm_and_quit(self) -> None:
-        """还有本地专服在跑时先问一句是否一并关闭；选"否"就是取消退出，不强行杀掉。"""
+        """还有本地专服在跑时先问一句是否一并关闭；选"否"就是取消退出，不强行杀掉。
+        连着好友房间时也先问：退出会断开，游戏里会掉线。"""
         if not self._confirm_unsaved():
+            return
+        player = self.ctx.netbridge_player
+        if player is not None and player.joined and not dialogs.ask_yes_no(
+                self, t("netjoin.title"), t("netjoin.quit_confirm")):
             return
         running = self.ctx.manager.running()
         if not running:
