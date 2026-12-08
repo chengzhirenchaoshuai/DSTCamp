@@ -82,7 +82,10 @@ class LogBuffer:
 
 class ConnectionLogView(QWidget):
     """连接日志内容：当前连接大字（可省略）、详细状态、实时日志。只在显示时刷新（每 0.5 秒），
-    切走页签、最小化到托盘时不空转。窗口（ConnectionLogDialog）和客户端模式页面都用它。
+    切走页签、最小化到托盘时不空转。窗口（ConnectionLogDialog）和「好友直连」页、客户端模式页面都用它。
+
+    日志同开服控制台一样优先显示末尾：在底部时跟随新行，往上翻看时不动，翻回底部恢复跟随；
+    内容或布局变化（首次显示、窗口拉高）时只要在跟随就贴到最后一行，每次重新显示都回到末尾。
 
     buffer() 返回当前要看的 LogBuffer（房主侧随存档切换，可能为 None），headline() 返回
     (当前连接一行文字, 标记或 None)，为 None 时不显示这一行（页面上已有状态行），status() 返回详细状态的若干行。"""
@@ -112,19 +115,36 @@ class ConnectionLogView(QWidget):
         self.view.setPlaceholderText(t("netlog.empty"))
         self.view.setMinimumHeight(min_log_height)
         layout.addWidget(self.view, 1)
+        self._follow = True
+        bar = self.view.verticalScrollBar()
+        bar.valueChanged.connect(self._on_scrolled)
+        bar.rangeChanged.connect(self._on_range_changed)
 
         self._timer = QTimer(self)
         self._timer.setInterval(_REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
 
     def showEvent(self, event) -> None:
+        self._follow = True
         self._timer.start()
         self.refresh()
+        self._scroll_to_end()
         super().showEvent(event)
 
     def hideEvent(self, event) -> None:
         self._timer.stop()
         super().hideEvent(event)
+
+    def _scroll_to_end(self) -> None:
+        bar = self.view.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _on_scrolled(self, value: int) -> None:
+        self._follow = value >= self.view.verticalScrollBar().maximum() - 4
+
+    def _on_range_changed(self, _minimum: int, maximum: int) -> None:
+        if self._follow:
+            self.view.verticalScrollBar().setValue(maximum)
 
     def refresh(self) -> None:
         if self._headline_func is not None:
@@ -145,14 +165,13 @@ class ConnectionLogView(QWidget):
         self._seen = total
         if not lines and not reset:
             return
-        bar = self.view.verticalScrollBar()
-        at_bottom = bar.value() >= bar.maximum() - 4  # 用户往上翻着看时不把视图拽回底部
-        if reset:
+        if reset:                                 # 重填（换存档、行被挤掉）后回到末尾
             self.view.clear()
+            self._follow = True
         for line, line_tag in lines:
             self._append(line, line_tag)
-        if at_bottom or reset:
-            bar.setValue(bar.maximum())
+        if self._follow:
+            self._scroll_to_end()
 
     def _append(self, line: str, tag: str | None) -> None:
         color = _TAG_COLORS.get(tag)

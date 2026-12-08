@@ -9,7 +9,7 @@
 - 开启：确认后在后台建桥接隧道，写入设置，由 NetbridgeHost 随开服拉起。
 - 关闭：确认后删桥接隧道（自建节点是释放端口）；房间密钥保留，下次开启房间码不变（换了隧道类型或节点除外）。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
-- 连接日志：非模态窗口，实时显示每个好友的路径、延迟、切换次数和桥接、frpc 日志，跟着当前存档切换。
+- 连接日志：log_headline() / log_status_lines() 给「好友直连」页下面的日志卡片用（每个好友的路径、延迟、切换次数）。
 """
 
 import time
@@ -25,7 +25,7 @@ from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms, open_log_dialog
+from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.shared import app_settings
 
@@ -97,11 +97,7 @@ class HostPanel(QWidget):
         self.status_label = _label()
         self.toggle_button = QPushButton()
         self.toggle_button.clicked.connect(self._on_toggle)
-        # 没开启时也能看：上次开房、启动失败的日志在 DSTCamp 运行期间都保留
-        self.log_button = dialogs.style_button(QPushButton(), "secondary")
-        self.log_button.clicked.connect(self._open_log)
         status_row.addWidget(self.status_label, 1)
-        status_row.addWidget(self.log_button)
         status_row.addWidget(self.toggle_button)
         body.addLayout(status_row)
 
@@ -163,7 +159,6 @@ class HostPanel(QWidget):
 
     def retranslate(self) -> None:
         self.copy_button.setText(t("netbridge.copy_code_btn"))
-        self.log_button.setText(t("netlog.host_open_btn"))
         self.code_label.setText(t("netbridge.code_label"))   # 房间码是进房凭证，界面上不显示内容
         self.hint_label.setText(t("netbridge.hint"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
@@ -333,11 +328,6 @@ class HostPanel(QWidget):
                            path=t("netbridge.path_direct" if direct else "netbridge.path_relay"),
                            rtt=f"{rtt} ms" if rtt is not None else "--"))
         self.players_label.setText("\n".join(lines))
-
-    def _open_log(self) -> None:
-        open_log_dialog(self, "_log_dialog", t("netlog.host_title"),
-                        lambda: self.ctx.netbridge_host.log_buffer(self._cluster),
-                        self.log_headline, self.log_status_lines, t("netlog.copied"))
 
     def log_headline(self) -> tuple[str, str | None]:
         """连接日志窗口最上面的大字：沿用状态行（「直连 N · 中继 N」等）；有人走中继时琥珀色，全直连绿色。"""
