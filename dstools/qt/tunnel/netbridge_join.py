@@ -3,6 +3,7 @@
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
   切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
 - JoinRoomPanel：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令 / 启动游戏；
+  「连接日志」打开实时日志窗口（详细状态 + 桥接日志）；
   「生成日志包」打包本机客户端日志、好友直连日志和崩溃记录，复制到剪贴板直接发群。
   不依赖存档、专服，没装专服也能用。
 
@@ -13,7 +14,6 @@
 import os
 import threading
 import time
-from collections import deque
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
@@ -26,6 +26,7 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
+from dstools.qt.tunnel.netbridge_log import LogBuffer, fmt_ms, open_log_dialog
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -57,8 +58,7 @@ class PlayerSession(QObject):
         self._bridge: PlayerBridge | None = None
         self._thread: threading.Thread | None = None
         self._generation = 0                       # 停止后迟到的状态快照按代号丢弃
-        self._log: deque[str] = deque(maxlen=_LOG_LINES)
-        self._log_lock = threading.Lock()
+        self.log = LogBuffer(_LOG_LINES)
         app = QGuiApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -103,10 +103,6 @@ class PlayerSession(QObject):
         if thread is not None:
             thread.join(1.0)
 
-    def log_text(self) -> str:
-        with self._log_lock:
-            return "\n".join(self._log)
-
     def _run(self, bridge: PlayerBridge, generation: int) -> None:
         try:
             bridge.run()
@@ -121,8 +117,7 @@ class PlayerSession(QObject):
 
     def _note(self, text: str) -> None:
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}"
-        with self._log_lock:
-            self._log.append(line)
+        self.log.append(line)
         append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
 
     def _on_status(self, generation: int, status: dict) -> None:
@@ -130,6 +125,17 @@ class PlayerSession(QObject):
             return
         self.status = status
         self.changed.emit()
+
+
+def path_lines(status: dict) -> list[str]:
+    """玩家侧整条连接的路径详情（引擎 _path_status() 快照加 direct_ready）：路径、延迟、直连通道、流量。"""
+    direct = status.get("path") == path_state.DIRECT
+    return [t("netlog.path", path=t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+              switches=status.get("switches", 0), direct=fmt_ms(status.get("direct_rtt_ms")),
+              relay=fmt_ms(status.get("relay_rtt_ms"))),
+            t("netlog.direct_ready" if status.get("direct_ready") else "netlog.direct_none"),
+            t("netlog.traffic", kb=round((status.get("relay_bytes") or 0) / 1024),
+              oversize=status.get("oversize", 0), max_wire=status.get("max_wire") or "--")]
 
 
 _DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_checksum", "version": "netjoin.err_version"}
@@ -189,7 +195,7 @@ class JoinRoomPanel(QWidget):
         bottom_row = QHBoxLayout()
         self.keep_label = _label(muted=True)
         self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_log_button.clicked.connect(self._copy_log)
+        self.copy_log_button.clicked.connect(self._open_log)
         self.bundle_button = dialogs.style_button(QPushButton(), "secondary")
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
@@ -255,9 +261,29 @@ class JoinRoomPanel(QWidget):
         self._show_error("")
         dialogs.show_toast(self.window(), t("netjoin.launch_sent"), near=self.launch_button)
 
-    def _copy_log(self) -> None:
-        QGuiApplication.clipboard().setText(self.session.log_text())
-        dialogs.show_toast(self.window(), t("netjoin.log_copied"), near=self.copy_log_button)
+    def _open_log(self) -> None:
+        open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,
+                        self.log_status_lines, t("netjoin.log_copied"))
+
+    def log_status_lines(self) -> list[str]:
+        """连接日志窗口顶部的详细状态（每秒取一次）；不含房间码、服务器密码和中继节点地址。"""
+        session, status = self.session, self.session.status or {}
+        lines = [t("netlog.state", state=self.status_label.text() or t("netjoin.status_idle"))]
+        code = session.code if session.running else None
+        if code is not None:
+            elapsed = int(time.monotonic() - session.started_at)
+            lines.append(t("netlog.player_room", worlds=len(code.world_ports),
+                           ports="/".join(map(str, code.world_ports)),
+                           password=t("netlog.password_yes" if code.password else "netlog.password_no"),
+                           elapsed=f"{elapsed // 60}:{elapsed % 60:02d}"))
+        if status:
+            lines.extend(path_lines(status))
+            lines.append(t("netlog.listen", ip=status.get("listen_ip"),
+                           ports="/".join(map(str, status.get("listening") or [])) or "--"))
+            if status.get("listen_errors"):
+                lines.append(t("netlog.listen_errors", errors="; ".join(
+                    f"{port} {detail}" for port, detail in sorted(status["listen_errors"].items()))))
+        return lines
 
     def _make_bundle(self) -> None:
         """后台打包客户端日志包，复制到剪贴板（复制不了时复制路径）。"""

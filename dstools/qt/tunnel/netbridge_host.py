@@ -3,6 +3,7 @@
 专服的启停路径很多（手动开停、重启、崩溃自动重启、关控制台页……），不逐个插钩子，而是每秒检查一次：
 存档开了好友直连且有世界在运行就确保桥接在跑，所有世界都停了就停掉。无人值守，失败不弹窗：
 原因写进状态（开服页显示）和日志（cache/frpc_log，日志包收录）。
+每个存档另有一份内存日志（桥接引擎、启动失败、frpc 输出），「好友直连」页的「连接日志」窗口实时查看。
 
 桥接引擎在后台线程运行，状态回调经 post_to_ui 回到界面线程。Lolia、自建节点的桥接 frpc 按本地配置启动，
 由 FrpcManager 管理，上次 DSTCamp 退出时遗留的会被认领后重启（与 Lolia 游戏映射相同）；樱花用它自己的
@@ -29,6 +30,7 @@ from dstools.i18n import t
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
+from dstools.qt.tunnel.netbridge_log import LogBuffer
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 
@@ -75,6 +77,7 @@ class NetbridgeHost(QObject):
         self._sakura: dict[str, SakuraFrpcProcess] = {}   # 存档路径 -> 樱花桥接 frpc
         self._runs: dict[str, _Run] = {}
         self._tails: dict[str, deque] = {}   # 各桥接 frpc 最后几行输出，退出时据此给出原因
+        self._logs: dict[str, LogBuffer] = {}  # 存档路径 -> 连接日志（DSTCamp 运行期间保留，停服后仍可查看）
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         if supervise:
@@ -100,6 +103,10 @@ class NetbridgeHost(QObject):
         if run.preparing or not run.snapshot or not run.world_ready:
             return {"state": "starting"}
         return {"state": "running", **run.snapshot}
+
+    def log_buffer(self, cluster) -> LogBuffer | None:
+        """这个存档的连接日志；还没开过房时先建一个空的，开房后日志窗口不用重开也能看到。"""
+        return self._buffer(str(cluster.path)) if cluster is not None else None
 
     def bundle_line(self, cluster) -> str:
         """日志包里的一行状态（中文，给群机器人和开发者看）；不写房间码和节点地址。"""
@@ -128,6 +135,7 @@ class NetbridgeHost(QObject):
             return None
         app_settings.set_netbridge_host(cluster.path, None)
         self._stop(str(cluster.path))
+        self._logs.pop(str(cluster.path), None)
 
         def work() -> list[str]:
             try:
@@ -170,14 +178,23 @@ class NetbridgeHost(QObject):
                 run.world_ready = ready
                 self.changed.emit(key)
 
+    def _buffer(self, key: str) -> LogBuffer:
+        return self._logs.setdefault(key, LogBuffer())
+
+    def _note(self, cluster, text: str) -> None:
+        """写一行日志：落盘（日志包收录）并记进内存日志（连接日志窗口）。引擎线程也会调用。"""
+        FrpcOutputLog(cluster.path, _LOG_SOURCE).note(text)
+        self._buffer(str(cluster.path)).append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}")
+
     def _fail(self, run: _Run, message: str) -> None:
         run.error = message
-        FrpcOutputLog(run.cluster.path, _LOG_SOURCE).note(f"启动失败：{message}")
+        self._note(run.cluster, f"启动失败：{message}")
         self.changed.emit(str(run.cluster.path))
 
     def _start(self, cluster, settings: dict) -> None:
         key = str(cluster.path)
         run = self._runs[key] = _Run(cluster)
+        self._note(cluster, f"开始启动：{settings['provider'] or '-'} 隧道，中继端口 {settings['relay_port'] or '-'}")
         if settings["provider"] not in host_setup.PROVIDERS or not settings["relay_port"]:
             self._fail(run, t("netbridge.err_no_tunnel"))
             return
@@ -247,24 +264,34 @@ class NetbridgeHost(QObject):
         procs += [(proc, key, SakuraStatus) for key, proc in self._sakura.items()]
         for proc, key, status in procs:
             tail = self._tails.setdefault(key, deque(maxlen=30))
-            tail.extend(proc.read_available_lines())
+            lines = proc.read_available_lines()
+            tail.extend(lines)
+            token = getattr(proc, "token", "")      # 樱花 frpc 的 Token 不进日志窗口（复制后可能发到群里）
+            buffer = self._buffer(key)
+            for line in lines:
+                buffer.append(f"frpc | {line.replace(token, '<Token>') if token else line}")
             if proc.proc is not None and proc.status == status.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
                 proc.status = status.CRASHED
                 reason = lolia_config.frpc_failure_reason(list(tail)) or frpc_diagnosis.tunnel_hint(tail, exited=True)
                 proc.error = t("sakura.frpc_exited", code=code) + (f"：{reason}" if reason else "")
+                self._buffer(key).append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {proc.error}")
                 run = self._runs.get(key)
                 if run is not None:
                     run.crashed_at = now
                     self.changed.emit(str(run.cluster.path))
         for run in list(self._runs.values()):
             if run.crashed_at and now - run.crashed_at > _FRPC_RETRY_SECONDS:
-                FrpcOutputLog(run.cluster.path, _LOG_SOURCE).note("frpc 意外退出，自动重试")
+                self._note(run.cluster, "frpc 意外退出，自动重试")
                 self.restart(run.cluster)
 
     def _log_func(self, cluster):
-        log = FrpcOutputLog(cluster.path, _LOG_SOURCE)
-        return log.note
+        log, buffer = FrpcOutputLog(cluster.path, _LOG_SOURCE), self._buffer(str(cluster.path))
+
+        def note(text: str) -> None:              # 引擎线程调用；FrpcOutputLog、LogBuffer 都有锁
+            log.note(text)
+            buffer.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}")
+        return note
 
     def _on_snapshot(self, arg) -> None:
         key, snap = arg
