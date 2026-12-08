@@ -1,5 +1,6 @@
-"""日志包中服务器大日志的折叠与截断。"""
+"""日志包中服务器大日志的折叠与截断；客户端日志包的收录范围。"""
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -34,6 +35,32 @@ def test_collapse_repeated_lines_then_keep_head_and_tail() -> None:
             log_bundle._SERVER_LOG_PACKED_BYTES, log_bundle._SERVER_LOG_HEAD_BYTES = old
         assert "line 0\n" in text and "line 999\n" in text and "line 500\n" not in text, text
         assert "中间省略" in text and len(text.encode("utf-8")) < 2200, len(text)
+
+
+def test_client_bundle_only_collects_client_logs() -> None:
+    """客户端日志包（加入别人房间的玩家）：只收客户端日志和最新 2 份备份，Klei 目录里的存档、令牌等一律不收。"""
+    import zipfile
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "DoNotStarveTogether"
+        (root / "backup" / "client_log").mkdir(parents=True)
+        (root / "client_log.txt").write_text("current\n", encoding="utf-8")
+        for i in range(4):
+            backup = root / "backup" / "client_log" / f"client_log_2026-12-0{i + 1}-10-00-00.txt"
+            backup.write_text(f"backup {i}\n", encoding="utf-8")
+            os.utime(backup, (1_700_000_000 + i, 1_700_000_000 + i))
+        (root / "Cluster_1").mkdir()
+        (root / "Cluster_1" / "cluster_token.txt").write_text("secret", encoding="utf-8")
+        with patch.object(log_bundle, "_latest_client_log_root", return_value=(root, "Steam")):
+            zip_path = log_bundle.create_client_log_bundle(["好友直连（加入房间）：未连接"], "客户端模式", Path(tmp) / "out")
+        assert zip_path.name.startswith("DSTCamp_日志_客户端_"), zip_path.name   # 群机器人按 DSTCamp_日志_ 认日志包
+        with zipfile.ZipFile(zip_path) as archive:
+            names = set(archive.namelist())
+            manifest = archive.read("manifest.txt").decode("utf-8")
+        assert names == {"manifest.txt", "Client/client_log.txt", "Client/backup/client_log_2026-12-04-10-00-00.txt",
+                         "Client/backup/client_log_2026-12-03-10-00-00.txt"}, names
+        assert manifest.startswith("DSTCamp 客户端日志包\n") and "好友直连（加入房间）：未连接" in manifest, manifest
 
 
 run(globals())

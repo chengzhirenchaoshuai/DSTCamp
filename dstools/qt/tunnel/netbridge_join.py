@@ -2,7 +2,8 @@
 
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
   切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
-- JoinRoomPanel：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令 / 启动游戏。
+- JoinRoomPanel：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令 / 启动游戏；
+  「生成日志包」打包本机客户端日志、好友直连日志和崩溃记录，复制到剪贴板直接发群。
   不依赖存档、专服，没装专服也能用。
 
 本机监听地址固定用 127.0.0.2：玩家自己开着专服时世界端口已被占（专服绑 0.0.0.0、没有独占绑定，
@@ -24,7 +25,7 @@ from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
-from dstools.qt.threads import post_to_ui
+from dstools.qt.threads import post_to_ui, run_async
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -189,8 +190,12 @@ class JoinRoomPanel(QWidget):
         self.keep_label = _label(muted=True)
         self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_log_button.clicked.connect(self._copy_log)
+        self.bundle_button = dialogs.style_button(QPushButton(), "secondary")
+        self.bundle_button.clicked.connect(self._make_bundle)
+        self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
         bottom_row.addWidget(self.copy_log_button)
+        bottom_row.addWidget(self.bundle_button)
         layout.addLayout(bottom_row)
 
         session.changed.connect(self._refresh)
@@ -203,6 +208,8 @@ class JoinRoomPanel(QWidget):
         self.launch_button.setText(t("netjoin.launch_btn"))
         self.keep_label.setText(t("netjoin.keep_hint"))
         self.copy_log_button.setText(t("netjoin.copy_log_btn"))
+        self.bundle_button.setText(t("netjoin.bundle_busy" if self._bundle_busy else "netjoin.bundle_btn"))
+        self.bundle_button.setToolTip(t("netjoin.bundle_tip"))
         self._refresh()
 
     def showEvent(self, event) -> None:
@@ -251,6 +258,67 @@ class JoinRoomPanel(QWidget):
     def _copy_log(self) -> None:
         QGuiApplication.clipboard().setText(self.session.log_text())
         dialogs.show_toast(self.window(), t("netjoin.log_copied"), near=self.copy_log_button)
+
+    def _make_bundle(self) -> None:
+        """后台打包客户端日志包，复制到剪贴板（复制不了时复制路径）。"""
+        if self._bundle_busy:
+            return
+        from dstools.features.local_service.log_bundle import create_client_log_bundle
+        from dstools.shared.app_settings import is_client_mode
+        from dstools.shared.clipboard import copy_file_to_clipboard
+
+        lines = self.bundle_lines()                       # 界面状态在界面线程取好
+        mode = "客户端模式" if is_client_mode() else "完整模式"
+        self._set_bundle_busy(True)
+
+        def work():
+            zip_path = create_client_log_bundle(lines, mode)
+            return zip_path, copy_file_to_clipboard(zip_path)
+
+        def done(result) -> None:
+            self._set_bundle_busy(False)
+            zip_path, copied = result
+            if copied:
+                dialogs.show_file_location(self.window(), t("local.logs_bundle_title"), zip_path,
+                                           t("local.logs_bundle_title"), t("local.logs_bundle_copied"),
+                                           emphasize_message=True)
+            else:
+                QGuiApplication.clipboard().setText(str(zip_path))
+                dialogs.show_warning(self.window(), t("local.logs_bundle_title"),
+                                     t("local.logs_bundle_path_copied", path=str(zip_path)))
+
+        def error(exc: Exception) -> None:
+            self._set_bundle_busy(False)
+            dialogs.show_error(self.window(), t("local.logs_bundle_title"), t("local.logs_bundle_failed", error=exc))
+
+        run_async(work, done, error)
+
+    def _set_bundle_busy(self, busy: bool) -> None:
+        self._bundle_busy = busy
+        self.bundle_button.setEnabled(not busy)
+        self.bundle_button.setText(t("netjoin.bundle_busy" if busy else "netjoin.bundle_btn"))
+
+    def bundle_lines(self) -> list[str]:
+        """写进客户端日志包 manifest 的连接状态：界面上的状态文字和引擎的路径统计。
+        不写房间码、服务器密码和中继节点地址（房间码等同进房凭证）。"""
+        session, status = self.session, self.session.status or {}
+        lines = [f"好友直连（加入房间）：{self.status_label.text() or t('netjoin.status_idle')}"]
+        code = session.code if session.running else None
+        if code is not None:
+            elapsed = int(time.monotonic() - session.started_at)
+            lines.append(f"  房间：{len(code.world_ports)} 个世界（端口 {'/'.join(map(str, code.world_ports))}），"
+                         f"中继端口 {code.relay_port}，{'有' if code.password else '没有'}服务器密码，已连接 {elapsed} 秒")
+        if status:
+            def ms(key):
+                return f"{status[key]} ms" if status.get(key) is not None else "--"
+            lines.append(f"  当前路径：{status.get('path')}，切换 {status.get('switches', 0)} 次；"
+                         f"直连通道：{'已就绪' if status.get('direct_ready') else '没有（本机没有可用的 IPv6）'}；"
+                         f"直连延迟 {ms('direct_rtt_ms')}，中继延迟 {ms('relay_rtt_ms')}；"
+                         f"中继流量 {round((status.get('relay_bytes') or 0) / 1024)} KB")
+            lines.append(f"  本机监听：{status.get('listen_ip')} 端口 {status.get('listening')}；"
+                         f"端口占用：{status.get('listen_errors') or '无'}；"
+                         f"超大包 {status.get('oversize', 0)} 个（最大 {status.get('max_wire')} 字节）")
+        return lines
 
     # ---- 显示 ----
     def _joined(self) -> bool:

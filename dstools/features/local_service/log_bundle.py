@@ -353,6 +353,97 @@ def _workshop_registry(cluster_path: Path, shard_names) -> tuple[str, str | None
         return f"Steam 工坊登记：读取失败（{type(exc).__name__}: {exc}）", None
 
 
+def _latest_client_log_root() -> tuple[Path, str] | None:
+    """本机游戏客户端日志所在的 Klei 根目录与平台名：Steam、WeGame 都有时取最近玩过的（client_log.txt 修改时间新的）。
+    客户端只认默认位置，手动改过的服务器存档目录不影响。"""
+    from dstools.shared.discovery import auto_klei_root, find_wegame_klei_root
+
+    found = []
+    for root, platform in ((auto_klei_root(), "Steam"), (find_wegame_klei_root(), "WeGame")):
+        try:
+            if root is not None and (root / "client_log.txt").is_file():
+                found.append(((root / "client_log.txt").stat().st_mtime, root, platform))
+        except OSError:
+            continue
+    if not found:
+        return None
+    _mtime, root, platform = max(found, key=lambda item: item[0])
+    return root, platform
+
+
+def create_client_log_bundle(status_lines: list[str] | None = None, mode_text: str = "",
+                             output_dir: Path | None = None) -> Path:
+    """玩家侧（加入好友房间、客户端模式）的日志包：本机游戏客户端日志末尾（当前一份加最新几份备份，
+    断线后重开过游戏的那一次在备份里）、好友直连玩家侧日志、DSTCamp 崩溃记录。不需要服务器存档。
+
+    status_lines 是界面上加入房间的状态（不含房间码和密码），原样写进 manifest。
+    文件名沿用 DSTCamp_日志_ 开头，群机器人按这个前缀认日志包、按 manifest 第一行区分是客户端日志包。"""
+    tails: list[tuple[str, str]] = []
+    located = _latest_client_log_root()
+    if located is not None:
+        root, platform = located
+        try:
+            backups = sorted((p for p in (root / "backup" / "client_log").glob("client_log_*.txt") if p.is_file()),
+                             key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            backups = []
+        candidates = [(root / "client_log.txt", "Client/client_log.txt")]
+        candidates += [(p, f"Client/backup/{p.name}") for p in backups[:_MAX_CLIENT_BACKUPS]]
+        for path, arcname in candidates:
+            text = _read_tail(path, _CLIENT_LOG_TAIL_BYTES)
+            if text is not None:
+                tails.append((arcname, text))
+        client_line = f"游戏客户端：{platform}（{root}）"
+    else:
+        client_line = "游戏客户端：没找到 client_log.txt（没装游戏、没启动过，或不在默认的文档目录）"
+    from dstools.shared.frpc_log import player_bridge_log_path
+
+    files: list[tuple[Path, str]] = []
+    _add_file(files, player_bridge_log_path(), "DSTCamp/netbridge_player.log")
+    from dstools.shared.crash_log import log_files
+
+    for path in log_files():
+        _add_file(files, path, f"DSTCamp/crash_log/{path.name}")
+
+    output_dir = Path(output_dir) if output_dir else default_log_output_dir()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    zip_path = output_dir / f"DSTCamp_日志_客户端_{stamp}.zip"
+    suffix = 2
+    while zip_path.exists():
+        zip_path = output_dir / f"DSTCamp_日志_客户端_{stamp}_{suffix}.zip"
+        suffix += 1
+    from dstools import __version__
+
+    manifest = [
+        "DSTCamp 客户端日志包",
+        f"DSTCamp 版本：{__version__}",
+        f"生成时间：{_dt.datetime.now().isoformat(timespec='seconds')}",
+        *([f"使用模式：{mode_text}"] if mode_text else []),
+        client_line,
+        *(status_lines or []),
+        "说明：这是加入别人房间的玩家电脑上的日志，不含服务器日志；好友直连日志里 IPv6 地址已打码，"
+        "不含房间码和服务器密码；客户端日志不含聊天记录。",
+        "",
+    ]
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for source, arcname in files:
+            archive.write(source, arcname)
+            manifest.append(f"{arcname} ({source.stat().st_size} bytes)")
+        for arcname, text in tails:
+            archive.writestr(arcname, text)
+            manifest.append(f"{arcname}（末尾 {len(text.encode('utf-8'))} bytes）")
+        if not any(arcname == "DSTCamp/netbridge_player.log" for _source, arcname in files):
+            manifest.append("DSTCamp/netbridge_player.log：没有记录（这台电脑没用好友直连加入过房间）")
+        manifest += [
+            "",
+            "断线后先别重开游戏：重开会把当前 client_log.txt 轮换进 backup\\client_log（包里也收了最新 "
+            f"{_MAX_CLIENT_BACKUPS} 份备份）。房主那边的服务器日志要房主在 DSTCamp「本地服务器」页另外打包。",
+        ]
+        archive.writestr("manifest.txt", "\n".join(manifest) + "\n")
+    return zip_path
+
+
 def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | None = None,
                       nat_owners: dict[str, str | None] | None = None,
                       status_lines: list[str] | None = None) -> Path:
