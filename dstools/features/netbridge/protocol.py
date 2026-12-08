@@ -17,11 +17,15 @@
 - PING / PONG（双向，两条路径都发）：路径标记 | 发送方时间戳；PONG 原样带回
 - DATA（双向，走当前首选路径）：游戏端口 | 客户端源端口 | 游戏原始包
 - BYE（双向）：无载荷，正常退出时通知对方；房主收到不认识的玩家 ID 时也回 BYE，让玩家立即重新 JOIN
+- ROSTER（房主→玩家，走中继）：版本 | 随机数(8) | 长度(2) | 加密的 JSON。房间名单：服务器状态、房主名字、
+  在线成员（ID、名字、直连/中继、到房主的延迟），让好友之间也能看到房间情况。名单变了立即发，平时定时补发（防丢包）。
+  为了不超过中继 UDP 包大小，成员最多 MAX_ROSTER 个、名字按 ROSTER_NAME_BYTES 截断，多出的只报人数。
 """
 
 import hashlib
 import hmac
 import ipaddress
+import json
 import secrets
 import struct
 from dataclasses import dataclass
@@ -32,8 +36,15 @@ _NONCE_SIZE = 8
 MAX_TEXT_BYTES = 64                     # 名字、房间名最多这么多 UTF-8 字节（超出按字符边界截断）
 _LABEL_PASSWORD, _LABEL_NAME, _LABEL_ROOM, _LABEL_HOST = b"DST-pw", b"DST-nm", b"DST-rm", b"DST-hs"
 
-JOIN, ACK, HELLO, PING, PONG, DATA, BYE = range(1, 8)
-TYPE_NAMES = {JOIN: "JOIN", ACK: "ACK", HELLO: "HELLO", PING: "PING", PONG: "PONG", DATA: "DATA", BYE: "BYE"}
+JOIN, ACK, HELLO, PING, PONG, DATA, BYE, ROSTER = range(1, 9)
+TYPE_NAMES = {JOIN: "JOIN", ACK: "ACK", HELLO: "HELLO", PING: "PING", PONG: "PONG", DATA: "DATA", BYE: "BYE",
+              ROSTER: "ROSTER"}
+MAX_ROSTER = 16                         # 名单里最多列出的成员数（再多只报总人数）
+ROSTER_NAME_BYTES = 32
+_LABEL_ROSTER = b"DST-rs"
+
+# 房主的服务器状态（名单里带给好友）
+SERVER_OFFLINE, SERVER_STARTING, SERVER_READY = "offline", "starting", "ready"
 
 PATH_DIRECT, PATH_RELAY = 0, 1
 
@@ -190,6 +201,36 @@ def decode_ack(body: bytes, key: bytes) -> Endpoint | None:
     if pos != len(body):
         return None
     return Endpoint(version, addrs, direct_port, world_ports, password, room=room, host=host)
+
+
+def encode_roster(key: bytes, server: str, members, total: int | None = None) -> bytes:
+    """ROSTER：members 是 [(ID 十六进制, 名字, 路径, 延迟毫秒或 None), ...]（不含房主，房主名字在 ACK 里）。"""
+    members = list(members)
+    rows = [[str(pid), clip_text(name, ROSTER_NAME_BYTES), str(path), rtt if isinstance(rtt, int) else None]
+            for pid, name, path, rtt in members[:MAX_ROSTER]]
+    raw = json.dumps({"s": server, "n": len(members) if total is None else total, "m": rows},
+                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    nonce = secrets.token_bytes(_NONCE_SIZE)
+    sealed = bytes(a ^ b for a, b in zip(raw, _keystream(key, _LABEL_ROSTER, nonce, len(raw))))
+    return bytes([VERSION]) + nonce + struct.pack("!H", len(raw)) + sealed
+
+
+def decode_roster(body: bytes, key: bytes) -> dict | None:
+    """返回 {"server": 状态, "total": 总人数, "members": [{"id", "name", "path", "rtt"}]}；格式不对返回 None。"""
+    if len(body) < 1 + _NONCE_SIZE + 2 or body[0] != VERSION:
+        return None
+    nonce = body[1:1 + _NONCE_SIZE]
+    size = struct.unpack_from("!H", body, 1 + _NONCE_SIZE)[0]
+    sealed = body[3 + _NONCE_SIZE:]
+    if len(sealed) != size:
+        return None
+    try:
+        data = json.loads(bytes(a ^ b for a, b in zip(sealed, _keystream(key, _LABEL_ROSTER, nonce, size))))
+        members = [{"id": str(m[0]), "name": str(m[1]), "path": str(m[2]),
+                    "rtt": m[3] if isinstance(m[3], int) else None} for m in data["m"]][:MAX_ROSTER]
+        return {"server": str(data["s"]), "total": int(data["n"]), "members": members}
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
 
 
 def encode_ping(path: int, timestamp: float) -> bytes:

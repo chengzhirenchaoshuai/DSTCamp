@@ -1,8 +1,9 @@
-"""好友直连（房间码）房主侧运行管理：随开服自动拉起房主桥接与桥接隧道的 frpc，停服时一起停。
+"""好友直连（房间码）房主侧运行管理：存档的房间开着，就在 DSTCamp 运行期间常驻房主桥接与桥接隧道的 frpc，
+不用等开服：好友可以先连进房间，看着房主开服（房间名单里带专服状态：未开服 / 开服中 / 可以进游戏）。
 
 专服的启停路径很多（手动开停、重启、崩溃自动重启、关控制台页……），不逐个插钩子，而是每秒检查一次：
-存档开了好友直连且有世界在运行就确保桥接在跑，所有世界都停了就停掉。无人值守，失败不弹窗：
-原因写进状态（开服页显示）和日志（cache/frpc_log，日志包收录）。
+开着房间的存档确保桥接在跑，关掉房间就停；专服状态变了告诉引擎。无人值守，失败不弹窗：
+原因写进状态（好友直连页显示）和日志（cache/frpc_log，日志包收录）。
 每个存档另有一份内存日志（桥接引擎、启动失败、frpc 输出），「好友直连」页的「连接日志」窗口实时查看。
 
 桥接引擎在后台线程运行，状态回调经 post_to_ui 回到界面线程。Lolia、自建节点的桥接 frpc 按本地配置启动，
@@ -21,7 +22,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
-from dstools.features.netbridge import host_setup, identity, path_state
+from dstools.features.netbridge import host_setup, identity, path_state, protocol
 from dstools.features.netbridge.engine import HostBridge
 from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
 from dstools.features.sakura.api import SakuraApiError
@@ -57,7 +58,8 @@ class _Run:
         self.error = ""
         self.preparing = False         # 正在解析节点地址/认领遗留 frpc
         self.crashed_at = 0.0          # 桥接 frpc 意外退出的时间，过一会儿自动重试
-        self.world_ready = False       # 主世界加载完成：之前好友连进来也进不了服，不显示"已就绪"
+        self.world_ready = False       # 主世界加载完成：之前好友连进来也进不了服
+        self.server = protocol.SERVER_OFFLINE    # 专服状态（未开服 / 开服中 / 可以进游戏），随名单发给好友
         self.master = _master_name(cluster)
         self.paths: dict[str, str] = {}  # 好友 ID -> 上一次快照里的路径，变了就在连接日志里写标记行
         self.trying_steps: dict[str, int] = {}   # 好友 ID -> 「仍在尝试直连」已提示几次
@@ -103,21 +105,22 @@ class NetbridgeHost(QObject):
 
     # ---- 对外 ----
     def status(self, cluster) -> dict:
-        """{"state": off|waiting|starting|running|error, "error": str, "players": [...], "direct": n, "relay": n}"""
+        """{"state": off|starting|running|error, "error": str, "server": offline|starting|ready,
+        "players": [...], "direct": n, "relay": n}。running 只表示房间开放（好友能连进来），专服状态看 server。"""
         settings = app_settings.get_netbridge_host(cluster.path) if cluster else None
         if not settings or not settings["enabled"]:
             return {"state": "off"}
         run = self._runs.get(str(cluster.path))
         if run is None:
-            return {"state": "waiting"}           # 开了但没开服
+            return {"state": "starting", "server": protocol.SERVER_OFFLINE}   # 刚开启，下一秒拉起
         if run.error:
-            return {"state": "error", "error": run.error}
+            return {"state": "error", "error": run.error, "server": run.server}
         proc = self.frpc.get(self._frpc_key(cluster)) or self._sakura.get(str(cluster.path))
         if proc is not None and proc.status in (FrpcStatus.CRASHED, SakuraStatus.CRASHED):
-            return {"state": "error", "error": proc.error or "frpc"}
-        if run.preparing or not run.snapshot or not run.world_ready:
-            return {"state": "starting"}
-        return {"state": "running", **run.snapshot}
+            return {"state": "error", "error": proc.error or "frpc", "server": run.server}
+        if run.preparing or not run.snapshot:
+            return {"state": "starting", "server": run.server}
+        return {"state": "running", **run.snapshot, "server": run.server}
 
     def host_name(self) -> tuple[str, str]:
         """房主在好友那边显示的名字和来源（自己设的 / 当前 Steam 账号昵称 / 随机名字）。"""
@@ -153,7 +156,7 @@ class NetbridgeHost(QObject):
         state = status["state"]
         if state == "off":
             return "好友直连：未开启"
-        text = f"好友直连：{settings['provider']} 隧道，状态 {state}"
+        text = f"好友直连：{settings['provider']} 隧道，状态 {state}，专服 {status.get('server', '-')}"
         if state == "running":
             text += f"，直连 {status.get('direct', 0)} · 中继 {status.get('relay', 0)}"
         elif state == "error":
@@ -195,29 +198,35 @@ class NetbridgeHost(QObject):
 
     def _tick(self) -> None:
         self._watch_frpc()
-        self._watch_world_ready()
-        running = {str(p.cluster_path) for p in self.ctx.manager.running()}
+        enabled = set(app_settings.get_netbridge_enabled_clusters())
         for key in list(self._runs):
-            settings = app_settings.get_netbridge_host(Path(key))
-            if key not in running or not settings or not settings["enabled"]:
+            if key not in enabled:
                 self._stop(key)
-        for key in running - set(self._runs):
+        for key in enabled - set(self._runs):
+            cluster = next((c for c in self.ctx.env.clusters if str(c.path) == key), None)
             settings = app_settings.get_netbridge_host(Path(key))
-            if settings and settings["enabled"]:
-                cluster = next((c for c in self.ctx.env.clusters if str(c.path) == key), None)
-                if cluster is not None:
-                    self._start(cluster, settings)
+            if cluster is not None and settings and settings["enabled"]:   # 存档已删除、换了 Klei 目录时跳过
+                self._start(cluster, settings)
+        self._watch_server()
 
-    def _watch_world_ready(self) -> None:
+    def _watch_server(self) -> None:
+        """专服状态：主世界加载完成=可以进游戏；有世界进程在跑=开服中；否则未开服。变了告诉引擎（随名单发给好友）。"""
+        running = {str(p.cluster_path) for p in self.ctx.manager.running()}
         for key, run in self._runs.items():
             proc = self.ctx.manager.get(run.cluster.path, run.master) if run.master else None
             ready = bool(proc is not None and getattr(proc, "world_ready", False))
+            server = protocol.SERVER_READY if ready else \
+                protocol.SERVER_STARTING if key in running else protocol.SERVER_OFFLINE
             if ready != run.world_ready:
                 run.world_ready = ready
                 if ready and run.bridge is not None:
-                    # 专服开服时才读 cluster.ini：密码、房间名以这一刻为准，变了引擎会给在线玩家补发
+                    # 专服开服时重读 cluster.ini：密码、房间名以这一刻为准，变了引擎会给在线玩家补发
                     run.bridge.set_password(host_setup.server_password(run.cluster))
                     run.bridge.set_room_info(host_setup.room_name(run.cluster), self.host_name()[0])
+            if server != run.server:
+                run.server = server
+                if run.bridge is not None:
+                    run.bridge.set_server_state(server)
                 self.changed.emit(key)
 
     def _buffer(self, key: str) -> LogBuffer:

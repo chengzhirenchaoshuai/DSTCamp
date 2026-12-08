@@ -1,6 +1,8 @@
-"""「好友直连」页签的房间卡片：标题行是房间名（存档的服务器名）、状态与「复制房间码」「开启/关闭房间」，
-下面是一句说明、「房间成员」（房主自己 + 连进来的好友：名字、直连/中继、延迟），最下面是可折叠的「房间设置」
-（牵线隧道选择与迁移；没开房时默认展开，开着时收起只显示一行摘要）。
+"""「好友直连」页签的房间卡片：标题行是房间名（存档的服务器名）、状态（房间是否开放 + 专服情况），
+右边是「重试直连」「复制房间码」（开着房时）或「开启房间」（没开时）和「房间设置」；
+下面是一句说明、「房间成员」（房主自己 + 连进来的好友：名字、直连/中继、延迟）。
+「房间设置」弹窗里是牵线隧道选择与迁移、节点、名额用量和「关闭房间」。
+房间开着就常驻（见 NetbridgeHost），不用开服好友也能先连进来。
 好友的详细统计（切换次数、流量）在页面下方的「连接日志」卡片里（log_headline / log_status_lines）。
 
 跟着主窗口当前选的存档走；只有服务器存档能开房。
@@ -85,7 +87,6 @@ class HostPanel(QWidget):
         self._overview: dict[str, dict] = {}  # 隧道类型 -> host_setup.provider_status() 的结果
         self._overview_at = 0.0
         self._overview_gen = 0
-        self._settings_open: bool | None = None   # 「房间设置」展开状态；None 表示按是否开着房自动决定
         self._room_names: dict[str, str] = {}     # 存档路径 -> 房间名（cluster.ini 的服务器名，保存配置时重读）
 
         layout = QVBoxLayout(self)
@@ -102,6 +103,9 @@ class HostPanel(QWidget):
         self.copy_button.clicked.connect(self._copy_code)
         self.toggle_button = QPushButton()
         self.toggle_button.clicked.connect(self._on_toggle)
+        self.settings_button = dialogs.style_button(QPushButton(), "secondary")
+        self.settings_button.clicked.connect(self._open_settings)
+        self._settings_dialog: dialogs.Dialog | None = None
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
         # 有好友走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试）
@@ -110,6 +114,7 @@ class HostPanel(QWidget):
         header.addWidget(self.retry_button)
         header.addWidget(self.copy_button)
         header.addWidget(self.toggle_button)
+        header.addWidget(self.settings_button)
         layout.addLayout(header)
         self.not_server_label = _label(muted=True)
         layout.addWidget(self.not_server_label)
@@ -123,15 +128,9 @@ class HostPanel(QWidget):
         layout.addSpacing(2)
         layout.addWidget(self.members)
 
-        # 房间设置（牵线隧道）：按钮上是一行摘要，点击展开/收起
-        self.settings_button = dialogs.style_button(QPushButton(self), "secondary")
-        self.settings_button.clicked.connect(self._toggle_settings)
-        settings_row = QHBoxLayout()
-        settings_row.addWidget(self.settings_button)
-        settings_row.addStretch(1)
-        layout.addLayout(settings_row)
-
-        self.body = QWidget()
+        # 「房间设置」弹窗的内容：先挂在面板下隐藏（没有父控件时设可见会闪独立小窗口），打开弹窗时移进去
+        self.body = QWidget(self)
+        self.body.hide()
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(6)
@@ -154,7 +153,6 @@ class HostPanel(QWidget):
         body.addLayout(tunnel_row)
         self.desc_label = _label(muted=True)
         body.addWidget(self.desc_label)
-        layout.addWidget(self.body)
 
         self._timer = QTimer(self)
         self._timer.setInterval(_PLAYERS_REFRESH_MS)
@@ -181,6 +179,8 @@ class HostPanel(QWidget):
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
+        self.settings_button.setText(t("netroom.settings_btn"))
+        self.settings_button.setToolTip(t("netroom.settings_tip"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
         self.tunnel_title.setToolTip(t("netbridge.tunnel_tip"))
         self.refresh_button.setText(t("netbridge.refresh_quota_btn"))
@@ -268,17 +268,16 @@ class HostPanel(QWidget):
         if not is_server:
             self.heading.setText(t("netroom.title_none"))
             self.members.setVisible(False)
-            self.body.setVisible(False)
+            if self._settings_dialog is not None:
+                self._settings_dialog.close()
             return
         settings = self._settings()
         enabled = bool(settings and settings["enabled"])
         self.heading.setText(self._room_name(cluster))
-        self.toggle_button.setText(t("netbridge.busy") if self._busy else
-                                   t("netroom.close_btn") if enabled else t("netroom.open_btn"))
+        # 「开启房间」是主按钮，只在没开时显示；「关闭房间」在房间设置弹窗里
+        self.toggle_button.setText(t("netbridge.busy") if self._busy else t("netroom.open_btn"))
         self.toggle_button.setEnabled(not self._busy)
-        variant = "secondary" if enabled else "primary"
-        if self.toggle_button.property("variant") != variant:    # 开房是主操作，关房退成次要按钮
-            dialogs.style_button(self.toggle_button, variant)
+        self.toggle_button.setVisible(not enabled or self._busy)
         self.provider_combo.setEnabled(not self._busy)
         self.copy_button.setEnabled(enabled and not self._busy)
         self.copy_button.setVisible(enabled)
@@ -287,10 +286,7 @@ class HostPanel(QWidget):
         self._show_status(status)
         self.retry_button.setVisible(status.get("state") == "running" and bool(status.get("relay")))
         self._show_members(enabled, status)
-        opened = self._settings_open if self._settings_open is not None else not enabled
-        self.body.setVisible(opened)
-        self.settings_button.setText(t("netroom.settings_open" if opened else "netroom.settings_closed",
-                                       summary=self._settings_summary(settings)))
+        self._refresh_settings_dialog(enabled)
 
     def _room_name(self, cluster) -> str:
         key = str(cluster.path)
@@ -306,34 +302,58 @@ class HostPanel(QWidget):
             return
         name, source = self.ctx.netbridge_host.host_name()
         players = (status.get("players") or []) if state == "running" else []
-        empty = {"running": t("netroom.empty"), "starting": t("netroom.empty_starting"),
-                 "error": ""}.get(state, t("netroom.empty_waiting"))
-        self.members.set_members(name, source, players, empty)
+        empty = {"running": t("netroom.empty"), "starting": t("netroom.empty_starting")}.get(state, "")
+        server = t(f"netroom.server_{status.get('server') or 'offline'}")
+        self.members.set_members(name, t("netroom.host_sub", source=t(f"netjoin.name_source_{source}"), server=server),
+                                 players, empty)
 
-    def _settings_summary(self, settings) -> str:
-        """「房间设置」按钮上的摘要：隧道类型 · 节点（下拉框选的，开着房时是实际在用的）。"""
-        provider = self._selected_provider(settings)
-        if not provider:
-            return t("netroom.settings_none")        # 原因在展开后的说明里，摘要只写一句
-        parts = [t(f"netbridge.provider_{provider}")]
-        node = (self._overview.get(provider) or {}).get("node_name")
-        if node and provider != host_setup.PROVIDER_SELFHOST:
-            parts.append(node)
-        return " · ".join(parts)
+    # ---- 房间设置弹窗 ----
+    def _ui_parent(self):
+        """提示框、选节点框的父窗口：房间设置弹窗开着时挂在它上面，免得被它挡住。"""
+        dialog = self._settings_dialog
+        return dialog if dialog is not None and dialog.isVisible() else self.window()
 
-    def _toggle_settings(self) -> None:
-        settings = self._settings()
-        enabled = bool(settings and settings["enabled"])
-        opened = self._settings_open if self._settings_open is not None else not enabled
-        self._settings_open = not opened
+    def _open_settings(self) -> None:
+        if self._settings_dialog is None:          # 只建一次，关掉只是隐藏
+            dialog = dialogs.Dialog(self.window(), t("netroom.settings_title"), "lg")
+            dialog.body.addWidget(self.body)
+            self.body.show()
+            self._close_room_button = dialogs.style_button(QPushButton(), "danger")
+            self._close_room_button.setAutoDefault(False)
+            self._close_room_button.clicked.connect(self._close_room)
+            done = QPushButton(t("netroom.settings_done"))   # 不叫「关闭」，免得和「关闭房间」混淆
+            done.clicked.connect(dialog.close)
+            dialog.add_footer([self._close_room_button], [done])
+            self._settings_dialog = dialog
+        self._settings_dialog.setWindowTitle(t("netroom.settings_title"))
+        self._load_overview()
         self.refresh()
+        self._update_row_widths()                  # 按弹窗里的实际字体量下拉框、节点按钮
+        self._settings_dialog.adjustSize()
+        self._settings_dialog.open()
+
+    def _refresh_settings_dialog(self, enabled: bool) -> None:
+        if self._settings_dialog is None:
+            return
+        self._close_room_button.setText(t("netbridge.busy") if self._busy else t("netroom.close_btn"))
+        self._close_room_button.setVisible(enabled)
+        self._close_room_button.setEnabled(not self._busy)
+
+    def _close_room(self) -> None:
+        settings = self._settings()
+        if not settings or not settings["enabled"] or self._busy:
+            return
+        self._disable(settings)
+        settings = self._settings()
+        if not (settings and settings["enabled"]) and self._settings_dialog is not None:
+            self._settings_dialog.close()
 
     def _rename_me(self) -> None:
         from dstools.qt.tunnel.netbridge_join import TextInputDialog
         from dstools.shared.app_settings import set_netbridge_my_name
 
         name, source = self.ctx.netbridge_host.host_name()
-        dialog = TextInputDialog(self.window(), t("netjoin.rename_me_title"), t("netroom.rename_prompt"),
+        dialog = TextInputDialog(self._ui_parent(), t("netjoin.rename_me_title"), t("netroom.rename_prompt"),
                                  name if source == identity.SOURCE_CUSTOM else "", identity.MAX_NAME,
                                  placeholder=t("netjoin.rename_me_placeholder"))
         if not dialog.exec() or dialog.value is None:
@@ -374,7 +394,7 @@ class HostPanel(QWidget):
 
     def _retry_direct(self) -> None:
         if self._cluster is not None and self.ctx.netbridge_host.retry_direct(self._cluster):
-            dialogs.show_toast(self.window(), t("netlog.retry_sent"), near=self.retry_button)
+            dialogs.show_toast(self._ui_parent(), t("netlog.retry_sent"), near=self.retry_button)
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
         self.status_label.setText(f"● {text}")
@@ -389,15 +409,14 @@ class HostPanel(QWidget):
             # 原因直接写在状态后面（页面空间够），不用再悬停看
             self._set_status(f"{t('netbridge.status_error')}：{status.get('error', '')}", "ERROR")
         elif state == "running":
+            server = t(f"netroom.server_{status.get('server') or 'offline'}")
             if status.get("players"):
-                self._set_status(t("netroom.status_players", n=len(status["players"]), direct=status.get("direct", 0),
-                                   relay=status.get("relay", 0)), "SUCCESS")
+                self._set_status(t("netroom.status_players", server=server, n=len(status["players"]),
+                                   direct=status.get("direct", 0), relay=status.get("relay", 0)), "SUCCESS")
             else:
-                self._set_status(t("netroom.status_open"), "SUCCESS")
-        elif state == "starting":
-            self._set_status(t("netbridge.status_starting"), "TEXT_MUTED")
+                self._set_status(t("netroom.status_open", server=server), "SUCCESS")
         else:
-            self._set_status(t("netbridge.status_waiting"), "TEXT_MUTED")
+            self._set_status(t("netbridge.status_starting"), "TEXT_MUTED")
 
     def log_headline(self) -> tuple[str, str | None]:
         """连接日志窗口最上面的大字：沿用状态行（「直连 N · 中继 N」等）；有人走中继时琥珀色，全直连绿色。"""
@@ -511,7 +530,7 @@ class HostPanel(QWidget):
             if not self.isVisible() or self._cluster is not cluster:     # 读列表期间切了存档
                 self._set_picking(False)
                 return
-            dialog = NodePickerDialog(self.window(), t("netbridge.node_picker_title"), choices, current)
+            dialog = NodePickerDialog(self._ui_parent(), t("netbridge.node_picker_title"), choices, current)
             accepted = dialog.exec()
             self._set_picking(False)
             if not accepted or dialog.result_id is None or (dialog.result_id == current and then is None):
@@ -529,7 +548,7 @@ class HostPanel(QWidget):
 
         def error(exc: Exception) -> None:
             self._set_picking(False)
-            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.node_load_failed", detail=exc))
+            dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.node_load_failed", detail=exc))
 
         run_async(work, done, error)
 
@@ -546,7 +565,7 @@ class HostPanel(QWidget):
             self._enable()
 
     def _goto_tunnel_tab(self, text_key: str) -> None:
-        if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t(text_key)):
+        if dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), t(text_key)):
             self.ctx.goto_tab("sakura")
 
     def _check_ready(self, provider: str | None, node_id: int | None = None, retry=None):
@@ -617,7 +636,7 @@ class HostPanel(QWidget):
         if host_setup.room_code_of(old).same_room(host_setup.room_code_of(new)):
             return
         self.ctx.netbridge_host.note(cluster, "房间码已变（换了牵线隧道、节点或端口），旧房间码不能再用，需要把新房间码发给好友")
-        if dialogs.ask_yes_no(self.window(), t("netbridge.label"), t("netbridge.code_changed")):
+        if dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), t("netbridge.code_changed")):
             self._copy_code()
 
     def _enable(self) -> None:
@@ -628,7 +647,7 @@ class HostPanel(QWidget):
         ok, node_id = self._check_ready(provider, retry=self._enable)
         if not ok:
             return
-        if not dialogs.ask_yes_no(self.window(), t("netbridge.label"),
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"),
                                   t("netbridge.enable_confirm", where=t(f"netbridge.where_{provider}"))):
             return
         self._set_busy(True)
@@ -645,7 +664,7 @@ class HostPanel(QWidget):
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
-            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.enable_failed", detail=exc))
+            dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.enable_failed", detail=exc))
 
         run_async(self._prepare_work(cluster, provider, node_id), done, error)
 
@@ -659,7 +678,7 @@ class HostPanel(QWidget):
         ok, node_id = self._check_ready(provider, node_id, retry=None if migrate else lambda: self._switch(provider))
         text = (t("netbridge.migrate_confirm", node=node_name) if migrate
                 else t("netbridge.switch_confirm", where=t(f"netbridge.where_{provider}")))
-        if not ok or not dialogs.ask_yes_no(self.window(), t("netbridge.label"), text):
+        if not ok or not dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), text):
             self.refresh()                                  # 下拉框退回当前隧道
             return
         self._set_busy(True)
@@ -674,7 +693,7 @@ class HostPanel(QWidget):
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
-            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.switch_failed", detail=exc))
+            dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.switch_failed", detail=exc))
 
         run_async(self._prepare_work(cluster, provider, node_id), done, error)
 
@@ -686,13 +705,13 @@ class HostPanel(QWidget):
             return
         keep = provider != host_setup.PROVIDER_SAKURA
         run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: None,
-                  lambda exc: dialogs.show_warning(self.window(), t("netbridge.label"),
+                  lambda exc: dialogs.show_warning(self._ui_parent(), t("netbridge.label"),
                                                    t("netbridge.disable_failed", detail=exc)))
 
     def _disable(self, settings: dict) -> None:
         """关闭：停止桥接，牵线隧道和设置都保留，下次开启复用同一条隧道、房间码不变；删除存档时才删隧道。"""
         cluster = self._cluster
-        if not dialogs.ask_yes_no(self.window(), t("netbridge.label"), t("netbridge.disable_confirm"),
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), t("netbridge.disable_confirm"),
                                   danger=True):
             return
         self._choice = None
@@ -723,10 +742,10 @@ class HostPanel(QWidget):
                 self._put_on_clipboard(code)
 
         def error(exc: Exception) -> None:
-            dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.copy_failed", detail=exc))
+            dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.copy_failed", detail=exc))
 
         run_async(work, done, error)
 
     def _put_on_clipboard(self, code: str) -> None:
         QGuiApplication.clipboard().setText(code)
-        dialogs.show_toast(self.window(), t("netbridge.copied"), ms=2400, near=self.copy_button)
+        dialogs.show_toast(self._ui_parent(), t("netbridge.copied"), ms=2400, near=self.copy_button)

@@ -104,6 +104,17 @@ def test_room_code_from_newer_version_reports_version():
         assert _reason(text) == reason, version
 
 
+def test_roster_is_encrypted_and_capped():
+    """房间名单加密传输、成员超过上限只报总人数、长名字截断后包仍在中继 UDP 包大小以内；截断的包解不出。"""
+    members = [(f"{i:08x}", "测" * 40, "relay", 100 + i) for i in range(30)]
+    body = p.encode_roster(KEY, p.SERVER_STARTING, members)
+    roster = p.decode_roster(body, KEY)
+    assert roster["server"] == p.SERVER_STARTING and roster["total"] == 30
+    assert len(roster["members"]) == p.MAX_ROSTER and roster["members"][0]["rtt"] == 100
+    assert "测".encode() not in body and p.HEADER_SIZE + len(body) < 1200
+    assert p.decode_roster(body[:-1], KEY) is None and p.decode_roster(body, bytes(16)) is None
+
+
 def test_recent_rooms_merge_same_room_and_limit():
     from dstools.features.netbridge import recent_rooms as rr
     key = rc.new_key()
@@ -292,6 +303,10 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         lb.player.set_name("小红")                       # 改名重发 JOIN，连接不断
         assert lb.wait(lambda: lb.player.room == "新世界" and list(lb.host.names.values()) == ["小红"], 3)
         assert lb.player.joined and len(lb.host.players) == 1
+        lb.host.set_server_state(p.SERVER_READY)          # 名单：服务器状态和成员（含自己）发给玩家
+        me = f"{lb.player.player_id:08x}"
+        assert lb.wait(lambda: (lb.player.roster or {}).get("server") == p.SERVER_READY, 3)
+        assert [(m["id"], m["name"]) for m in lb.player.roster["members"]] == [(me, "小红")]
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
         host_link = next(iter(lb.host.players.values()))

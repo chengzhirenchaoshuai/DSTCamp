@@ -955,6 +955,12 @@ def set_netbridge_recent_rooms(rooms: list) -> None:
     save_settings(data)
 
 
+def get_netbridge_enabled_clusters() -> list[str]:
+    """开着好友直连房间的存档路径（房主桥接在 DSTCamp 运行期间常驻）。"""
+    hosts = load_settings().get(_KEY_NETBRIDGE_HOSTS) or {}
+    return [path for path, raw in hosts.items() if isinstance(raw, dict) and raw.get("enabled")]
+
+
 def get_netbridge_direct_ports() -> dict[str, int]:
     """各存档已分配的好友直连直连端口（分配新端口时避开）。"""
     result = {}

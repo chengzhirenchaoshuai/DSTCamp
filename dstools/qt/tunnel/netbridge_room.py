@@ -1,5 +1,5 @@
-"""好友直连房主侧的「房间成员」列表：房主自己一行（带「改名」），每个连进来的好友一行
-（头像圆点、名字、ID、直连/中继标签、延迟）。
+"""好友直连的「房间成员」列表：房主一行，每个连进来的好友一行（头像圆点、名字、ID、直连/中继标签、到房主的延迟）。
+房主侧（「好友直连」页）房主那一行带「改名」；玩家侧（加入好友房间）按房主发来的名单显示，自己那一行标「（我）」。
 
 只按好友 ID 增删行，名字、路径、延迟原地更新：页面每 2 秒刷新一次，整列表重建会闪。
 """
@@ -88,11 +88,11 @@ class _MemberRow(QWidget):
 
 
 class RoomMembersView(Card):
-    """房间成员列表（淡底圆角卡片）。rename_requested：房主那一行点了「改名」。"""
+    """房间成员列表（淡底圆角卡片）。rename_requested：房主那一行点了「改名」（rename 为 False 时没有这个按钮）。"""
 
     rename_requested = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, rename: bool = True):
         super().__init__(parent, radius=12, alpha=120, fill_key="CARD_BG")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -105,6 +105,7 @@ class RoomMembersView(Card):
         self.rename_button = dialogs.style_button(QPushButton(self), "secondary")
         self.rename_button.clicked.connect(self.rename_requested)
         self.host_row.layout().addWidget(self.rename_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.rename_button.setVisible(rename)
         self.host_row.rtt_label.hide()
         layout.addWidget(self.host_row)
         self._rows_box = QVBoxLayout()
@@ -126,14 +127,18 @@ class RoomMembersView(Card):
                 row.pill.setStyleSheet(_pill_style(key))
             row.avatar.update()
 
-    def set_members(self, host_name: str, host_source: str, players: list[dict], empty_text: str) -> None:
-        """players：引擎快照里的好友（id、name、path、direct_rtt_ms、relay_rtt_ms）。empty_text：没有好友时的提示。"""
-        self.title.setText(t("netroom.members", n=len(players) + 1))
+    def set_members(self, host_name: str, host_sub: str, players: list[dict], empty_text: str,
+                    me: str | None = None, total: int | None = None) -> None:
+        """players：好友列表，每项有 id、name、path，延迟是 rtt（玩家侧名单）或 direct_rtt_ms/relay_rtt_ms（房主侧快照）。
+        host_sub：房主那一行的小字（名字来源、专服状态）。empty_text：没有好友时的提示。
+        me：自己的 ID（玩家侧，那一行标「（我）」）。total：名单只列了前面一部分时的总人数。"""
+        total = len(players) if total is None else max(total, len(players))
+        self.title.setText(t("netroom.members", n=total + 1))
         self.rename_button.setText(t("netjoin.rename_me_btn"))
         self.rename_button.setToolTip(t("netjoin.rename_me_tip"))
-        self.host_row.avatar.set_text(host_name)
-        self.host_row.name_label.setText(host_name)
-        self.host_row.sub_label.setText(t("netroom.host_sub", source=t(f"netjoin.name_source_{host_source}")))
+        self.host_row.avatar.set_text(host_name or "?")
+        self.host_row.name_label.setText(host_name or t("netroom.unnamed_host"))
+        self.host_row.sub_label.setText(host_sub)
         self.host_row.set_pill(t("netroom.host_tag"), "PRIMARY")
 
         ids = [p.get("id", "?") for p in players]
@@ -150,11 +155,14 @@ class RoomMembersView(Card):
                 self._rows_box.addWidget(row)
             name = player.get("name") or t("netroom.unnamed")
             row.avatar.set_text(name)
-            row.name_label.setText(name)
+            row.name_label.setText(t("netroom.me", name=name) if pid == me else name)
             row.sub_label.setText(t("netroom.player_sub", id=pid))
             direct = player.get("path") == path_state.DIRECT
             row.set_pill(t("netbridge.path_direct" if direct else "netbridge.path_relay"),
                          "SUCCESS" if direct else "BANNER_TEXT")
-            row.rtt_label.setText(fmt_ms(player.get("direct_rtt_ms" if direct else "relay_rtt_ms")))
-        self.empty_label.setText(empty_text)
-        self.empty_label.setVisible(bool(empty_text) and not players)
+            rtt = player["rtt"] if "rtt" in player else player.get("direct_rtt_ms" if direct else "relay_rtt_ms")
+            row.rtt_label.setText(fmt_ms(rtt))
+        more = total - len(players)
+        text = t("netroom.more", n=more) if more > 0 else empty_text if not players else ""
+        self.empty_label.setText(text)
+        self.empty_label.setVisible(bool(text))

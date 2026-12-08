@@ -25,6 +25,7 @@ ADDR_CHECK_INTERVAL = 5.0       # 本机稳定 IPv6 检测间隔（后台线程�
 JOIN_INTERVAL = 0.5
 SESSION_IDLE = 120.0
 STATUS_INTERVAL = 1.0
+ROSTER_INTERVAL = 3.0           # 房间名单没变时多久补发一次（防丢包、更新延迟）
 DIRECT_PORT_TRIES = 20          # 直连端口被占用时往后试几个（端口经 JOIN/ACK 告诉对方，不必固定）
 _SELECT_TIMEOUT = 0.1
 
@@ -256,6 +257,10 @@ class HostBridge(_BridgeBase):
         self.room, self.host_name = room, host_name   # 房间名、房主名字：经 ACK 下发，玩家界面显示
         self._pending_info: tuple[str, str] | None = None
         self.names: dict[int, str] = {}        # 玩家 ID -> 玩家报的名字（JOIN 里带，改名后重发 JOIN）
+        self.server_state = p.SERVER_OFFLINE   # 专服状态：随名单发给好友（没开服也能连进房间）
+        self._pending_server: str | None = None
+        self._roster_sig = None                # 上次发出的名单（不含延迟），变了立即重发
+        self._roster_at = 0.0
         self.target_ip = target_ip
         self.relay_sock = _udp(socket.AF_INET, ("127.0.0.1", relay_port))
         self.players: dict[int, ps.Link] = {}
@@ -277,6 +282,26 @@ class HostBridge(_BridgeBase):
     def set_password(self, password: str) -> None:
         """（任意线程）服务器密码可能变了（重新开服后）：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
         self._pending_password = password
+
+    def set_server_state(self, state: str) -> None:
+        """（任意线程）专服状态变了（未开服 / 开服中 / 可以进游戏）：主循环下一轮随名单发给好友。"""
+        self._pending_server = state
+
+    def _roster_members(self) -> list:
+        return [(f"{pid:08x}", self.names.get(pid, ""), link.current, self._path_status(link)[
+                 "direct_rtt_ms" if link.current == ps.DIRECT else "relay_rtt_ms"])
+                for pid, link in self.players.items()]
+
+    def _send_roster(self, now: float) -> None:
+        """名单（不含延迟）变了立即发，否则每 ROSTER_INTERVAL 秒补发一次。"""
+        members = self._roster_members()
+        sig = (self.server_state, tuple(m[:3] for m in members))
+        if sig == self._roster_sig and now - self._roster_at < ROSTER_INTERVAL:
+            return
+        self._roster_sig, self._roster_at = sig, now
+        body = p.encode_roster(self.key, self.server_state, members)
+        for pid, link in self.players.items():
+            self._send(link, link.relay, self.relay_sock, p.ROSTER, pid, body)
 
     def set_room_info(self, room: str, host_name: str) -> None:
         """（任意线程）房间名或房主名字可能变了：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
@@ -328,6 +353,8 @@ class HostBridge(_BridgeBase):
                 ep = p.decode_join(pkt.body, self.key)
                 if ep is None:
                     continue
+                if self.names.get(pkt.player_id) != ep.name:
+                    self._roster_sig = None            # 新玩家或改了名：下一轮立即发名单
                 self.names[pkt.player_id] = ep.name
                 if link is None:
                     link = self.players[pkt.player_id] = self._new_link(pkt.player_id)
@@ -426,11 +453,16 @@ class HostBridge(_BridgeBase):
         if resend:
             for pid, link in self.players.items():
                 self._send_ack(link, pid)
+        server, self._pending_server = self._pending_server, None
+        if server is not None:
+            self.server_state = server
         for pid, link in list(self.players.items()):
             if not link.relay.usable(now) and not link.direct.usable(now):
                 self._drop(pid, "timeout")
                 continue
             self._keepalive(link, self.relay_sock, pid, now)
+        if self.players:
+            self._send_roster(now)
         for key, (sock, last) in list(self.sessions.items()):
             if now - last > SESSION_IDLE:
                 sock.close()
@@ -445,7 +477,7 @@ class HostBridge(_BridgeBase):
     def status(self) -> dict:
         players = [dict(id=f"{pid:08x}", name=self.names.get(pid, ""), **self._path_status(link))
                    for pid, link in self.players.items()]
-        return {"direct_ready": self.direct_sock is not None, "players": players,
+        return {"direct_ready": self.direct_sock is not None, "players": players, "server": self.server_state,
                 "direct": sum(1 for x in players if x["path"] == ps.DIRECT),
                 "relay": sum(1 for x in players if x["path"] == ps.RELAY)}
 
@@ -475,6 +507,7 @@ class PlayerBridge(_BridgeBase):
         self.player_id = secrets.randbits(32)
         self.name = name                           # 报给房主的名字（房主的成员列表显示）
         self.room = self.host_name = ""            # 房主经 ACK 下发的房间名、房主名字
+        self.roster: dict | None = None            # 房主发来的房间名单（服务器状态、成员）
         self._name_dirty = False
         self.relay_host, self.relay_port = relay_host, relay_port
         self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
@@ -574,6 +607,11 @@ class PlayerBridge(_BridgeBase):
                 self.world_ports = ep.world_ports
                 self._open_listeners(ep.world_ports)
                 continue
+            if pkt.ptype == p.ROSTER:
+                roster = p.decode_roster(pkt.body, self.key)
+                if roster is not None:
+                    self.roster = roster
+                continue
             self._dispatch(self.link.relay, pkt, now, self._reply(self.link.relay, self.relay_sock))
 
     def _on_direct(self) -> None:
@@ -643,6 +681,6 @@ class PlayerBridge(_BridgeBase):
 
     def status(self) -> dict:
         return dict(joined=self.joined, world_ports=list(self.world_ports), listen_ip=self.listen_ip,
-                    room=self.room, host_name=self.host_name,
+                    room=self.room, host_name=self.host_name, roster=self.roster, me=f"{self.player_id:08x}",
                     listening=sorted(self.listeners), listen_errors=dict(self.listen_errors),
                     direct_ready=self.direct_sock is not None, **self._path_status(self.link))
