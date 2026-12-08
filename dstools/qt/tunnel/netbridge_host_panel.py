@@ -68,6 +68,7 @@ class HostPanel(QWidget):
         self.ctx = ctx
         self._cluster = None
         self._busy = False
+        self._picking = False                # 正在读节点列表 / 选节点框开着（防止连点弹出两个）
         self._codes: dict[str, str] = {}     # 存档路径 -> 已生成的房间码（解析节点 IP 可能要几秒）
         self._choice: str | None = None      # 没开启时下拉框选的隧道类型（用户选过才有）
         self._overview: dict[str, dict] = {}  # 隧道类型 -> host_setup.provider_status() 的结果
@@ -260,7 +261,7 @@ class HostPanel(QWidget):
         self.node_button.setText(t("netbridge.node_btn", node=node_name) if node_name else t("netbridge.node_btn_none"))
         self.node_button.setVisible(selected in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA)
                                     and bool(status))
-        self.node_button.setEnabled(not self._busy)
+        self.node_button.setEnabled(not self._busy and not self._picking)
         self.desc_label.setText("\n".join(lines))
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
@@ -340,10 +341,10 @@ class HostPanel(QWidget):
         """选牵线隧道的节点（provider 为空时是下拉框当前那种）：后台读节点列表后弹出与「内网穿透」页相同的
         选择框。只记下来供开启时用；已开启且就是这种隧道时，选了别的节点就迁移过去。"""
         provider = provider or self._selected_provider(self._settings())
-        if provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or self._busy:
+        if provider not in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA) or self._busy or self._picking:
             return
         current = (self._overview.get(provider) or {}).get("node_id")
-        self.node_button.setEnabled(False)
+        self._set_picking(True)
 
         def work():
             if provider == host_setup.PROVIDER_LOLIA:
@@ -352,11 +353,13 @@ class HostPanel(QWidget):
             return sakura_choices(sakura_rows(nodes, level), loads)
 
         def done(choices) -> None:
-            self.node_button.setEnabled(not self._busy)
             if not self.isVisible():
+                self._set_picking(False)
                 return
             dialog = NodePickerDialog(self.window(), t("netbridge.node_picker_title"), choices, current)
-            if not dialog.exec() or dialog.result_id is None or dialog.result_id == current:
+            accepted = dialog.exec()
+            self._set_picking(False)
+            if not accepted or dialog.result_id is None or dialog.result_id == current:
                 return
             node_id = dialog.result_id
             settings = self._settings()
@@ -368,10 +371,14 @@ class HostPanel(QWidget):
             self._load_overview(force=True)
 
         def error(exc: Exception) -> None:
-            self.node_button.setEnabled(not self._busy)
+            self._set_picking(False)
             dialogs.show_error(self.window(), t("netbridge.label"), t("netbridge.node_load_failed", detail=exc))
 
         run_async(work, done, error)
+
+    def _set_picking(self, picking: bool) -> None:
+        self._picking = picking
+        self.node_button.setEnabled(not self._busy and not picking)
 
     # ---- 开启 / 关闭 / 迁移 ----
     def _on_toggle(self) -> None:
