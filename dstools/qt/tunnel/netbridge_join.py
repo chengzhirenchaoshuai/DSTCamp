@@ -22,14 +22,15 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
-from dstools.features.netbridge import identity, path_state, recent_rooms, room_code
+from dstools.features.netbridge import identity, path_state, protocol, recent_rooms, room_code
 from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
+from dstools.qt.tunnel.netbridge_log import (TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms, log_path_name,
                                              open_log_dialog, path_tag, trying_notice_due, trying_text)
+from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.widgets import Card
 from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_my_name, set_netbridge_recent_rooms
 from dstools.shared.frpc_log import append_player_bridge_log
@@ -67,6 +68,7 @@ class PlayerSession(QObject):
         self._generation = 0                       # 停止后迟到的状态快照按代号丢弃
         self.log = LogBuffer(_LOG_LINES)
         self._last_path: str | None = None         # 上一次状态快照里的路径（没连上为 None），变了就写标记行
+        self._last_server: str | None = None       # 上一次名单里房主的专服状态，变了就写标记行
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
@@ -88,7 +90,7 @@ class PlayerSession(QObject):
         self._generation += 1
         generation = self._generation
         self.code, self.status, self.started_at = code, None, time.monotonic()
-        self._last_path = None
+        self._last_path = self._last_server = None
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
@@ -147,6 +149,11 @@ class PlayerSession(QObject):
         if self._bridge is not None:
             self._bridge.set_name(self.name_func()[0])
         self.renamed.emit()
+
+    @property
+    def roster(self) -> dict | None:
+        """房主发来的房间名单（专服状态、成员）；还没连上或还没收到时为 None。"""
+        return (self.status or {}).get("roster") if self.joined else None
 
     @property
     def room_info(self) -> tuple[str, str]:
@@ -208,6 +215,15 @@ class PlayerSession(QObject):
             self._trying_step = 0                  # 每次回到中继重新计「仍在尝试」
         if path == path_state.RELAY:
             self._note_relay_progress(status)
+        server = (status.get("roster") or {}).get("server")
+        if server and server != self._last_server:
+            if server == protocol.SERVER_READY:
+                self._mark("房主的服务器已开启，可以进游戏", TAG_DIRECT)
+            elif server == protocol.SERVER_STARTING:
+                self._mark("房主正在开服", TAG_RELAY)
+            elif self._last_server is not None:
+                self._mark("房主的服务器已关闭", TAG_DOWN)
+            self._last_server = server
         self.changed.emit()
 
 
@@ -329,10 +345,17 @@ class JoinRoomPanel(QWidget):
         # 命令一行只在连接后显示：没连接时按钮点不了，空占一行。命令本身不显示（很长），只说一句已就绪，
         # 悬停看命令（密码打码），点「复制命令」复制完整的
         self.command_box = Card(alpha=110, fill_key="CARD_BG", radius=10)
-        command_row = QHBoxLayout(self.command_box)
-        command_row.setContentsMargins(12, 6, 8, 6)
+        command_box = QVBoxLayout(self.command_box)
+        command_box.setContentsMargins(12, 6, 8, 6)
+        command_box.setSpacing(2)
+        command_row = QHBoxLayout()
+        command_box.addLayout(command_row)
         self.command_label = _label(wrap=False)
+        self.command_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        # 第二行：房主的专服状态（没开服也能先连着等），按状态上色
+        self.server_label = _label()
+        command_box.addWidget(self.server_label)
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_button.clicked.connect(self._copy_command)
         # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示
@@ -348,6 +371,11 @@ class JoinRoomPanel(QWidget):
         command_row.addWidget(self.launch_button)
         layout.addWidget(self.command_box)
 
+        # 房间成员：按房主发来的名单显示（房主、各位好友和自己），连上后才显示
+        self.members = RoomMembersView(self, rename=False)
+        self.members.hide()
+        layout.addWidget(self.members)
+
         bottom_row = QHBoxLayout()
         self.keep_label = _label(muted=True)      # 「连接在后台保持」：连上后才显示
         self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
@@ -356,7 +384,8 @@ class JoinRoomPanel(QWidget):
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
-        bottom_row.addStretch(1)                   # 没连接时「连接在后台保持」隐藏，按钮不被拉满整行
+        # 伸缩系数 0：「连接在后台保持」显示时它占满，隐藏（没连接）时由这里占位，按钮不被拉满整行
+        bottom_row.addStretch(0)
         if not embedded:
             bottom_row.addWidget(self.copy_log_button)
             bottom_row.addWidget(self.bundle_button)
@@ -430,6 +459,17 @@ class JoinRoomPanel(QWidget):
             self._show_error(str(e))
             return
         self._pending = (code, text, alias)
+
+    def _show_members(self, joined: bool, roster: dict | None) -> None:
+        self.members.setVisible(joined)
+        if not joined:
+            return
+        room, host = self.session.room_info
+        server = (roster or {}).get("server")
+        sub = t("netroom.player_host_sub", server=t(f"netroom.server_{server}")) if server else t("netroom.host_tag")
+        members = (roster or {}).get("members") or []
+        self.members.set_members(host, sub, members, t("netroom.loading" if roster is None else "netroom.alone"),
+                                 me=(self.session.status or {}).get("me"), total=(roster or {}).get("total"))
 
     def _is_current(self, text: str) -> bool:
         """text 是不是正在连接的那个房间。"""
@@ -718,6 +758,8 @@ class JoinRoomPanel(QWidget):
                 self.room_combo.setItemText(index, text)
         self.copy_button.setEnabled(running and joined)
         info = session.connect_info()
+        roster = session.roster
+        server = (roster or {}).get("server")
         if info:
             room, host = session.room_info
             self.command_label.setText(t("netjoin.in_room", room=room, host=host) if room
@@ -726,6 +768,12 @@ class JoinRoomPanel(QWidget):
         else:
             self.command_label.setText(t("netjoin.command_waiting"))
             self.command_label.setToolTip("")
+        self.server_label.setVisible(bool(info and server))
+        if info and server:
+            self.server_label.setText(("● " if server == protocol.SERVER_READY else "○ ") + t(f"netjoin.server_{server}"))
+            color = "SUCCESS" if server == protocol.SERVER_READY else "BANNER_TEXT"
+            self.server_label.setStyleSheet(f"color: {theme.hex(color)};")
+        self._show_members(joined, roster)
         self.command_box.setVisible(running)
         self.keep_label.setVisible(running)
         self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)
