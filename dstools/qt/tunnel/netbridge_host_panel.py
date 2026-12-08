@@ -34,6 +34,7 @@ from dstools.qt.threads import run_async
 from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
+from dstools.qt.widgets import section_card
 from dstools.shared import app_settings
 
 # 页面显示时多久刷新一次好友列表（延迟每秒都在变，NetbridgeHost 只在人数变化时发信号）
@@ -314,16 +315,39 @@ class HostPanel(QWidget):
         return dialog if dialog is not None and dialog.isVisible() else self.window()
 
     def _open_settings(self) -> None:
+        """房间设置弹窗：顶部房间名与状态；「牵线隧道」卡片（用途说明 + 隧道、节点、用量）；
+        开着房时下面是「关闭房间」卡片（说明关闭后会怎样 + 红色按钮）；底部只有「完成」。"""
         if self._settings_dialog is None:          # 只建一次，关掉只是隐藏
             dialog = dialogs.Dialog(self.window(), t("netroom.settings_title"), "lg")
-            dialog.body.addWidget(self.body)
+            self._dlg_title = dialog.heading_label("")
+            self._dlg_status = dialog.text_label("")
+            dialog.body.addWidget(self._dlg_title)
+            dialog.body.addWidget(self._dlg_status)
+
+            tunnel_card, tunnel_layout = section_card(t("netroom.tunnel_card"))
+            self._dlg_tunnel_intro = dialog.text_label(t("netroom.tunnel_intro"), muted=True)
+            tunnel_layout.addWidget(self._dlg_tunnel_intro)
+            tunnel_layout.addSpacing(4)
+            self.tunnel_title.hide()               # 卡片标题已经是「牵线隧道」，行首不再重复
+            tunnel_layout.addWidget(self.body)
             self.body.show()
+            dialog.body.addWidget(tunnel_card)
+
+            self._close_card, close_layout = section_card(t("netroom.close_card"))
+            close_row = QHBoxLayout()
+            close_row.setSpacing(12)
+            self._dlg_close_text = dialog.text_label(t("netroom.close_desc"), muted=True)
             self._close_room_button = dialogs.style_button(QPushButton(), "danger")
             self._close_room_button.setAutoDefault(False)
             self._close_room_button.clicked.connect(self._close_room)
-            done = QPushButton(t("netroom.settings_done"))   # 不叫「关闭」，免得和「关闭房间」混淆
-            done.clicked.connect(dialog.close)
-            dialog.add_footer([self._close_room_button], [done])
+            close_row.addWidget(self._dlg_close_text, 1)
+            close_row.addWidget(self._close_room_button)
+            close_layout.addLayout(close_row)
+            dialog.body.addWidget(self._close_card)
+
+            self._dlg_done = QPushButton(t("netroom.settings_done"))   # 不叫「关闭」，免得和「关闭房间」混淆
+            self._dlg_done.clicked.connect(dialog.close)
+            dialog.add_footer(right=[self._dlg_done])
             self._settings_dialog = dialog
         self._settings_dialog.setWindowTitle(t("netroom.settings_title"))
         self._load_overview()
@@ -335,9 +359,17 @@ class HostPanel(QWidget):
     def _refresh_settings_dialog(self, enabled: bool) -> None:
         if self._settings_dialog is None:
             return
+        self._dlg_title.setText(self.heading.text())
+        self._dlg_status.setText(self.status_label.text())
+        self._dlg_status.setStyleSheet(self.status_label.styleSheet())
         self._close_room_button.setText(t("netbridge.busy") if self._busy else t("netroom.close_btn"))
-        self._close_room_button.setVisible(enabled)
         self._close_room_button.setEnabled(not self._busy)
+        self._close_card.setVisible(enabled)
+
+    def _close_settings(self) -> None:
+        """迁移开始、要去别的页签处理时关掉房间设置：后面的进度和提示都在页面上，不叠在弹窗后面。"""
+        if self._settings_dialog is not None and self._settings_dialog.isVisible():
+            self._settings_dialog.close()
 
     def _close_room(self) -> None:
         settings = self._settings()
@@ -566,6 +598,7 @@ class HostPanel(QWidget):
 
     def _goto_tunnel_tab(self, text_key: str) -> None:
         if dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), t(text_key)):
+            self._close_settings()
             self.ctx.goto_tab("sakura")
 
     def _check_ready(self, provider: str | None, node_id: int | None = None, retry=None):
@@ -586,6 +619,11 @@ class HostPanel(QWidget):
         if provider == host_setup.PROVIDER_SAKURA:
             if not app_settings.get_sakura_token():
                 self._goto_tunnel_tab("netbridge.need_sakura")
+                return False, None
+            # 樱花牵线隧道要用樱花自己的 frpc：没下载或被拦截时先去处理，免得建好隧道、换了房间码却开不起来
+            from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
+            if not inspect_sakura_frpc().ready:
+                self._goto_tunnel_tab("netbridge.need_sakura_frpc")
                 return False, None
             node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider, self._cluster)
             if node_id is None:
@@ -681,6 +719,7 @@ class HostPanel(QWidget):
         if not ok or not dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), text):
             self.refresh()                                  # 下拉框退回当前隧道
             return
+        self._close_settings()                              # 迁移进度看页面状态，完成后的提示也弹在主窗口上
         self._set_busy(True)
 
         def done(result) -> None:
