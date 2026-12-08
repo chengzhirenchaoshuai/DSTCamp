@@ -11,10 +11,9 @@
 import threading
 import time
 from collections import deque
-from html import escape
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFont, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.netbridge import path_state
@@ -198,11 +197,19 @@ class ConnectionLogView(QWidget):
             self._scroll_to_end()
 
     def _append(self, line: str, tag: str | None) -> None:
+        """追加一行：标记行加粗上色，普通行用默认格式。
+        坑：appendPlainText / appendHtml 新起的段落会沿用上一段的字符格式，标记行之后的普通行全被染色加粗；
+        所以每一行都用显式的字符格式插入。"""
+        fmt = QTextCharFormat()
         color = _TAG_COLORS.get(tag)
-        if color is None:
-            self.view.appendPlainText(line)
-        else:                                     # 标记行加粗上色；appendHtml 每次是新的一段，不影响后面的行
-            self.view.appendHtml(f'<b style="color:{theme.hex(color)}">{escape(line)}</b>')
+        if color is not None:
+            fmt.setForeground(theme.color(color))
+            fmt.setFontWeight(QFont.Weight.Bold)
+        cursor = QTextCursor(self.view.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if not self.view.document().isEmpty():
+            cursor.insertBlock(QTextBlockFormat(), fmt)
+        cursor.insertText(line, fmt)
 
     def copy_text(self) -> str:
         """「复制状态和日志」的内容：当前连接、详细状态、全部日志（不只是已显示的）。"""

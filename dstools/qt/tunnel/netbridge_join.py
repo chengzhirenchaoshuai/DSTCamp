@@ -565,9 +565,15 @@ class JoinRoomPanel(QWidget):
 
     def _delete_room(self) -> None:
         room = self._selected_room()
-        if room is None or not dialogs.ask_yes_no(self.window(), t("netjoin.title"),
-                                                  t("netjoin.delete_confirm", name=room["alias"]), danger=True):
+        if room is None:
             return
+        # 删的正是连着的房间：一起断开（不然连接还挂着，下拉框里却没了这个房间）
+        current = self.session.running and self._is_current(room["code"])
+        text = t("netjoin.delete_connected_confirm" if current else "netjoin.delete_confirm", name=room["alias"])
+        if not dialogs.ask_yes_no(self.window(), t("netjoin.title"), text, danger=True):
+            return
+        if current:
+            self.session.stop()
         rooms = [r for r in self._rooms if r is not room]
         self._save_rooms(rooms, 0)
 
