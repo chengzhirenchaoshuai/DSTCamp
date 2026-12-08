@@ -53,6 +53,8 @@ Download from [GitHub Releases](https://github.com/chengzhirenchaoshuai/DSTCamp/
 Users on 1.4.0 or later can update in place from the About dialog or the update prompt at startup. On a poor connection, download the full, patch or tools package from the cloud drives listed under "About → Manual Update" and click "Import from File".
 
 > **Nothing happens on double-click?** Windows may block files marked as downloaded from another computer: right-click the EXE → Properties → check "Unblock" at the bottom → OK, then double-click again. After one successful launch, the app clears this mark automatically.
+>
+> **"Smart App Control blocked an app that may be unsafe"?** This is Windows 11 Smart App Control, which blocks programs without a code signature. The dialog has no option to run anyway; "OK" only closes it. Try "Unblock" as described above first; if it is still blocked, the only way is to turn it off in "Windows Security → App & browser control → Smart App Control settings". Note: on some Windows versions it cannot be turned back on afterwards without resetting the system.
 
 To run from source (for development; a plain wheel does not include `icons/` and `tools/`):
 
