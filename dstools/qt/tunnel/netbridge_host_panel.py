@@ -25,7 +25,7 @@ from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.tunnel.netbridge_log import fmt_ms, open_log_dialog
+from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms, open_log_dialog
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.shared import app_settings
 
@@ -337,7 +337,22 @@ class HostPanel(QWidget):
     def _open_log(self) -> None:
         open_log_dialog(self, "_log_dialog", t("netlog.host_title"),
                         lambda: self.ctx.netbridge_host.log_buffer(self._cluster),
-                        self.log_status_lines, t("netlog.copied"))
+                        self.log_headline, self.log_status_lines, t("netlog.copied"))
+
+    def log_headline(self) -> tuple[str, str | None]:
+        """连接日志窗口最上面的大字：沿用状态行（「直连 N · 中继 N」等）；有人走中继时琥珀色，全直连绿色。"""
+        cluster = self._cluster
+        if cluster is None or cluster.source != SaveSource.SERVER:
+            return t("netlog.headline", state=t("netbridge.status_off")), None
+        settings = self._settings()
+        enabled = bool(settings and settings["enabled"])
+        status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
+        text = t("netlog.headline", state=self.status_label.text().lstrip("● "))
+        if status.get("state") == "error":
+            return text, TAG_DOWN
+        if status.get("state") == "running" and status.get("players"):
+            return text, TAG_RELAY if status.get("relay") else TAG_DIRECT
+        return text, None
 
     def log_status_lines(self) -> list[str]:
         """连接日志窗口顶部的详细状态（每秒取一次）：存档、状态、牵线隧道、直连通道和每个好友的路径详情。
@@ -351,7 +366,6 @@ class HostPanel(QWidget):
         settings = self._settings()
         enabled = bool(settings and settings["enabled"])
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
-        lines.append(t("netlog.state", state=self.status_label.text().lstrip("● ")))
         if enabled and settings["provider"]:
             lines.append(t("netlog.host_tunnel", provider=t(f"netbridge.provider_{settings['provider']}"),
                            port=settings["relay_port"] or "--"))

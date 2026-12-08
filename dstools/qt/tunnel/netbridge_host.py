@@ -30,7 +30,7 @@ from dstools.i18n import t
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
-from dstools.qt.tunnel.netbridge_log import LogBuffer
+from dstools.qt.tunnel.netbridge_log import TAG_DOWN, LogBuffer, log_path_name, path_tag
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 
@@ -54,6 +54,7 @@ class _Run:
         self.crashed_at = 0.0          # 桥接 frpc 意外退出的时间，过一会儿自动重试
         self.world_ready = False       # 主世界加载完成：之前好友连进来也进不了服，不显示"已就绪"
         self.master = _master_name(cluster)
+        self.paths: dict[str, str] = {}  # 好友 ID -> 上一次快照里的路径，变了就在连接日志里写标记行
 
 
 def _master_name(cluster) -> str | None:
@@ -186,6 +187,25 @@ class NetbridgeHost(QObject):
         FrpcOutputLog(cluster.path, _LOG_SOURCE).note(text)
         self._buffer(str(cluster.path)).append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}")
 
+    def _mark(self, cluster, text: str, tag: str) -> None:
+        """醒目的状态标记行（好友连上、切换路径、断开）：落盘并记进内存日志。"""
+        FrpcOutputLog(cluster.path, _LOG_SOURCE).note(f"==== {text} ====")
+        self._buffer(str(cluster.path)).mark(text, tag)
+
+    def _mark_paths(self, run: _Run, players: list[dict]) -> None:
+        paths = {p["id"]: p.get("path") for p in players}
+        for pid, path in paths.items():
+            old = run.paths.get(pid)
+            if old is None:
+                self._mark(run.cluster, f"好友 {pid} 已连上，当前连接：{log_path_name(path)}", path_tag(path))
+            elif old != path:
+                switches = next((p.get("switches", 0) for p in players if p["id"] == pid), 0)
+                self._mark(run.cluster, f"好友 {pid} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
+                           path_tag(path))
+        for pid in run.paths.keys() - paths.keys():
+            self._mark(run.cluster, f"好友 {pid} 已断开", TAG_DOWN)
+        run.paths = paths
+
     def _fail(self, run: _Run, message: str) -> None:
         run.error = message
         self._note(run.cluster, f"启动失败：{message}")
@@ -301,6 +321,7 @@ class NetbridgeHost(QObject):
         changed = (run.snapshot.get("direct"), run.snapshot.get("relay"), len(run.snapshot.get("players", []))) != \
                   (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])))
         run.snapshot = snap
+        self._mark_paths(run, snap.get("players") or [])
         if changed:
             self.changed.emit(key)
 
@@ -308,6 +329,8 @@ class NetbridgeHost(QObject):
         run = self._runs.pop(key, None)
         if run is None:
             return
+        if run.paths:
+            self._mark(run.cluster, f"桥接已停止，{len(run.paths)} 位好友断开", TAG_DOWN)
         if run.bridge is not None:
             run.bridge.stop()                   # 引擎线程退出时给玩家发 BYE
         frpc_key = self._frpc_key(run.cluster)

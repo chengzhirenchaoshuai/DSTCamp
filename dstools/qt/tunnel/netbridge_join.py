@@ -28,7 +28,8 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import LogBuffer, fmt_ms, open_log_dialog
+from dstools.qt.tunnel.netbridge_log import (TAG_DOWN, LogBuffer, fmt_ms, log_path_name, open_log_dialog,
+                                             path_tag)
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
@@ -61,6 +62,7 @@ class PlayerSession(QObject):
         self._thread: threading.Thread | None = None
         self._generation = 0                       # 停止后迟到的状态快照按代号丢弃
         self.log = LogBuffer(_LOG_LINES)
+        self._last_path: str | None = None         # 上一次状态快照里的路径（没连上为 None），变了就写标记行
         app = QGuiApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -79,6 +81,7 @@ class PlayerSession(QObject):
         self._generation += 1
         generation = self._generation
         self.code, self.status, self.started_at = code, None, time.monotonic()
+        self._last_path = None
         self._note(f"join relay port {code.relay_port}, worlds {list(code.world_ports)}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
                               log=self._note,
@@ -94,6 +97,7 @@ class PlayerSession(QObject):
             return
         self._bridge.stop()
         self._note("disconnect requested")
+        self._lost("已断开连接")
         self._bridge, self._thread, self.status = None, None, None
         self._generation += 1
         self.changed.emit()
@@ -114,6 +118,7 @@ class PlayerSession(QObject):
 
     def _ended(self, generation: int) -> None:
         if generation == self._generation and self._bridge is not None:
+            self._lost("连接已结束")
             self._bridge, self._thread, self.status = None, None, None
             self.changed.emit()
 
@@ -122,10 +127,29 @@ class PlayerSession(QObject):
         self.log.append(line)
         append_player_bridge_log(line)            # 落盘一份，日志包收录（引擎日志里 IPv6 已打码）
 
+    def _mark(self, text: str, tag: str) -> None:
+        append_player_bridge_log(self.log.mark(text, tag))
+
+    def _lost(self, text: str) -> None:
+        """连着时断开（点断开、引擎退出）：写一行断开标记。"""
+        if self._last_path is not None:
+            self._mark(text, TAG_DOWN)
+        self._last_path = None
+
     def _on_status(self, generation: int, status: dict) -> None:
         if generation != self._generation:
             return
         self.status = status
+        path = status.get("path") if status.get("joined") else None
+        if path != self._last_path:                # 连上、切换路径、掉线：日志里写一行醒目的标记
+            if path is None:
+                self._mark("与房主的连接中断，正在重连", TAG_DOWN)
+            elif self._last_path is None:
+                self._mark(f"已连上房主，当前连接：{log_path_name(path)}", path_tag(path))
+            else:
+                self._mark(f"当前连接切换为：{log_path_name(path)}（第 {status.get('switches', 0)} 次切换）",
+                           path_tag(path))
+            self._last_path = path
         self.changed.emit()
 
 
@@ -265,12 +289,25 @@ class JoinRoomPanel(QWidget):
 
     def _open_log(self) -> None:
         open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,
-                        self.log_status_lines, t("netjoin.log_copied"))
+                        self.log_headline, self.log_status_lines, t("netjoin.log_copied"))
+
+    def log_headline(self) -> tuple[str, str | None]:
+        """连接日志窗口最上面的大字：当前连接（直连 / 中继 / 连不上），沿用面板上的状态文字。"""
+        session, status = self.session, self.session.status or {}
+        text = t("netlog.headline", state=self.status_label.text() or t("netjoin.status_idle"))
+        if not session.running:
+            return text, None
+        if not session.joined:
+            late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
+            return text, TAG_DOWN if late else None
+        if status.get("listen_errors"):
+            return text, TAG_DOWN
+        return text, path_tag(status.get("path"))
 
     def log_status_lines(self) -> list[str]:
         """连接日志窗口顶部的详细状态（每秒取一次）；不含房间码、服务器密码和中继节点地址。"""
         session, status = self.session, self.session.status or {}
-        lines = [t("netlog.state", state=self.status_label.text() or t("netjoin.status_idle"))]
+        lines = []
         code = session.code if session.running else None
         if code is not None:
             elapsed = int(time.monotonic() - session.started_at)
