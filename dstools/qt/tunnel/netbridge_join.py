@@ -1,4 +1,4 @@
-"""好友直连玩家侧：「好友直连」页签的「加入好友房间」。
+"""好友直连玩家侧：客户端模式的「加入好友房间」（完整模式不提供）。
 
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
   切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
@@ -150,7 +150,7 @@ def _label(muted: bool = False, wrap: bool = True) -> QLabel:
 
 
 class JoinRoomPanel(QWidget):
-    """「好友直连」页签的「加入好友房间」卡片内容。只负责显示和操作 PlayerSession，切页签不断开连接。"""
+    """客户端模式「加入好友房间」卡片内容。只负责显示和操作 PlayerSession，切页签不断开连接。"""
 
     def __init__(self, session: PlayerSession, is_steam=lambda: True, parent=None):
         super().__init__(parent)
