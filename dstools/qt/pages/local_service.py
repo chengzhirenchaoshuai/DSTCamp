@@ -81,7 +81,8 @@ from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
-    get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_public_connect_host, get_sakura_token,
+    get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_netbridge_host, get_public_connect_host,
+    get_sakura_token,
     get_show_public_connect,
     get_selfhost_frp_mapping, get_sound_limit_dismissed,
     get_selfhost_frp_server, get_steamcmd_account, get_token_holds, get_token_switch_on_timeout, clear_token_hold, prune_token_holds,
@@ -739,11 +740,16 @@ class _SteamcmdSettingsDialog(dialogs.Dialog):
 
 
 class _ConnectRow(QWidget):
-    """一行直连代码：标题 + 值（点击复制）+ 状态。"""
+    """一行直连代码：标题 + 值（点击复制）+ 状态。
 
-    # 直连代码最长的现实样式（IPv4 + 5 位端口 + 打码密码），用来给值列定固定宽度，
-    # 避免状态文字被拉伸推到最右侧
-    _VALUE_SAMPLE = 'c_connect("255.255.255.255", 65535, "***")'
+    值只显示「地址:端口」，不把整串 c_connect(...) 摆出来占地方；完整代码在悬停提示里，点击复制的也是完整代码。"""
+
+    # 值列按最长的现实地址（IPv4 + 5 位端口）定宽，避免状态文字被拉伸推到最右侧；
+    # 「获取失败，N 秒后重试」等状态文字更长时按它们算（见 _value_width）
+    _VALUE_SAMPLE = "255.255.255.255:65535"
+    _CODE_RE = re.compile(r'c_connect\("([^"]+)",\s*(\d+)')
+    _STATE_TEXT_KEYS = ("local.connect_loading", "local.connect_failed_click", "local.nat_not_mapped_short",
+                        "local.connect_unavailable")
 
     def __init__(self, title: str, hint: str, on_click):
         super().__init__()
@@ -754,10 +760,11 @@ class _ConnectRow(QWidget):
         self._title.setFixedWidth(90)
         self._hint = hint
         self._display = ""
+        self._shown = ""
         self._value = QLabel("")
         self._value.setCursor(Qt.CursorShape.PointingHandCursor)
         self._value.setToolTip(hint)
-        self._value.setFixedWidth(QFontMetrics(self._value.font()).horizontalAdvance(self._VALUE_SAMPLE) + 8)
+        self._value.setFixedWidth(self._value_width())
         self._status = QLabel("")
         self._status.setFixedWidth(90)
         layout.addWidget(self._title)
@@ -780,13 +787,20 @@ class _ConnectRow(QWidget):
     def set_title(self, title: str) -> None:
         self._title.setText(title + ":")
 
-    def _show_display(self) -> None:
-        # 值列按最长的 IPv4 代码定宽；自定义的长域名放不下时中间省略，完整代码在悬停提示里、点击照常复制
+    def _value_width(self) -> int:
         fm = QFontMetrics(self._value.font())
-        self._value.setText(fm.elidedText(self._display, Qt.TextElideMode.ElideMiddle, self._value.width() - 8))
+        texts = [self._VALUE_SAMPLE, t("local.connect_retry_in", seconds=60)] + [t(k) for k in self._STATE_TEXT_KEYS]
+        return max(fm.horizontalAdvance(text) for text in texts) + 8
+
+    def _show_display(self) -> None:
+        # 自定义的长域名放不下时中间省略，完整代码在悬停提示里、点击照常复制
+        fm = QFontMetrics(self._value.font())
+        self._value.setText(fm.elidedText(self._shown, Qt.TextElideMode.ElideMiddle, self._value.width() - 8))
 
     def set_value(self, display: str, original: str | None = None) -> None:
-        self._display = display
+        self._display = display          # 日志包里照旧写打码后的完整代码
+        match = self._CODE_RE.match(display) if original is not None else None
+        self._shown = f"{match[1]}:{match[2]}" if match else display
         self._show_display()
         if original is None:  # 获取中、不可用等状态文字，点击不是复制
             self._value.setToolTip(self._hint)
@@ -816,8 +830,7 @@ class _ConnectRow(QWidget):
         """切字号后重设标题/状态列宽；值列按 _VALUE_SAMPLE 用当前字号重算。"""
         self._title.setFixedWidth(title_width)
         self._status.setFixedWidth(status_width)
-        fm = QFontMetrics(self._value.font())
-        self._value.setFixedWidth(fm.horizontalAdvance(self._VALUE_SAMPLE) + 8)
+        self._value.setFixedWidth(self._value_width())
         self._show_display()
 
 
@@ -1111,14 +1124,17 @@ class LocalServicePage(Page):
         self._nat_row = _ConnectRow(t("local.nat_connect_label"), t("local.nat_connect_hint"), self._copy_nat_connect)
         for row in (self._lan_row, self._public_row, self._nat_row):
             connect_layout.addWidget(row)
-        # 公网直连那行隐藏、也没开内网穿透时，告诉房主外地朋友怎么进
-        self._remote_hint = QLabel(t("local.remote_join_hint"))
+        # 公网直连那行隐藏、也没开内网穿透和好友直连时，一句话告诉房主外地朋友怎么进（详细说明在悬停提示里）
+        self._remote_hint = QLabel(t("local.remote_join_short"))
+        self._remote_hint.setToolTip(t("local.remote_join_hint"))
         self._remote_hint.setProperty("muted", True)
         self._remote_hint.setWordWrap(True)
         self._remote_hint.setVisible(False)
         connect_layout.addWidget(self._remote_hint)
         layout.addWidget(self._connect_row)
         self._connect_row.setVisible(False)
+        # 在「好友直连」页签开关房间后，回来时穿透行和提示要跟着变
+        self.ctx.netbridge_host.changed.connect(self._on_netbridge_changed)
         # 切字号后重算三行列宽，避免大/特大字号下直连代码文字被固定宽度裁剪。
         theme.changed.connect(self._update_connect_widths)
         self._apply_connect_titles()  # 按开服场景定名称，内含列宽计算
@@ -1236,6 +1252,8 @@ class LocalServicePage(Page):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         QTimer.singleShot(0, self._align_extra_args_width)
+        # 没开服时在「好友直连」页签开关房间不一定发 changed，切回来时补一次
+        self._update_remote_rows()
 
     def _sync_console_tabs_visibility(self, cluster) -> None:
         """只在标签条上显示当前选中存档名下的控制台；世界进程/后台读取线程照常跑。"""
@@ -3657,13 +3675,21 @@ class LocalServicePage(Page):
         self._update_remote_rows()
 
     def _update_remote_rows(self) -> None:
-        """按公网直连行和穿透状态决定穿透行与外地朋友提示的显示。
-        公网直连那行在显示（云服务器、有公网 IP 或主动开启）就用不着穿透：没开映射时整行不显示，
-        免得「未映射」让人以为还得去配；开了映射照常显示。公网直连那行没显示、也没开映射时，提示外地朋友走大厅或开穿透。"""
-        public_hidden = self._public_row.isHidden()
+        """按公网直连行、穿透和好友直连状态决定穿透行与外地朋友提示的显示。
+        公网直连那行在显示（云服务器、有公网 IP 或主动开启）或开着好友直连时，外地朋友已有办法进：
+        没开映射时穿透行整行不显示，免得「未映射」让人以为还得去配；开了映射照常显示。
+        三样都没有时，提示外地朋友用好友直连、开穿透或走大厅。"""
+        cluster = self.get_cluster()
+        netbridge = bool(cluster) and bool((get_netbridge_host(cluster.path) or {}).get("enabled"))
+        no_remote = self._public_row.isHidden() and not netbridge
         unmapped = self._nat_state == "nomap"
-        self._nat_row.setVisible(public_hidden or not unmapped)
-        self._remote_hint.setVisible(public_hidden and unmapped)
+        self._nat_row.setVisible(no_remote or not unmapped)
+        self._remote_hint.setVisible(no_remote and unmapped)
+
+    def _on_netbridge_changed(self, cluster_key: str) -> None:
+        cluster = self.get_cluster()
+        if cluster is not None and str(cluster.path) == cluster_key:
+            self._update_remote_rows()
 
     def _start_nat_fetch(self, cluster) -> None:
         self._nat_gen += 1
