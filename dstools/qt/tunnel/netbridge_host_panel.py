@@ -186,7 +186,6 @@ class HostPanel(QWidget):
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
         self.settings_button.setText(t("netroom.settings_btn"))
-        self.settings_button.setToolTip(t("netroom.settings_tip"))
         self.tunnel_title.setText(t("netbridge.tunnel_title"))
         self.tunnel_title.setToolTip(t("netbridge.tunnel_tip"))
         self.refresh_button.setText(t("netbridge.refresh_quota_btn"))
