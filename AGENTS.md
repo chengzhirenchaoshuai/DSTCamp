@@ -85,6 +85,7 @@ python scripts/build_exe.py
 - 下拉列表等弹出窗口不开 `WA_TranslucentBackground`（Windows 上整块发黑），半透明用截取背景的"假透明"。
 - 图片按屏幕缩放比缩到物理像素并设置 `devicePixelRatio`，不要先缩到逻辑尺寸再被二次放大。
 - 无人值守流程（如崩溃自动重启）不弹模态框，失败原因写横幅、托盘通知和日志。
+- 客户端模式（`app_settings.is_client_mode()`，只加入朋友的房间）只建 `pages/client.py` 一页：新增启动就建的页面、启动时的检查或后台任务、常驻定时器时，确认客户端模式下不建、不跑。页面有 `tests/test_client_mode.py` 守护，后台任务和定时器没有。
 
 业务：
 
