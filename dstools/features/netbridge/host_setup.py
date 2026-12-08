@@ -89,6 +89,9 @@ def prepare_lolia_bridge(cluster, node_id: int) -> dict:
         max_count = int(user.get("max_tunnel_count") or 0)
         if len(tunnels) - len(mine) + 1 > max_count:
             raise lolia_config.LoliaError(t("lolia.tunnels_exhausted", need=1, used=len(tunnels), max=max_count))
+        # 换节点要先建新的再删旧的，建的那一刻多占 1 个名额：满了 Lolia 只回「隧道数量已达到限制」，先拦下来说清楚
+        if mine and len(tunnels) + 1 > max_count:
+            raise lolia_config.LoliaError(t("netbridge.lolia_migrate_full", used=len(tunnels), max=max_count))
         tunnel = lolia_api.create_udp_tunnel(node_id, _PLACEHOLDER_LOCAL_PORT, remark)
     relay_port = int(tunnel["remote_port"])
     if tunnel.get("local_port") != relay_port:
