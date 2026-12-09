@@ -295,11 +295,13 @@ class HostBridge(_BridgeBase):
     def _send_roster(self, now: float) -> None:
         """名单（不含延迟）变了立即发，否则每 ROSTER_INTERVAL 秒补发一次。"""
         members = self._roster_members()
-        sig = (self.server_state, tuple(m[:3] for m in members))
+        # 带上密码指纹：改密码后补发的 ACK 丢了，玩家核对指纹不一致会重新 JOIN 拿新密码；密码变了也立即发
+        password_fp = p.password_fingerprint(self.key, self.password)
+        sig = (self.server_state, tuple(m[:3] for m in members), password_fp)
         if sig == self._roster_sig and now - self._roster_at < ROSTER_INTERVAL:
             return
         self._roster_sig, self._roster_at = sig, now
-        body = p.encode_roster(self.key, self.server_state, members)
+        body = p.encode_roster(self.key, self.server_state, members, password_fp=password_fp)
         for pid, link in self.players.items():
             self._send(link, link.relay, self.relay_sock, p.ROSTER, pid, body)
 
@@ -509,6 +511,7 @@ class PlayerBridge(_BridgeBase):
         self.room = self.host_name = ""            # 房主经 ACK 下发的房间名、房主名字
         self.roster: dict | None = None            # 房主发来的房间名单（服务器状态、成员）
         self._name_dirty = False
+        self._password_stale = False               # 名单里的密码指纹和手上的密码对不上：重发 JOIN 拿最新 ACK
         self.relay_host, self.relay_port = relay_host, relay_port
         self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
         self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
@@ -599,7 +602,7 @@ class PlayerBridge(_BridgeBase):
                     continue
                 self.password = ep.password
                 self.room, self.host_name = ep.room, ep.host
-                self._name_dirty = False
+                self._name_dirty = self._password_stale = False
                 if not self.joined:
                     self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
                     self.joined = True
@@ -611,6 +614,12 @@ class PlayerBridge(_BridgeBase):
                 roster = p.decode_roster(pkt.body, self.key)
                 if roster is not None:
                     self.roster = roster
+                    fp = roster.get("password_fp")
+                    if (self.joined and not self._password_stale and fp is not None
+                            and fp != p.password_fingerprint(self.key, self.password)):
+                        self.log("server password out of date, requesting ACK again")
+                        self._password_stale = True    # 收到房主回的 ACK 前按 JOIN 间隔重发
+                        self._last_join = 0.0
                 continue
             self._dispatch(self.link.relay, pkt, now, self._reply(self.link.relay, self.relay_sock))
 
@@ -668,7 +677,7 @@ class PlayerBridge(_BridgeBase):
             self.log("relay lost, rejoining")
             self.joined = False
             self._resolve_now()                     # 节点可能是 DDNS，IP 会变
-        if (not self.joined or self._name_dirty) and now - self._last_join >= JOIN_INTERVAL:
+        if (not self.joined or self._name_dirty or self._password_stale) and now - self._last_join >= JOIN_INTERVAL:
             self._last_join = now
             body = p.encode_join(self.key, self.local_addrs if self.direct_sock else [], self.direct_port, self.name)
             self._send(self.link, self.link.relay, self.relay_sock, p.JOIN, self.player_id, body)

@@ -20,6 +20,8 @@
 - ROSTER（房主→玩家，走中继）：版本 | 随机数(8) | 长度(2) | 加密的 JSON。房间名单：服务器状态、房主名字、
   在线成员（ID、名字、直连/中继、到房主的延迟），让好友之间也能看到房间情况。名单变了立即发，平时定时补发（防丢包）。
   为了不超过中继 UDP 包大小，成员最多 MAX_ROSTER 个、名字按 ROSTER_NAME_BYTES 截断，多出的只报人数。
+  还带当前服务器密码的指纹（password_fingerprint，不含密码本身）：改密码后补发的 ACK 丢了时，玩家对比自己
+  手上密码的指纹发现不一致，重发 JOIN 拿最新的 ACK。旧版玩家忽略这个字段，没有这个字段（旧版房主）就不比对。
 """
 
 import hashlib
@@ -203,20 +205,29 @@ def decode_ack(body: bytes, key: bytes) -> Endpoint | None:
     return Endpoint(version, addrs, direct_port, world_ports, password, room=room, host=host)
 
 
-def encode_roster(key: bytes, server: str, members, total: int | None = None) -> bytes:
-    """ROSTER：members 是 [(ID 十六进制, 名字, 路径, 延迟毫秒或 None), ...]（不含房主，房主名字在 ACK 里）。"""
+def password_fingerprint(key: bytes, password: str) -> str:
+    """服务器密码的短指纹（房间密钥参与计算，8 个十六进制字符）：随名单下发，玩家用来核对自己的密码是不是最新的。"""
+    return hmac.new(key, b"DST-pw" + password.encode("utf-8"), hashlib.sha256).hexdigest()[:8]
+
+
+def encode_roster(key: bytes, server: str, members, total: int | None = None, password_fp: str | None = None) -> bytes:
+    """ROSTER：members 是 [(ID 十六进制, 名字, 路径, 延迟毫秒或 None), ...]（不含房主，房主名字在 ACK 里）；
+    password_fp 是当前服务器密码的指纹（password_fingerprint）。"""
     members = list(members)
     rows = [[str(pid), clip_text(name, ROSTER_NAME_BYTES), str(path), rtt if isinstance(rtt, int) else None]
             for pid, name, path, rtt in members[:MAX_ROSTER]]
-    raw = json.dumps({"s": server, "n": len(members) if total is None else total, "m": rows},
-                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    data = {"s": server, "n": len(members) if total is None else total, "m": rows}
+    if password_fp is not None:
+        data["pf"] = password_fp
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     nonce = secrets.token_bytes(_NONCE_SIZE)
     sealed = bytes(a ^ b for a, b in zip(raw, _keystream(key, _LABEL_ROSTER, nonce, len(raw))))
     return bytes([VERSION]) + nonce + struct.pack("!H", len(raw)) + sealed
 
 
 def decode_roster(body: bytes, key: bytes) -> dict | None:
-    """返回 {"server": 状态, "total": 总人数, "members": [{"id", "name", "path", "rtt"}]}；格式不对返回 None。"""
+    """返回 {"server": 状态, "total": 总人数, "members": [{"id", "name", "path", "rtt"}],
+    "password_fp": 密码指纹或 None（旧版房主不带）}；格式不对返回 None。"""
     if len(body) < 1 + _NONCE_SIZE + 2 or body[0] != VERSION:
         return None
     nonce = body[1:1 + _NONCE_SIZE]
@@ -228,7 +239,9 @@ def decode_roster(body: bytes, key: bytes) -> dict | None:
         data = json.loads(bytes(a ^ b for a, b in zip(sealed, _keystream(key, _LABEL_ROSTER, nonce, size))))
         members = [{"id": str(m[0]), "name": str(m[1]), "path": str(m[2]),
                     "rtt": m[3] if isinstance(m[3], int) else None} for m in data["m"]][:MAX_ROSTER]
-        return {"server": str(data["s"]), "total": int(data["n"]), "members": members}
+        fp = data.get("pf")
+        return {"server": str(data["s"]), "total": int(data["n"]), "members": members,
+                "password_fp": fp if isinstance(fp, str) else None}
     except (ValueError, KeyError, TypeError, IndexError):
         return None
 

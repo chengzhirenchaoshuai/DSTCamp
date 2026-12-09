@@ -99,6 +99,7 @@ class NetbridgeHost(QObject):
         self._timer.timeout.connect(self._tick)
         if supervise:
             self._timer.start(_TICK_MS)
+        ctx.cluster_config_saved.connect(self._on_config_saved)
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -133,6 +134,25 @@ class NetbridgeHost(QObject):
         for run in self._runs.values():
             if run.bridge is not None:
                 run.bridge.set_room_info(host_setup.room_name(run.cluster), name)
+
+    def _on_config_saved(self, cluster) -> None:
+        """（界面线程）存档配置保存了：开着房间时看服务器密码变没变。专服没在运行就立即把新密码发给在线好友
+        （他们复制的进服命令跟着更新，界面上会提醒）；正在运行的专服还在用旧密码（游戏只在启动时读
+        cluster.ini），等重启、主世界加载完成时再发（见 _watch_server），房主日志里说明一句。"""
+        key = str(cluster.path)
+        run = self._runs.get(key)
+        if run is None or run.bridge is None:
+            return
+        password = host_setup.server_password(run.cluster)
+        if password == run.bridge.password:        # 只读引擎线程赋值的字符串，不会读到一半
+            return
+        running = any(str(proc.cluster_path) == key for proc in self.ctx.manager.running())
+        if running:
+            self._note(run.cluster, "服务器密码改了：正在运行的服务器仍用旧密码，重启服务器后再把新密码发给好友")
+            return
+        run.bridge.set_password(password)
+        run.bridge.set_room_info(host_setup.room_name(run.cluster), self.host_name()[0])
+        self._note(run.cluster, "服务器密码改了，已把新密码发给在线好友（他们的进服命令会自动更新）")
 
     def log_buffer(self, cluster) -> LogBuffer | None:
         """这个存档的连接日志；还没开过房时先建一个空的，开房后日志窗口不用重开也能看到。"""

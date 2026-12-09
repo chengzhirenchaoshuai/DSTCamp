@@ -113,6 +113,10 @@ def test_roster_is_encrypted_and_capped():
     assert len(roster["members"]) == p.MAX_ROSTER and roster["members"][0]["rtt"] == 100
     assert "测".encode() not in body and p.HEADER_SIZE + len(body) < 1200
     assert p.decode_roster(body[:-1], KEY) is None and p.decode_roster(body, bytes(16)) is None
+    assert roster["password_fp"] is None                       # 旧版房主不带密码指纹：玩家不比对
+    fp = p.password_fingerprint(KEY, "pw")
+    with_fp = p.decode_roster(p.encode_roster(KEY, p.SERVER_READY, [], password_fp=fp), KEY)
+    assert with_fp["password_fp"] == fp != p.password_fingerprint(KEY, "pw2") and "pw" not in fp
 
 
 def test_recent_rooms_merge_same_room_and_limit():
@@ -289,8 +293,8 @@ class _Loopback:
 
 
 def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
-    """经中继 JOIN → 世界端口和密码经 ACK 下发 → 升级直连、游戏包往返正常；房主改密码后在线玩家收到新密码；
-    玩家退出时房主收到 BYE 清掉它。"""
+    """经中继 JOIN → 世界端口和密码经 ACK 下发 → 升级直连、游戏包往返正常；房主改密码后在线玩家收到新密码，
+    补发的 ACK 丢了也能靠名单里的密码指纹重新拿到；玩家退出时房主收到 BYE 清掉它。"""
     lb = _Loopback(["::1"])
     try:
         assert lb.wait(lambda: lb.player.joined, 5)
@@ -307,6 +311,8 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         me = f"{lb.player.player_id:08x}"
         assert lb.wait(lambda: (lb.player.roster or {}).get("server") == p.SERVER_READY, 3)
         assert [(m["id"], m["name"]) for m in lb.player.roster["members"]] == [(me, "小红")]
+        lb.host.password = "pw3"                          # 模拟改密码后补发的 ACK 丢了：只有名单里的指纹变了
+        assert lb.wait(lambda: lb.player.password == "pw3", 5)
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
         host_link = next(iter(lb.host.players.values()))
