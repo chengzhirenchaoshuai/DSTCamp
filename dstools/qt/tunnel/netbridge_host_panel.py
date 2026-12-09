@@ -967,9 +967,17 @@ class HostPanel(QWidget):
         if not old.get("provider") or old["provider"] == provider:
             return
         keep = provider != host_setup.PROVIDER_SAKURA
-        run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: None,
-                  lambda exc: dialogs.show_warning(self._ui_parent(), t("netbridge.label"),
-                                                   t("netbridge.disable_failed", detail=exc)))
+
+        def finished() -> None:
+            # 建好新隧道时刷过一次用量，那时旧隧道还没删：删完再刷一次，下拉框里旧平台的「已用 N 条」才对
+            self._load_overview(force=True)
+            self._scan_bridges()
+
+        def failed(exc: Exception) -> None:
+            finished()
+            dialogs.show_warning(self._ui_parent(), t("netbridge.label"), t("netbridge.disable_failed", detail=exc))
+
+        run_async(lambda: host_setup.delete_bridge(cluster, old, keep_config=keep), lambda _r: finished(), failed)
 
     def _disable(self, settings: dict) -> None:
         """关闭：停止桥接，牵线隧道和设置都保留，下次开启复用同一条隧道、房间码不变；删除存档时才删隧道。"""
