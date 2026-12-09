@@ -590,14 +590,14 @@ class JoinRoomPanel(QWidget):
 
     def _retry_direct(self) -> None:
         if self.session.retry_direct():
-            dialogs.show_toast(self.window(), t("netlog.retry_sent"), near=self.retry_button)
+            dialogs.show_toast(self.window(), t("netlog.retry_sent"))
 
     def _copy_command(self) -> None:
         info = self.session.connect_info()
         if info is None:
             return
         QGuiApplication.clipboard().setText(connect_command(*info))
-        dialogs.show_toast(self.window(), t("netjoin.copied"), near=self.copy_button)
+        dialogs.show_toast(self.window(), t("netjoin.copied"))
 
     def _launch_game(self) -> None:
         # 游戏已在运行时 Steam 只会把它切到前台，不会再开一个
@@ -607,7 +607,7 @@ class JoinRoomPanel(QWidget):
             self._show_error(t("netjoin.launch_failed", detail=e.strerror or e))
             return
         self._show_error("")
-        dialogs.show_toast(self.window(), t("netjoin.launch_sent"), near=self.launch_button)
+        dialogs.show_toast(self.window(), t("netjoin.launch_sent"))
 
     def _open_log(self) -> None:
         open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,

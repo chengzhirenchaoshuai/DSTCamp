@@ -439,7 +439,7 @@ class HostPanel(QWidget):
 
     def _retry_direct(self) -> None:
         if self._cluster is not None and self.ctx.netbridge_host.retry_direct(self._cluster):
-            dialogs.show_toast(self._ui_parent(), t("netlog.retry_sent"), near=self.retry_button)
+            dialogs.show_toast(self._ui_parent(), t("netlog.retry_sent"))
 
     def _set_status(self, text: str, color_key: str, tooltip: str = "") -> None:
         self.status_label.setText(f"● {text}")
@@ -838,4 +838,4 @@ class HostPanel(QWidget):
 
     def _put_on_clipboard(self, code: str) -> None:
         QGuiApplication.clipboard().setText(code)
-        dialogs.show_toast(self._ui_parent(), t("netbridge.copied"), ms=2400, near=self.copy_button)
+        dialogs.show_toast(self._ui_parent(), t("netbridge.copied"), ms=2400)
