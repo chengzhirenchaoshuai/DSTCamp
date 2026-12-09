@@ -123,6 +123,7 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - When hosting on your own PC, the public-IP connect code is hidden by default (most home broadband has no public IP, so it showed green yet could not be joined); the home page shows direct codes only as "address:port".
 - "Collect logs" packs faster and shows progress; log bundles include each Mod's Steam registration status.
 - Network check can be stopped at any time.
+- World settings follow the Tropical Adventures remake update: adds "Isolate worldgen from mods", and the world area multiplier now defaults to 1.5.
 
 ### 🐞 Fixes
 
