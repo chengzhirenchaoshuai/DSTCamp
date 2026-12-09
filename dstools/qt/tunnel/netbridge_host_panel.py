@@ -343,10 +343,15 @@ class HostPanel(QWidget):
         开着房时下面是「关闭房间」卡片（说明关闭后会怎样 + 红色按钮）；底部只有「完成」。"""
         if self._settings_dialog is None:          # 只建一次，关掉只是隐藏
             dialog = dialogs.Dialog(self.window(), t("netroom.settings_title"), "lg")
+            # 房间名和状态同一行（同页面标题行）：两行可换行标签按换行估高，弹窗尺寸一变就会被拉开
             self._dlg_title = dialog.heading_label("")
-            self._dlg_status = dialog.text_label("")
-            dialog.body.addWidget(self._dlg_title)
-            dialog.body.addWidget(self._dlg_status)
+            self._dlg_title.setWordWrap(False)
+            self._dlg_status = dialog.text_label("")      # 出错时原因可能很长，允许换行，不撑宽弹窗
+            title_row = QHBoxLayout()
+            title_row.setSpacing(10)
+            title_row.addWidget(self._dlg_title)
+            title_row.addWidget(self._dlg_status, 1)
+            dialog.body.addLayout(title_row)
 
             tunnel_card, tunnel_layout = section_card(t("netroom.tunnel_card"))
             self._dlg_tunnel_intro = dialog.text_label(t("netroom.tunnel_intro"), muted=True)
@@ -426,6 +431,21 @@ class HostPanel(QWidget):
             self._dlg_release_text.setText(t("netroom.release_desc",
                                              provider=t(f"netbridge.provider_{settings['provider']}")))
         self._release_button.setEnabled(not self._busy)
+        # 卡片显隐变了（开关房间、删除隧道）：弹窗按内容收紧高度，不然多出的空白会把标题和状态行拉开
+        cards = (enabled, kept)
+        if cards != getattr(self, "_dlg_cards", None):
+            self._dlg_cards = cards
+            if self._settings_dialog.isVisible():
+                QTimer.singleShot(0, self._fit_settings_dialog)
+
+    def _fit_settings_dialog(self) -> None:
+        """按内容重设弹窗大小，保持中心位置不动。"""
+        dialog = self._settings_dialog
+        if dialog is None or not dialog.isVisible():
+            return
+        center = dialog.frameGeometry().center()
+        dialog.adjustSize()
+        dialog.move(center - dialog.rect().center())
 
     def _release_tunnel(self) -> None:
         """删掉关闭房间后保留着的牵线隧道（腾出名额 / 自建节点端口）。房间设置一起清掉，之后再开房会建新隧道、
