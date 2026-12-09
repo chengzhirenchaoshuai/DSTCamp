@@ -61,6 +61,14 @@ def ensure_host_settings(cluster) -> dict:
     return app_settings.get_netbridge_host(cluster_path)
 
 
+def regenerate_key(cluster) -> dict:
+    """换一个新的房间密钥：旧房间码立即作废（牵线隧道、节点、端口不变），返回新设置。"""
+    settings = dict(ensure_host_settings(cluster))
+    settings["key"] = room_code.new_key().hex()
+    app_settings.set_netbridge_host(cluster.path, settings)
+    return app_settings.get_netbridge_host(cluster.path)
+
+
 def bridge_frpc_config_path(cluster) -> Path:
     return data_dir(_LOLIA_FRPC_DATA_NAME) / f"{cluster.path.name}__{stable_path_key(cluster.path)}__netbridge.toml"
 

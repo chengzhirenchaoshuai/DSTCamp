@@ -129,8 +129,9 @@ class HostPanel(QWidget):
         layout.addWidget(self.ipv6_label)
 
         # 房间成员：开着房时显示
-        self.members = RoomMembersView(self)
+        self.members = RoomMembersView(self, kick=True)
         self.members.rename_requested.connect(self._rename_me)
+        self.members.kick_requested.connect(self._kick)
         layout.addSpacing(2)
         layout.addWidget(self.members)
 
@@ -343,6 +344,18 @@ class HostPanel(QWidget):
             self.body.show()
             dialog.body.addWidget(tunnel_card)
 
+            # 「房间码」卡片：房间码发错人、想让旧码作废时重新生成（开着房时才显示）
+            self._code_card, code_layout = section_card(t("netroom.code_card"))
+            code_row = QHBoxLayout()
+            code_row.setSpacing(12)
+            code_row.addWidget(dialog.text_label(t("netroom.regen_desc"), muted=True), 1)
+            self._regen_button = dialogs.style_button(QPushButton(t("netroom.regen_btn")), "secondary")
+            self._regen_button.setAutoDefault(False)
+            self._regen_button.clicked.connect(self._regenerate_code)
+            code_row.addWidget(self._regen_button)
+            code_layout.addLayout(code_row)
+            dialog.body.addWidget(self._code_card)
+
             self._close_card, close_layout = section_card(t("netroom.close_card"))
             close_row = QHBoxLayout()
             close_row.setSpacing(12)
@@ -378,6 +391,30 @@ class HostPanel(QWidget):
         self._close_room_button.setText(t("netbridge.busy") if self._busy else t("netroom.close_btn"))
         self._close_room_button.setEnabled(not self._busy)
         self._close_card.setVisible(enabled)
+        self._code_card.setVisible(enabled)
+        self._regen_button.setEnabled(not self._busy)
+
+    def _kick(self, player_id: str, name: str) -> None:
+        cluster = self._cluster
+        if cluster is None:
+            return
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netroom.kick_title"), t("netroom.kick_confirm", name=name),
+                                  danger=True):
+            return
+        if self.ctx.netbridge_host.kick(cluster, player_id):
+            dialogs.show_toast(self._ui_parent(), t("netroom.kicked", name=name))
+
+    def _regenerate_code(self) -> None:
+        cluster = self._cluster
+        if cluster is None or self._busy:
+            return
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netroom.regen_btn"), t("netroom.regen_confirm"), danger=True):
+            return
+        self.ctx.netbridge_host.regenerate_code(cluster)
+        self._codes.pop(str(cluster.path), None)
+        self.refresh()
+        if dialogs.ask_yes_no(self._ui_parent(), t("netroom.regen_btn"), t("netroom.regen_done")):
+            self._copy_code()
 
     def _close_settings(self) -> None:
         """迁移开始、要去别的页签处理时关掉房间设置：后面的进度和提示都在页面上，不叠在弹窗后面。"""

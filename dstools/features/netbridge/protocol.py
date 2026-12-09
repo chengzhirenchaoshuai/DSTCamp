@@ -17,6 +17,8 @@
 - PING / PONG（双向，两条路径都发）：路径标记 | 发送方时间戳；PONG 原样带回
 - DATA（双向，走当前首选路径）：游戏端口 | 客户端源端口 | 游戏原始包
 - BYE（双向）：无载荷，正常退出时通知对方；房主收到不认识的玩家 ID 时也回 BYE，让玩家立即重新 JOIN
+- KICK（房主→玩家，走中继）：原因(1)。房主把玩家移出房间、或重新生成房间码前发出，玩家据此停止重连并说明原因；
+  旧版玩家不认识这个类型会丢弃（之后房主不再回 ACK，表现为连不上）。
 - ROSTER（房主→玩家，走中继）：版本 | 随机数(8) | 长度(2) | 加密的 JSON。房间名单：服务器状态、房主名字、
   在线成员（ID、名字、直连/中继、到房主的延迟），让好友之间也能看到房间情况。名单变了立即发，平时定时补发（防丢包）。
   为了不超过中继 UDP 包大小，成员最多 MAX_ROSTER 个、名字按 ROSTER_NAME_BYTES 截断，多出的只报人数。
@@ -38,9 +40,11 @@ _NONCE_SIZE = 8
 MAX_TEXT_BYTES = 64                     # 名字、房间名最多这么多 UTF-8 字节（超出按字符边界截断）
 _LABEL_PASSWORD, _LABEL_NAME, _LABEL_ROOM, _LABEL_HOST = b"DST-pw", b"DST-nm", b"DST-rm", b"DST-hs"
 
-JOIN, ACK, HELLO, PING, PONG, DATA, BYE, ROSTER = range(1, 9)
+JOIN, ACK, HELLO, PING, PONG, DATA, BYE, ROSTER, KICK = range(1, 10)
 TYPE_NAMES = {JOIN: "JOIN", ACK: "ACK", HELLO: "HELLO", PING: "PING", PONG: "PONG", DATA: "DATA", BYE: "BYE",
-              ROSTER: "ROSTER"}
+              ROSTER: "ROSTER", KICK: "KICK"}
+# KICK 的原因：被房主移出房间 / 房主重新生成了房间码（旧码作废）
+KICK_REMOVED, KICK_RESET = 1, 2
 MAX_ROSTER = 16                         # 名单里最多列出的成员数（再多只报总人数）
 ROSTER_NAME_BYTES = 32
 _LABEL_ROSTER = b"DST-rs"
@@ -244,6 +248,17 @@ def decode_roster(body: bytes, key: bytes) -> dict | None:
                 "password_fp": fp if isinstance(fp, str) else None}
     except (ValueError, KeyError, TypeError, IndexError):
         return None
+
+
+def encode_kick(reason: int) -> bytes:
+    return bytes([reason])
+
+
+def decode_kick(body: bytes) -> int | None:
+    """KICK 的原因；不认识的原因当作被移出。"""
+    if len(body) != 1:
+        return None
+    return body[0] if body[0] in (KICK_REMOVED, KICK_RESET) else KICK_REMOVED
 
 
 def encode_ping(path: int, timestamp: float) -> bytes:

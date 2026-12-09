@@ -26,6 +26,7 @@ JOIN_INTERVAL = 0.5
 SESSION_IDLE = 120.0
 STATUS_INTERVAL = 1.0
 ROSTER_INTERVAL = 3.0           # 房间名单没变时多久补发一次（防丢包、更新延迟）
+KICK_BLOCK = 600.0              # 被移出的玩家 ID 多久内再 JOIN 也不收（对方断开重连会换新 ID，彻底拦住要重新生成房间码）
 DIRECT_PORT_TRIES = 20          # 直连端口被占用时往后试几个（端口经 JOIN/ACK 告诉对方，不必固定）
 _SELECT_TIMEOUT = 0.1
 
@@ -260,6 +261,9 @@ class HostBridge(_BridgeBase):
         self.names: dict[int, str] = {}        # 玩家 ID -> 玩家报的名字（JOIN 里带，改名后重发 JOIN）
         self.server_state = p.SERVER_OFFLINE   # 专服状态：随名单发给好友（没开服也能连进房间）
         self._pending_server: str | None = None
+        self._pending_kicks: list[int] = []    # 要移出的玩家 ID（界面线程加，主循环处理）
+        self.blocked: dict[int, float] = {}    # 被移出的玩家 ID -> 到期时间（monotonic）
+        self._pending_kick_all: int | None = None   # 要把所有在线玩家移出时的原因（重新生成房间码前用）
         self._roster_sig = None                # 上次发出的名单（不含延迟），变了立即重发
         self._roster_at = 0.0
         self.target_ip = target_ip
@@ -279,6 +283,25 @@ class HostBridge(_BridgeBase):
         body = p.encode_ack(self.key, self.local_addrs if self.direct_sock else [], self.direct_port,
                             self.world_ports, self.password, self.room, self.host_name)
         self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
+
+    def kick(self, player_id: str) -> None:
+        """（任意线程）把玩家移出房间（player_id 是十六进制 ID）：主循环下一轮发 KICK、断开，KICK_BLOCK 秒内不再收它。"""
+        self._pending_kicks.append(int(player_id, 16))
+
+    def kick_all(self, reason: int) -> None:
+        """（任意线程）给所有在线玩家发 KICK 并断开（不拉黑）：重新生成房间码前调用，让玩家知道旧码作废、别再重连。
+        调用方等 KICK 经中继发出后再停桥接（停桥接会同时停 frpc）。"""
+        self._pending_kick_all = reason
+
+    def _send_kick(self, pid: int, link: ps.Link | None, reason: int, addr=None) -> None:
+        body = p.encode_kick(reason)
+        if link is not None:
+            self._send(link, link.relay, self.relay_sock, p.KICK, pid, body)
+        elif addr is not None:                     # 还没（或已不再）登记的玩家：直接回给来包的地址
+            try:
+                self.relay_sock.sendto(p.seal(self.key, p.KICK, pid, body), addr)
+            except OSError:
+                pass
 
     def set_world_ports(self, ports) -> None:
         """（任意线程）世界端口可能变了（改了端口、加了洞穴）：主循环下一轮更新，变了就给在线玩家补发 ACK，
@@ -360,6 +383,9 @@ class HostBridge(_BridgeBase):
             if pkt.ptype == p.JOIN:
                 ep = p.decode_join(pkt.body, self.key)
                 if ep is None:
+                    continue
+                if self.blocked.get(pkt.player_id, 0.0) > now:
+                    self._send_kick(pkt.player_id, None, p.KICK_REMOVED, addr)   # 被移出的：再告诉一次，不回 ACK
                     continue
                 if self.names.get(pkt.player_id) != ep.name:
                     self._roster_sig = None            # 新玩家或改了名：下一轮立即发名单
@@ -455,6 +481,21 @@ class HostBridge(_BridgeBase):
             self.password = password
             self.log("server password changed, resending ACK")
             resend = True
+        reason, self._pending_kick_all = self._pending_kick_all, None
+        if reason is not None:
+            for pid, link in list(self.players.items()):
+                self._send_kick(pid, link, reason)
+                self._drop(pid, "room code reset")
+        while self._pending_kicks:
+            pid = self._pending_kicks.pop(0)
+            link = self.players.get(pid)
+            if link is not None:
+                self._send_kick(pid, link, p.KICK_REMOVED)
+            self.blocked[pid] = now + KICK_BLOCK
+            self._drop(pid, "kicked")
+            self._roster_sig = None                # 名单立即更新
+        for pid in [pid for pid, until in self.blocked.items() if until <= now]:
+            del self.blocked[pid]
         ports, self._pending_ports = self._pending_ports, None
         if ports is not None and ports and ports != self.world_ports:
             self.log(f"world ports changed {list(self.world_ports)} -> {list(ports)}, resending ACK")
@@ -523,6 +564,7 @@ class PlayerBridge(_BridgeBase):
         self.roster: dict | None = None            # 房主发来的房间名单（服务器状态、成员）
         self._name_dirty = False
         self._password_stale = False               # 名单里的密码指纹和手上的密码对不上：重发 JOIN 拿最新 ACK
+        self.kicked: int | None = None             # 收到房主的 KICK（原因）：不再重连，引擎随即退出
         self.relay_host, self.relay_port = relay_host, relay_port
         self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
         self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
@@ -633,6 +675,14 @@ class PlayerBridge(_BridgeBase):
                     self._close_listeners(set(self.world_ports) - set(ep.world_ports))
                 self.world_ports = ep.world_ports
                 self._open_listeners(ep.world_ports)
+                continue
+            if pkt.ptype == p.KICK:
+                reason = p.decode_kick(pkt.body)
+                if reason is not None and self.kicked is None:
+                    self.log(f"kicked by host (reason {reason})")
+                    self.kicked = reason
+                    self.joined = False
+                    self.stop()                    # 主循环本轮结束后退出，退出时照常给房主发 BYE
                 continue
             if pkt.ptype == p.ROSTER:
                 roster = p.decode_roster(pkt.body, self.key)

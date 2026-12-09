@@ -36,6 +36,9 @@ from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridg
 from dstools.shared.frpc_log import append_player_bridge_log
 
 LISTEN_IP = "127.0.0.2"
+# 被房主移出时写进连接日志的说明（日志统一中文，不随界面语言变）
+_KICK_LOG = {protocol.KICK_REMOVED: "房主把你移出了房间",
+             protocol.KICK_RESET: "房主重新生成了房间码，旧房间码已失效，需要向房主要新的房间码"}
 # 这么久还没收到房主的 ACK，就提示可能的原因（引擎仍在重试）
 _UNREACHABLE_AFTER = 10.0
 _LOG_LINES = 300
@@ -77,6 +80,7 @@ class PlayerSession(QObject):
         # （已复制的旧命令进不去）；空集合表示不用提示
         self.command_notice: set[str] = set()
         self._lost_room: str | None = None         # 掉线时的房间名（None：没在掉线中）；重新连上时通知一次
+        self.end_reason: str | None = None         # 上次连接为什么结束（被房主移出、房间码重置）；面板显示，重新连接时清掉
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
@@ -100,7 +104,7 @@ class PlayerSession(QObject):
         self.code, self.status, self.started_at = code, None, time.monotonic()
         self._last_path = self._last_server = self._last_command = None
         self.command_notice = set()
-        self._lost_room = None
+        self._lost_room = self.end_reason = None
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
@@ -138,7 +142,15 @@ class PlayerSession(QObject):
 
     def _ended(self, generation: int) -> None:
         if generation == self._generation and self._bridge is not None:
-            self._lost("连接已结束")
+            kicked = self._bridge.kicked
+            if kicked is None:
+                self._lost("连接已结束")
+            else:                                  # 房主移出了自己、或重新生成了房间码：说明原因，不再重连
+                self._last_path = None
+                key = "netjoin.kicked_reset" if kicked == protocol.KICK_RESET else "netjoin.kicked_removed"
+                self.end_reason = t(key)
+                self._mark(_KICK_LOG[kicked], TAG_DOWN)
+                self.notify.emit(self.end_reason)
             self._bridge, self._thread, self.status = None, None, None
             self.changed.emit()
 
@@ -304,6 +316,7 @@ class JoinRoomPanel(QWidget):
         self.session = session
         self._is_steam = is_steam
         self._clipboard_filled = ""                # 上次从剪贴板填入的房间码，同一个不重复填
+        self._shown_end_reason: str | None = None  # 已显示过的连接结束原因（被房主移出等）
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -847,6 +860,9 @@ class JoinRoomPanel(QWidget):
         self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)
         if self.error.isVisible():
             self.error.setStyleSheet(f"color: {theme.hex('ERROR')};")
+        if not running and session.end_reason and session.end_reason != self._shown_end_reason:
+            self._shown_end_reason = session.end_reason    # 只显示一次：之后用户改输入时照常清掉
+            self._show_error(session.end_reason)
         if not running:
             self._set_status(t("netjoin.status_idle"), None)
         elif not joined:

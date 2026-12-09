@@ -330,6 +330,28 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         lb.close()
 
 
+def test_engine_kick_and_room_code_reset():
+    """房主移出玩家：玩家收到 KICK 后停止、不再重连，房主一段时间内不收这个 ID；
+    重新生成房间码前 kick_all：在线玩家收到「房间码已重置」后停止。"""
+    lb = _Loopback([])
+    try:
+        assert lb.wait(lambda: lb.player.joined, 5)
+        pid = lb.player.player_id
+        lb.host.kick(f"{pid:08x}")
+        assert lb.wait(lambda: lb.player.kicked == p.KICK_REMOVED and not lb.threads[1].is_alive(), 3)
+        assert not lb.host.players and pid in lb.host.blocked
+    finally:
+        lb.close()
+    lb = _Loopback([])
+    try:
+        assert lb.wait(lambda: lb.player.joined, 5)
+        lb.host.kick_all(p.KICK_RESET)
+        assert lb.wait(lambda: lb.player.kicked == p.KICK_RESET and not lb.threads[1].is_alive(), 3)
+        assert not lb.host.players
+    finally:
+        lb.close()
+
+
 def test_engine_falls_back_to_relay_when_local_ipv6_disappears():
     """换网：玩家 IPv6 消失 → 退回中继，游戏包照常送达；地址恢复 → 回到直连。"""
     addrs = ["::1"]

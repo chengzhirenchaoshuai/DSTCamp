@@ -196,6 +196,30 @@ class NetbridgeHost(QObject):
         self._stop(str(cluster.path))
         self._tick()
 
+    def kick(self, cluster, player_id: str) -> bool:
+        """（界面线程）把好友移出房间：对方收到提示后断开，10 分钟内这个连接不能再进；
+        对方重新连接会换新 ID，要彻底不让进得重新生成房间码。"""
+        run = self._runs.get(str(cluster.path))
+        if run is None or run.bridge is None:
+            return False
+        who = _who(run, player_id)
+        run.bridge.kick(player_id)
+        self._mark(run.cluster, f"已把好友 {who} 移出房间", TAG_DOWN)
+        return True
+
+    def regenerate_code(self, cluster) -> None:
+        """（界面线程）重新生成房间码：换房间密钥，在线好友收到「房间码已重置」后断开，按新密钥重启桥接。
+        牵线隧道、节点、端口不变。"""
+        run = self._runs.get(str(cluster.path))
+        host_setup.regenerate_key(cluster)
+        self._note(cluster, "已重新生成房间码，旧房间码立即作废，需要把新房间码发给好友")
+        if run is None or run.bridge is None or not run.paths:
+            self.restart(cluster)
+            return
+        # 先经中继告诉在线好友旧码作废，稍等 KICK 发出去再按新密钥重启（停桥接会同时停 frpc）
+        run.bridge.kick_all(protocol.KICK_RESET)
+        QTimer.singleShot(1000, lambda: self.restart(cluster))
+
     def release_cluster(self, cluster, remote: bool):
         """存档被删除（或新存档撞上同一路径的旧记录）时：设置立即清掉并停掉桥接，返回在后台删本地 frpc 配置、
         remote 为 True 时再删账号上的桥接隧道的函数，结果是未能删除的隧道说明列表（同 release_cluster_mappings）。"""

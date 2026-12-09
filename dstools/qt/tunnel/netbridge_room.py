@@ -88,12 +88,15 @@ class _MemberRow(QWidget):
 
 
 class RoomMembersView(Card):
-    """房间成员列表（淡底圆角卡片）。rename_requested：房主那一行点了「改名」（rename 为 False 时没有这个按钮）。"""
+    """房间成员列表（淡底圆角卡片）。rename_requested：房主那一行点了「改名」（rename 为 False 时没有这个按钮）；
+    kick_requested(好友 ID, 名字)：好友那一行点了「移出」（kick 为 True 时才有，房主侧用）。"""
 
     rename_requested = Signal()
+    kick_requested = Signal(str, str)
 
-    def __init__(self, parent=None, rename: bool = True):
+    def __init__(self, parent=None, rename: bool = True, kick: bool = False):
         super().__init__(parent, radius=12, alpha=120, fill_key="CARD_BG")
+        self._kick = kick
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(2)
@@ -151,6 +154,11 @@ class RoomMembersView(Card):
             row = self._rows.get(pid)
             if row is None:
                 row = self._rows[pid] = _MemberRow("ACCENT", self)   # 创建时挂父控件，免得先闪独立小窗口
+                if self._kick:
+                    row.kick_button = dialogs.style_button(QPushButton(t("netroom.kick_btn"), row), "secondary")
+                    row.kick_button.clicked.connect(
+                        lambda _checked=False, r=row, i=pid: self.kick_requested.emit(i, r.name_label.text()))
+                    row.layout().addWidget(row.kick_button, 0, Qt.AlignmentFlag.AlignVCenter)
                 self._rows_box.addWidget(row)
             name = player.get("name") or t("netroom.unnamed")
             row.avatar.set_text(name)
