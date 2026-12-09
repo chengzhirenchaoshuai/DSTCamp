@@ -41,19 +41,13 @@ class NetbridgePage(Page):
         host_layout.addWidget(self.host)
         layout.addWidget(host_card)
 
-        # 房主侧连接日志直接放在页面上：当前连接已在上面的状态行，这里只放详细状态和日志
+        # 房主侧连接日志直接放在页面上：当前连接已在上面的状态行，这里只放概要小标签和日志（每个好友的详情
+        # 勾选「显示详细日志」才列出，好友多了也不挤占日志）。标题行右边是房间卡片的「重试直连」
+        # （有好友走中继时才显示；按钮和逻辑仍归 HostPanel）
         self.log_card, log_layout = section_card()
-        # 标题行右边是房间卡片的「重试直连」（有好友走中继时才显示；按钮和逻辑仍归 HostPanel）
-        log_header = QHBoxLayout()
-        self._log_heading = QLabel()
-        self._log_heading.setProperty("heading", True)
-        self._log_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
-        log_header.addWidget(self._log_heading)
-        log_header.addStretch(1)
-        log_header.addWidget(self.host.retry_button)
-        log_layout.addLayout(log_header)
         self.log_view = ConnectionLogView(lambda: ctx.netbridge_host.log_buffer(self.host._cluster), None,
-                                          self.host.log_status_lines, min_log_height=140)
+                                          self.host.log_status, min_log_height=140, title=t("netlog.card_title"),
+                                          actions=[self.host.retry_button])
         log_layout.addWidget(self.log_view, 1)
         layout.addWidget(self.log_card, 1)             # 占满剩余空间；本地存档隐藏时由末尾的伸缩项占位
 
@@ -69,7 +63,6 @@ class NetbridgePage(Page):
         join_row.addWidget(self.join_button)
         layout.addLayout(join_row)
         layout.addStretch()
-        self._log_heading.setText(t("netlog.card_title"))
         self._join_dialog: JoinRoomDialog | None = None
         ctx.netbridge_player.changed.connect(self._update_join_button)
         self._update_join_button()
@@ -96,7 +89,7 @@ class NetbridgePage(Page):
 
     def retranslate(self) -> None:
         self.host.retranslate()
-        self._log_heading.setText(t("netlog.card_title"))
+        self.log_view.title_label.setText(t("netlog.card_title"))
         self.join_hint.setText(t("netjoin.entry_hint"))
         self._update_join_button()
         if self._join_dialog is not None:

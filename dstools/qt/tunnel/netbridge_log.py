@@ -3,8 +3,9 @@
 - LogBuffer：线程安全的定长日志，引擎线程写、界面线程按"已看过几行"增量取。每行可带标记
   （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗；
   标记为「明细」（frpc 的普通输出、引擎的英文调试行）的行默认折叠，勾选「显示详细日志」才显示。
-- ConnectionLogView：最上面一行大字是当前连接（直连绿色、中继琥珀色），下面是详细状态
-  （延迟、切换次数、流量等），再下面是实时追加的日志；显示时每 0.5 秒刷新。客户端模式页面直接嵌入。
+- ConnectionLogView：标题行（可选标题、调用方的按钮、「显示详细日志」），当前连接大字（只在窗口里），
+  一行概要小标签（路径、延迟、流量等），勾选「显示详细日志」时再列出完整状态行，下面是实时追加的日志；
+  显示时每 0.5 秒刷新。客户端模式页面、「好友直连」页直接嵌入。
 - ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，
   关掉窗口不影响连接。
 """
@@ -12,6 +13,7 @@
 import threading
 import time
 from collections import deque
+from html import escape
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
@@ -103,17 +105,55 @@ class LogBuffer:
         return total, lines[len(lines) - missing:] if missing else [], False
 
 
+def chip(label: str, value: str, color_key: str | None = None) -> tuple[str, str, str | None]:
+    """概要小标签：（名称, 值, 值的颜色键或 None）。"""
+    return label, value, color_key
+
+
+class _Chip(QLabel):
+    """概要小标签：淡底圆角，名称淡色、值加粗（可上色）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFont(theme.font("FONT_SIZE_SM"))
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self._spec = None
+
+    def set_spec(self, spec) -> None:
+        if spec == self._spec:
+            return
+        self._spec = spec
+        label, value, color_key = spec
+        muted, text = theme.hex("TEXT_MUTED"), theme.hex("TEXT")
+        value_color = theme.hex(color_key) if color_key else text
+        self.setText(f"<span style='color:{muted}'>{escape(label)}</span>&nbsp;"
+                     f"<b style='color:{value_color}'>{escape(value)}</b>")
+        base = theme.color(color_key or "PRIMARY")
+        self.setStyleSheet(f"background: rgba({base.red()}, {base.green()}, {base.blue()}, 26);"
+                           f" border-radius: 9px; padding: 2px 9px;")
+
+    def restyle(self) -> None:
+        spec, self._spec = self._spec, None
+        if spec is not None:
+            self.set_spec(spec)
+
+
 class ConnectionLogView(QWidget):
-    """连接日志内容：当前连接大字（可省略）、详细状态、实时日志。只在显示时刷新（每 0.5 秒），
-    切走页签、最小化到托盘时不空转。窗口（ConnectionLogDialog）和「好友直连」页、客户端模式页面都用它。
+    """连接日志内容：标题行、当前连接大字（可省略）、概要小标签、详细状态（勾选时）、实时日志。
+    只在显示时刷新（每 0.5 秒），切走页签、最小化到托盘时不空转。
+    窗口（ConnectionLogDialog）和「好友直连」页、客户端模式页面都用它。
 
     日志同开服控制台一样优先显示末尾：在底部时跟随新行，往上翻看时不动，翻回底部恢复跟随；
     内容或布局变化（首次显示、窗口拉高）时只要在跟随就贴到最后一行，每次重新显示都回到末尾。
 
     buffer() 返回当前要看的 LogBuffer（房主侧随存档切换，可能为 None），headline() 返回
-    (当前连接一行文字, 标记或 None)，为 None 时不显示这一行（页面上已有状态行），status() 返回详细状态的若干行。"""
+    (当前连接一行文字, 标记或 None)，为 None 时不显示这一行（页面上已有状态行），
+    status() 返回 (概要小标签列表（chip() 的结果）, 详细状态行列表)：概要一直显示，详细状态只在勾选
+    「显示详细日志」时显示（好友多时一人一行，平时不占地方）。
+    title：标题行左侧的标题（窗口里为 None，标题在窗口标题栏）；actions：标题行右侧调用方的按钮（如「重试直连」）。"""
 
-    def __init__(self, buffer, headline, status, min_log_height: int = 260, parent=None):
+    def __init__(self, buffer, headline, status, min_log_height: int = 260, title: str | None = None,
+                 actions=(), parent=None):
         super().__init__(parent)
         self._buffer_func, self._headline_func, self._status_func = buffer, headline, status
         self._buffer = None
@@ -121,24 +161,44 @@ class ConnectionLogView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(dialogs.DIALOG_SPACING)
+        # 标题行：标题 | 伸缩 | 调用方按钮 |「显示详细日志」（frpc、引擎的英文明细和完整状态默认折叠，出问题时再展开）
+        header = QHBoxLayout()
+        header.setSpacing(10)
         # 先挂到控件下再设可见：没有父控件时 setVisible(True) 会先当独立小窗口闪一下
+        self.title_label = QLabel(title or "", self)
+        self.title_label.setProperty("heading", True)
+        self.title_label.setFont(theme.font("FONT_SIZE_BASE", bold=True))
+        self.title_label.setVisible(title is not None)
+        header.addWidget(self.title_label)
+        header.addStretch(1)
+        self.detail_check = QCheckBox(t("netlog.show_detail"), self)
+        self.detail_check.setFont(theme.font("FONT_SIZE_SM"))
+        self.detail_check.toggled.connect(self._on_detail_toggled)
+        header.addWidget(self.detail_check)
+        for button in actions:
+            header.addWidget(button)
+        layout.addLayout(header)
         self.headline_label = QLabel(self)
         self.headline_label.setWordWrap(True)
         self.headline_label.setFont(theme.font("FONT_SIZE_MD", bold=True))
         self.headline_label.setVisible(headline is not None)
         layout.addWidget(self.headline_label)
-        self.status_label = QLabel()
+        # 概要小标签一行（个数随状态变，只在个数变化时增删）
+        self.chips_box = QWidget(self)
+        self._chips_row = QHBoxLayout(self.chips_box)
+        self._chips_row.setContentsMargins(0, 0, 0, 0)
+        self._chips_row.setSpacing(6)
+        self._chips_row.addStretch(1)
+        self._chips: list[_Chip] = []
+        layout.addWidget(self.chips_box)
+        self.status_label = QLabel(self)
         self.status_label.setWordWrap(True)
         self.status_label.setFont(theme.font("FONT_SIZE_SM"))
+        self.status_label.setProperty("muted", True)
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        # 详细状态右下角：「显示详细日志」（frpc、引擎的英文明细默认折叠，出问题时再展开）
-        status_row = QHBoxLayout()
-        status_row.addWidget(self.status_label, 1)
-        self.detail_check = QCheckBox(t("netlog.show_detail"), self)
-        self.detail_check.setFont(theme.font("FONT_SIZE_SM"))
-        self.detail_check.toggled.connect(self._on_detail_toggled)
-        status_row.addWidget(self.detail_check, 0, Qt.AlignmentFlag.AlignBottom)
-        layout.addLayout(status_row)
+        self.status_label.hide()
+        layout.addWidget(self.status_label)
+        theme.changed.connect(self._restyle_chips)
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
         # 长行（frpc 配置路径等）按宽度换行，不出横向滚动条
@@ -189,9 +249,12 @@ class ConnectionLogView(QWidget):
             self.headline_label.setText(text)
             color = _TAG_COLORS.get(tag)
             self.headline_label.setStyleSheet(f"color: {theme.hex(color)};" if color else "")
-        status = self._status_func()
-        self.status_label.setText("\n".join(status))
-        self.status_label.setVisible(bool(status))
+        chips, details = self._status_func()
+        self._show_chips(chips)
+        show_details = self.detail_check.isChecked() and bool(details)
+        if show_details:
+            self.status_label.setText("\n".join(details))
+        self.status_label.setVisible(show_details)
         buffer = self._buffer_func()
         if buffer is not self._buffer:            # 房主侧切了存档：换成那个存档的日志
             self._buffer, self._seen = buffer, 0
@@ -211,6 +274,23 @@ class ConnectionLogView(QWidget):
                 self._append(line, line_tag)
         if self._follow:
             self._scroll_to_end()
+
+    def _show_chips(self, chips: list) -> None:
+        while len(self._chips) < len(chips):       # 插在末尾伸缩项之前，靠左排
+            label = _Chip(self.chips_box)
+            self._chips_row.insertWidget(len(self._chips), label)
+            self._chips.append(label)
+        while len(self._chips) > len(chips):
+            label = self._chips.pop()
+            self._chips_row.removeWidget(label)
+            label.deleteLater()
+        for label, spec in zip(self._chips, chips):
+            label.set_spec(spec)
+        self.chips_box.setVisible(bool(chips))
+
+    def _restyle_chips(self) -> None:
+        for label in self._chips:
+            label.restyle()
 
     def _append(self, line: str, tag: str | None) -> None:
         """追加一行：标记行加粗上色，普通行用默认格式。

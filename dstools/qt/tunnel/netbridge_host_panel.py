@@ -3,7 +3,7 @@
 下面是一句说明、「房间成员」（房主自己 + 连进来的好友：名字、直连/中继、延迟）。
 「房间设置」弹窗里是牵线隧道选择与迁移、节点、名额用量和「关闭房间」。
 房间开着就常驻（见 NetbridgeHost），不用开服好友也能先连进来。
-好友的详细统计（切换次数、流量）在页面下方的「连接日志」卡片里（log_headline / log_status_lines）。
+好友的详细统计（切换次数、流量）在页面下方的「连接日志」卡片里（log_headline / log_status）。
 
 跟着主窗口当前选的存档走；只有服务器存档能开房。
 - 牵线隧道：下拉框列出 Lolia、自建节点、樱花三种，各自显示名额用量（页面显示时后台查询一次）。
@@ -15,7 +15,7 @@
 - 关闭：确认后停止桥接，牵线隧道和设置都保留（仍占 1 个隧道名额 / 自建节点端口），下次开启复用同一条隧道，
   房间码不变；删除存档时才删隧道。关闭期间改选了别的隧道类型再开启，新隧道建好后删掉旧的那条。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
-- 连接日志：log_headline() / log_status_lines() 给「好友直连」页下面的日志卡片用（每个好友的路径、延迟、切换次数）。
+- 连接日志：log_headline() / log_status() 给「好友直连」页下面的日志卡片用（每个好友的路径、延迟、切换次数）。
 """
 
 import time
@@ -31,7 +31,7 @@ from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, fmt_ms
+from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, chip, fmt_ms
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.qt.widgets import section_card
@@ -475,16 +475,41 @@ class HostPanel(QWidget):
             return text, TAG_RELAY if status.get("relay") else TAG_DIRECT
         return text, None
 
-    def log_status_lines(self) -> list[str]:
-        """连接日志卡片的详细状态（定时取）：开着房时的直连通道和每个好友的路径详情；其它时候为空。
-        不写房间码和节点地址。"""
+    def _running_status(self) -> dict | None:
+        """房间开着（running）时的状态快照，否则 None。"""
         cluster = self._cluster
         if cluster is None or cluster.source != SaveSource.SERVER:
-            return []
+            return None
         settings = self._settings()
-        enabled = bool(settings and settings["enabled"])
-        status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
-        if status.get("state") != "running":
+        if not (settings and settings["enabled"]):
+            return None
+        status = self.ctx.netbridge_host.status(cluster)
+        return status if status.get("state") == "running" else None
+
+    def log_status(self) -> tuple[list, list[str]]:
+        """连接日志卡片的（概要小标签, 详细状态行）。概要固定三项（直连通道、好友人数、中继流量合计），
+        好友再多也只占一行；每个好友一行的详情只在勾选「显示详细日志」时显示。"""
+        status = self._running_status()
+        if status is None:
+            return [], []
+        players = status.get("players") or []
+        ready = bool(status.get("direct_ready"))
+        kb = round(sum(p.get("relay_bytes") or 0 for p in players) / 1024)
+        chips = [
+            chip(t("netlog.chip_direct"), t("netlog.chip_ready" if ready else "netlog.chip_none"),
+                 None if ready else "BANNER_TEXT"),
+            chip(t("netlog.chip_friends"), t("netlog.chip_friends_value", n=len(players),
+                                             direct=status.get("direct", 0), relay=status.get("relay", 0))
+                 if players else "0"),
+            chip(t("netlog.chip_traffic"), f"{kb} KB"),
+        ]
+        return chips, self.log_status_lines(status)
+
+    def log_status_lines(self, status: dict | None = None) -> list[str]:
+        """连接日志卡片的详细状态行：开着房时的直连通道和每个好友的路径详情；其它时候为空。
+        不写房间码和节点地址。"""
+        status = status or self._running_status()
+        if status is None:
             return []
         lines = []
         lines.append(t("netlog.direct_ready" if status.get("direct_ready") else "netlog.direct_none"))

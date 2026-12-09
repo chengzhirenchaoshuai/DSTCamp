@@ -28,7 +28,7 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_ms,
+from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, chip, fmt_ms,
                                              log_path_name,
                                              open_log_dialog, path_tag, trying_notice_due, trying_text)
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
@@ -257,8 +257,9 @@ class JoinRoomPanel(QWidget):
 
     def __init__(self, session: PlayerSession, is_steam=lambda: True, embedded: bool = False, parent=None):
         """embedded 为 True（客户端模式页面）时：标题「加入好友房间」与状态同一行显示在面板里；
-        页面下方直接嵌着连接日志，不显示「连接日志」按钮；「生成日志包」按钮（bundle_button）不放进面板，
-        由页面放到日志卡片的标题行（按钮和打包逻辑仍归面板管）。"""
+        页面下方直接嵌着连接日志，不显示「连接日志」按钮；「重试直连」（retry_button）和「生成日志包」
+        （bundle_button）不放进面板，由页面放到日志卡片标题行和页面右下角（按钮和逻辑仍归面板管）。
+        窗口里（embedded 为 False）这两个按钮和「连接日志」一起放在面板最下面一行。"""
         super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
@@ -266,7 +267,7 @@ class JoinRoomPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        # 标题行：（嵌入页面时）「加入好友房间」+ 当前状态
+        # 标题行：（嵌入页面时）「加入好友房间」+ 当前状态，右边是我的名字和「改名」
         header = QHBoxLayout()
         header.setSpacing(10)
         # 先挂到面板下再设可见：没有父控件的控件 setVisible(True) 会先当独立小窗口弹出来，启动时一闪而过
@@ -277,25 +278,20 @@ class JoinRoomPanel(QWidget):
         self.status_label = _label()
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
-        layout.addLayout(header)
-        self.intro_label = _label(muted=True)
-        layout.addWidget(self.intro_label)
-
         # 我的名字：房主的成员列表里显示（没设时用 Steam 昵称，读不到再用随机名字）
-        name_row = QHBoxLayout()
-        name_row.setSpacing(8)
-        self.name_title = _label(wrap=False)
+        self.name_title = _label(muted=True, wrap=False)
         self.name_label = _label(wrap=False)
         self.name_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
         self.name_source = _label(muted=True, wrap=False)
         self.name_button = dialogs.style_button(QPushButton(), "secondary")
         self.name_button.clicked.connect(self._rename_me)
-        name_row.addWidget(self.name_title)
-        name_row.addWidget(self.name_label)
-        name_row.addWidget(self.name_source)
-        name_row.addStretch(1)
-        name_row.addWidget(self.name_button)
-        layout.addLayout(name_row)
+        header.addWidget(self.name_title)
+        header.addWidget(self.name_label)
+        header.addWidget(self.name_source)
+        header.addWidget(self.name_button)
+        layout.addLayout(header)
+        self.intro_label = _label(muted=True)
+        layout.addWidget(self.intro_label)
 
         # 最近房间：连上过的房间按备注列出，选中后点「连接」/「切换」；最后一项是「新房间」（显示房间码输入行）
         self._rooms: list[dict] = recent_rooms.load(get_netbridge_recent_rooms())
@@ -308,16 +304,18 @@ class JoinRoomPanel(QWidget):
         self.room_combo = QComboBox()
         self.room_combo.setFont(theme.font("FONT_SIZE_BASE"))
         self.room_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.room_combo.setMinimumContentsLength(30)   # 备注 + 「月-日 时:分」放得下（中文字宽约两个字符）
+        self.room_combo.setMinimumContentsLength(26)   # 备注 + 「月-日 时:分」放得下（中文字宽约两个字符）
         self.room_combo.currentIndexChanged.connect(self._on_room_changed)
         self.rename_button = dialogs.style_button(QPushButton(), "secondary")
         self.rename_button.clicked.connect(self._rename_room)
         self.delete_button = dialogs.style_button(QPushButton(), "secondary")
         self.delete_button.clicked.connect(self._delete_room)
+        # 下拉框按内容定宽、不拉满整行：房间 [下拉框] [连接/断开] [改备注] [删除]，其余留空
         room_row.addWidget(self.room_label)
-        room_row.addWidget(self.room_combo, 1)
+        room_row.addWidget(self.room_combo)
         room_row.addWidget(self.rename_button)
         room_row.addWidget(self.delete_button)
+        room_row.addStretch(1)
         layout.addWidget(self.room_box)
 
         # 新房间：粘贴房间码 + 可选备注（连上后存进最近房间，之后在下拉框里按备注选，不再显示长长的房间码）
@@ -346,32 +344,36 @@ class JoinRoomPanel(QWidget):
 
         # 命令一行只在连接后显示：没连接时按钮点不了，空占一行。命令本身不显示（很长），只说一句已就绪，
         # 悬停看命令（密码打码），点「复制命令」复制完整的
+        # 左边两行字（进了哪个房间、房主的专服状态），右边「复制命令」和醒目的「启动游戏」
         self.command_box = Card(alpha=110, fill_key="CARD_BG", radius=10)
-        command_box = QVBoxLayout(self.command_box)
-        command_box.setContentsMargins(12, 6, 8, 6)
-        command_box.setSpacing(2)
-        command_row = QHBoxLayout()
-        command_box.addLayout(command_row)
+        command_row = QHBoxLayout(self.command_box)
+        command_row.setContentsMargins(14, 10, 10, 10)
+        command_row.setSpacing(8)
+        command_text = QVBoxLayout()
+        command_text.setSpacing(2)
         self.command_label = _label(wrap=False)
-        self.command_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
+        self.command_label.setFont(theme.font("FONT_SIZE_BASE", bold=True))
         self.command_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         # 第二行：房主的专服状态（没开服也能先连着等），按状态上色
         self.server_label = _label()
-        command_box.addWidget(self.server_label)
+        command_text.addWidget(self.command_label)
+        command_text.addWidget(self.server_label)
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
         self.copy_button.clicked.connect(self._copy_command)
-        # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示
-        self.launch_button = dialogs.style_button(QPushButton(), "secondary")
+        # WeGame 版不能经协议启动（只能由 WeGame 客户端拉起），只在 Steam 平台显示；连上后最常点的按钮，放大做主按钮
+        self.launch_button = dialogs.style_button(QPushButton(), "primary")
+        self.launch_button.setFont(theme.font("FONT_SIZE_MD", bold=True))
+        self.launch_button.setMinimumSize(136, 40)
         self.launch_button.clicked.connect(self._launch_game)
-        command_row.addWidget(self.command_label)
-        command_row.addStretch(1)                  # 命令没显示时按钮也保持原宽，靠右
-        # 走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试，刚关掉 VPN、网络刚恢复时更快）
-        self.retry_button = dialogs.style_button(QPushButton(), "secondary")
-        self.retry_button.clicked.connect(self._retry_direct)
-        command_row.addWidget(self.retry_button)
-        command_row.addWidget(self.copy_button)
-        command_row.addWidget(self.launch_button)
+        command_row.addLayout(command_text, 1)
+        command_row.addWidget(self.copy_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        command_row.addWidget(self.launch_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.command_box)
+        # 走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试，刚关掉 VPN、网络刚恢复时更快）。
+        # 放在连接日志旁边：嵌入页面时由页面放到日志卡片标题行，窗口里放在最下面一行
+        self.retry_button = dialogs.style_button(QPushButton(self), "secondary")
+        self.retry_button.hide()
+        self.retry_button.clicked.connect(self._retry_direct)
 
         # 房间成员：按房主发来的名单显示（房主、各位好友和自己），连上后才显示
         self.members = RoomMembersView(self, rename=False)
@@ -380,15 +382,16 @@ class JoinRoomPanel(QWidget):
 
         bottom_row = QHBoxLayout()
         self.keep_label = _label(muted=True)      # 「连接在后台保持」：连上后才显示
-        self.copy_log_button = dialogs.style_button(QPushButton(), "secondary")
+        self.copy_log_button = dialogs.style_button(QPushButton(self), "secondary")
         self.copy_log_button.clicked.connect(self._open_log)
-        self.bundle_button = dialogs.style_button(QPushButton(), "secondary")
+        self.bundle_button = dialogs.style_button(QPushButton(self), "secondary")
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
         bottom_row.addWidget(self.keep_label, 1)
         # 伸缩系数 0：「连接在后台保持」显示时它占满，隐藏（没连接）时由这里占位，按钮不被拉满整行
         bottom_row.addStretch(0)
         if not embedded:
+            bottom_row.addWidget(self.retry_button)
             bottom_row.addWidget(self.copy_log_button)
             bottom_row.addWidget(self.bundle_button)
         else:
@@ -424,7 +427,12 @@ class JoinRoomPanel(QWidget):
         self._refresh()
 
     def showEvent(self, event) -> None:
-        self.launch_button.setVisible(bool(self._is_steam()))   # 平台可能在别的页签切换过
+        steam = bool(self._is_steam())                # 平台可能在别的页签切换过
+        self.launch_button.setVisible(steam)
+        # 没有「启动游戏」（WeGame）时「复制命令」就是主操作
+        variant = "secondary" if steam else "primary"
+        if self.copy_button.property("variant") != variant:
+            dialogs.style_button(self.copy_button, variant)
         super().showEvent(event)
 
     # ---- 操作 ----
@@ -517,9 +525,11 @@ class JoinRoomPanel(QWidget):
         self.rename_button.setVisible(not new_room)
         self.delete_button.setVisible(not new_room)
         self.code_box.setVisible(new_room)
-        row = self._code_row if new_room else self._room_row
         if self.connect_button.parentWidget() is not (self.code_box if new_room else self.room_box):
-            row.addWidget(self.connect_button)
+            if new_room:
+                self._code_row.addWidget(self.connect_button)
+            else:                                    # 紧跟下拉框，在「改备注」「删除」前面
+                self._room_row.insertWidget(self._room_row.indexOf(self.room_combo) + 1, self.connect_button)
         if new_room and has_rooms and self.isVisible():
             self.code_edit.setFocus()
         self._show_error("")
@@ -601,7 +611,7 @@ class JoinRoomPanel(QWidget):
 
     def _open_log(self) -> None:
         open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,
-                        self.log_headline, self.log_status_lines)
+                        self.log_headline, self.log_status)
 
     def log_headline(self) -> tuple[str, str | None]:
         """连接日志窗口最上面的大字：当前连接（直连 / 中继 / 连不上），沿用面板上的状态文字。"""
@@ -616,8 +626,28 @@ class JoinRoomPanel(QWidget):
             return text, TAG_DOWN
         return text, path_tag(status.get("path"))
 
+    def log_status(self) -> tuple[list, list[str]]:
+        """连接日志的（概要小标签, 详细状态行）。概要只在连上房主后显示：路径、延迟、直连通道、切换次数、流量、时长。"""
+        session, status = self.session, self.session.status or {}
+        chips = []
+        if session.running and session.joined and status:
+            direct = status.get("path") == path_state.DIRECT
+            elapsed = int(time.monotonic() - session.started_at)
+            ready = bool(status.get("direct_ready"))
+            chips = [
+                chip(t("netlog.chip_path"), t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+                     "SUCCESS" if direct else "BANNER_TEXT"),
+                chip(t("netlog.chip_rtt"), fmt_ms(status.get("direct_rtt_ms" if direct else "relay_rtt_ms"))),
+                chip(t("netlog.chip_direct"), t("netlog.chip_ready" if ready else "netlog.chip_none"),
+                     None if ready else "BANNER_TEXT"),
+                chip(t("netlog.chip_switches"), str(status.get("switches", 0))),
+                chip(t("netlog.chip_traffic"), f"{round((status.get('relay_bytes') or 0) / 1024)} KB"),
+                chip(t("netlog.chip_elapsed"), f"{elapsed // 60}:{elapsed % 60:02d}"),
+            ]
+        return chips, self.log_status_lines()
+
     def log_status_lines(self) -> list[str]:
-        """连接日志窗口顶部的详细状态（每秒取一次）；不含房间码、服务器密码和中继节点地址。"""
+        """连接日志的详细状态行（勾选「显示详细日志」时显示）；不含房间码、服务器密码和中继节点地址。"""
         session, status = self.session, self.session.status or {}
         lines = []
         info = session.connect_info()
