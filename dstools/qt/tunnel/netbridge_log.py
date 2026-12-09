@@ -1,13 +1,11 @@
-"""好友直连「连接日志」：内存日志缓冲和实时查看窗口（房主侧、玩家侧共用）。
+"""好友直连「连接日志」：内存日志缓冲和实时查看控件（房主侧、玩家侧共用）。
 
 - LogBuffer：线程安全的定长日志，引擎线程写、界面线程按"已看过几行"增量取。每行可带标记
   （直连 / 中继 / 断开），连上、切换路径、断开时写一行醒目的标记行，窗口里按标记上色加粗；
   标记为「明细」（frpc 的普通输出、引擎的英文调试行）的行默认折叠，勾选「显示详细日志」才显示。
-- ConnectionLogView：标题行（可选标题、调用方的按钮、「显示详细日志」），当前连接大字（只在窗口里），
+- ConnectionLogView：标题行（可选标题、调用方的按钮、「显示详细日志」），当前连接大字（可省略），
   一行概要小标签（路径、延迟、流量等），勾选「显示详细日志」时再列出完整状态行，下面是实时追加的日志；
   显示时每 0.5 秒刷新。客户端模式页面、「好友直连」页直接嵌入。
-- ConnectionLogDialog：装着 ConnectionLogView 的非模态窗口，
-  关掉窗口不影响连接。
 """
 
 import threading
@@ -17,7 +15,7 @@ from html import escape
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 from dstools.features.netbridge import path_state
 from dstools.i18n import t
@@ -141,7 +139,7 @@ class _Chip(QLabel):
 class ConnectionLogView(QWidget):
     """连接日志内容：标题行、当前连接大字（可省略）、概要小标签、详细状态（勾选时）、实时日志。
     只在显示时刷新（每 0.5 秒），切走页签、最小化到托盘时不空转。
-    窗口（ConnectionLogDialog）和「好友直连」页、客户端模式页面都用它。
+    「好友直连」页（房主、加入好友房间两个子页签）和客户端模式页面都用它。
 
     日志同开服控制台一样优先显示末尾：在底部时跟随新行，往上翻看时不动，翻回底部恢复跟随；
     内容或布局变化（首次显示、窗口拉高）时只要在跟随就贴到最后一行，每次重新显示都回到末尾。
@@ -150,7 +148,7 @@ class ConnectionLogView(QWidget):
     (当前连接一行文字, 标记或 None)，为 None 时不显示这一行（页面上已有状态行），
     status() 返回 (概要小标签列表（chip() 的结果）, 详细状态行列表)：概要一直显示，详细状态只在勾选
     「显示详细日志」时显示（好友多时一人一行，平时不占地方）。
-    title：标题行左侧的标题（窗口里为 None，标题在窗口标题栏）；actions：标题行右侧调用方的按钮（如「重试直连」）。"""
+    title：标题行左侧的标题（None 时不显示）；actions：标题行右侧调用方的按钮（如「重试直连」）。"""
 
     def __init__(self, buffer, headline, status, min_log_height: int = 260, title: str | None = None,
                  actions=(), parent=None):
@@ -306,33 +304,3 @@ class ConnectionLogView(QWidget):
         if not self.view.document().isEmpty():
             cursor.insertBlock(QTextBlockFormat(), fmt)
         cursor.insertText(line, fmt)
-
-
-class ConnectionLogDialog(dialogs.Dialog):
-    """连接日志窗口：非模态，关掉即销毁，不影响连接。"""
-
-    def __init__(self, parent, title: str, buffer, headline, status):
-        super().__init__(parent, title, "lg")
-        self.setModal(False)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.log_view = ConnectionLogView(buffer, headline, status)
-        self.body.addWidget(self.log_view, 1)
-        close = QPushButton(t("dlg.close_btn"))
-        close.clicked.connect(self.close)
-        self.add_footer(right=[close])
-        dialogs.fit_to_screen(self, dialogs.DIALOG_WIDTHS["lg"], 560)
-
-
-def open_log_dialog(owner, attr: str, title: str, buffer, headline, status) -> None:
-    """打开（已开着时切到前台）owner 上记在 attr 的日志窗口。"""
-    dialog = getattr(owner, attr, None)
-    try:
-        if dialog is not None and dialog.isVisible():
-            dialog.raise_()
-            dialog.activateWindow()
-            return
-    except RuntimeError:                          # 窗口关闭后 C++ 对象已删除
-        pass
-    dialog = ConnectionLogDialog(owner.window(), title, buffer, headline, status)
-    setattr(owner, attr, dialog)
-    dialog.show()

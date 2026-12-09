@@ -1,13 +1,12 @@
-"""好友直连玩家侧：「加入好友房间」。客户端模式是唯一页面；完整模式在「好友直连」页签点「加入好友房间…」
-打开 JoinRoomDialog（同一个面板，关掉窗口连接照常保持）。
+"""好友直连玩家侧：「加入好友房间」。客户端模式是唯一页面；完整模式是「好友直连」页签里的
+「加入好友房间」子页签（同一个 JoinRoomView，切走子页签、页签连接照常保持）。
 
 - PlayerSession：在后台线程跑 engine.PlayerBridge，状态经 post_to_ui 交回界面线程；
   切页签、关主窗口到托盘时连接照常保持，点「断开」或退出 DSTCamp 时才停。
 - JoinRoomPanel：粘贴房间码 → 连接 → 显示直连/中继与延迟 → 复制 c_connect 命令 / 启动游戏；
-  「连接日志」打开实时日志窗口（详细状态 + 桥接日志）；
   「生成日志包」打包本机客户端日志、好友直连日志和崩溃记录，复制到剪贴板直接发群。
   不依赖存档、专服，没装专服也能用。
-- JoinRoomDialog：完整模式的非模态窗口，只建一次，关闭只是隐藏。
+- JoinRoomView：面板卡片 + 连接日志卡片（概要小标签 + 实时日志），两处页面共用。
 
 本机监听地址固定用 127.0.0.2：玩家自己开着专服时世界端口已被占（专服绑 0.0.0.0、没有独占绑定，
 桥接绑 127.0.0.1 时未必报错，却可能抢走发给本机专服的包）；127.0.0.2 与专服共存、进服和下洞穴已实测可行。
@@ -28,11 +27,11 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, LogBuffer, chip, fmt_ms,
-                                             log_path_name,
-                                             open_log_dialog, path_tag, trying_notice_due, trying_text)
+from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, ConnectionLogView,
+                                             LogBuffer, chip, fmt_ms, log_path_name, path_tag, trying_notice_due,
+                                             trying_text)
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
-from dstools.qt.widgets import Card
+from dstools.qt.widgets import Card, section_card
 from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_my_name, set_netbridge_recent_rooms
 from dstools.shared.frpc_log import append_player_bridge_log
 
@@ -253,13 +252,11 @@ def _label(muted: bool = False, wrap: bool = True) -> QLabel:
 
 
 class JoinRoomPanel(QWidget):
-    """「加入好友房间」面板（客户端模式页面、完整模式的 JoinRoomDialog 共用）。只负责显示和操作 PlayerSession，切页签不断开连接。"""
+    """「加入好友房间」面板（放在 JoinRoomView 里）。只负责显示和操作 PlayerSession，切页签不断开连接。"""
 
-    def __init__(self, session: PlayerSession, is_steam=lambda: True, embedded: bool = False, parent=None):
-        """embedded 为 True（客户端模式页面）时：标题「加入好友房间」与状态同一行显示在面板里；
-        页面下方直接嵌着连接日志，不显示「连接日志」按钮；「重试直连」（retry_button）和「生成日志包」
-        （bundle_button）不放进面板，由页面放到日志卡片标题行和页面右下角（按钮和逻辑仍归面板管）。
-        窗口里（embedded 为 False）这两个按钮和「连接日志」一起放在面板最下面一行。"""
+    def __init__(self, session: PlayerSession, is_steam=lambda: True, parent=None):
+        """标题「加入好友房间」与状态同一行；「重试直连」（retry_button）和「生成日志包」（bundle_button）
+        不放进面板，由 JoinRoomView 放到日志卡片标题行、由页面放到右下角（按钮和逻辑仍归面板管）。"""
         super().__init__(parent)
         self.session = session
         self._is_steam = is_steam
@@ -267,14 +264,12 @@ class JoinRoomPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        # 标题行：（嵌入页面时）「加入好友房间」+ 当前状态，右边是我的名字和「改名」
+        # 标题行：「加入好友房间」+ 当前状态，右边是我的名字和「改名」
         header = QHBoxLayout()
         header.setSpacing(10)
-        # 先挂到面板下再设可见：没有父控件的控件 setVisible(True) 会先当独立小窗口弹出来，启动时一闪而过
         self.heading = QLabel(self)
         self.heading.setProperty("heading", True)
         self.heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
-        self.heading.setVisible(embedded)
         self.status_label = _label()
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
@@ -370,7 +365,7 @@ class JoinRoomPanel(QWidget):
         command_row.addWidget(self.launch_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.command_box)
         # 走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试，刚关掉 VPN、网络刚恢复时更快）。
-        # 放在连接日志旁边：嵌入页面时由页面放到日志卡片标题行，窗口里放在最下面一行
+        # 放在连接日志旁边：由 JoinRoomView 放到日志卡片标题行
         self.retry_button = dialogs.style_button(QPushButton(self), "secondary")
         self.retry_button.hide()
         self.retry_button.clicked.connect(self._retry_direct)
@@ -380,23 +375,12 @@ class JoinRoomPanel(QWidget):
         self.members.hide()
         layout.addWidget(self.members)
 
-        bottom_row = QHBoxLayout()
         self.keep_label = _label(muted=True)      # 「连接在后台保持」：连上后才显示
-        self.copy_log_button = dialogs.style_button(QPushButton(self), "secondary")
-        self.copy_log_button.clicked.connect(self._open_log)
+        layout.addWidget(self.keep_label)
+        # 「生成日志包」由页面放到右下角
         self.bundle_button = dialogs.style_button(QPushButton(self), "secondary")
         self.bundle_button.clicked.connect(self._make_bundle)
         self._bundle_busy = False
-        bottom_row.addWidget(self.keep_label, 1)
-        # 伸缩系数 0：「连接在后台保持」显示时它占满，隐藏（没连接）时由这里占位，按钮不被拉满整行
-        bottom_row.addStretch(0)
-        if not embedded:
-            bottom_row.addWidget(self.retry_button)
-            bottom_row.addWidget(self.copy_log_button)
-            bottom_row.addWidget(self.bundle_button)
-        else:
-            self.copy_log_button.hide()
-        layout.addLayout(bottom_row)
 
         session.changed.connect(self._refresh)
         session.renamed.connect(self._show_my_name)
@@ -421,7 +405,6 @@ class JoinRoomPanel(QWidget):
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.keep_label.setText(t("netjoin.keep_hint"))
-        self.copy_log_button.setText(t("netjoin.copy_log_btn"))
         self.bundle_button.setText(t("netjoin.bundle_busy" if self._bundle_busy else "netjoin.bundle_btn"))
         self.bundle_button.setToolTip(t("netjoin.bundle_tip"))
         self._refresh()
@@ -608,23 +591,6 @@ class JoinRoomPanel(QWidget):
             return
         self._show_error("")
         dialogs.show_toast(self.window(), t("netjoin.launch_sent"))
-
-    def _open_log(self) -> None:
-        open_log_dialog(self, "_log_dialog", t("netlog.player_title"), lambda: self.session.log,
-                        self.log_headline, self.log_status)
-
-    def log_headline(self) -> tuple[str, str | None]:
-        """连接日志窗口最上面的大字：当前连接（直连 / 中继 / 连不上），沿用面板上的状态文字。"""
-        session, status = self.session, self.session.status or {}
-        text = t("netlog.headline", state=self.status_label.text() or t("netjoin.status_idle"))
-        if not session.running:
-            return text, None
-        if not session.joined:
-            late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
-            return text, TAG_DOWN if late else None
-        if status.get("listen_errors"):
-            return text, TAG_DOWN
-        return text, path_tag(status.get("path"))
 
     def log_status(self) -> tuple[list, list[str]]:
         """连接日志的（概要小标签, 详细状态行）。概要只在连上房主后显示：路径、延迟、直连通道、切换次数、流量、时长。"""
@@ -860,20 +826,27 @@ class TextInputDialog(dialogs.Dialog):
         self.accept()
 
 
-class JoinRoomDialog(dialogs.Dialog):
-    """完整模式的「加入好友房间」窗口：非模态，不挡开服等操作；关掉只是隐藏，连接在 PlayerSession 里照常保持。"""
+class JoinRoomView(QWidget):
+    """「加入好友房间」整块：上面是面板卡片，下面是占满剩余空间的连接日志卡片（标题行右边是「重试直连」）。
+    客户端模式页面和完整模式「好友直连」页的「加入好友房间」子页签共用；「生成日志包」（panel.bundle_button）
+    由页面放到右下角。"""
 
-    def __init__(self, parent, session: PlayerSession, is_steam):
-        super().__init__(parent, t("netjoin.title"), "md")
-        self.setModal(False)
+    def __init__(self, session: PlayerSession, is_steam, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        join_card, join_layout = section_card()          # 标题在面板的标题行里（与状态同一行）
         self.panel = JoinRoomPanel(session, is_steam)
-        self.body.addWidget(self.panel)
-        self._close = QPushButton(t("dlg.close_btn"))
-        self._close.setAutoDefault(False)          # 输入框回车是「连接」，不能顺带关窗口
-        self._close.clicked.connect(self.close)
-        self.add_footer(right=[self._close])
+        join_layout.addWidget(self.panel)
+        layout.addWidget(join_card)
+        # 当前连接已在面板的状态行，日志卡片不再重复大字，只放概要小标签和日志
+        log_card, log_layout = section_card()
+        self.log_view = ConnectionLogView(lambda: session.log, None, self.panel.log_status, min_log_height=140,
+                                          title=t("netlog.card_title"), actions=[self.panel.retry_button])
+        log_layout.addWidget(self.log_view, 1)
+        layout.addWidget(log_card, 1)
 
     def retranslate(self) -> None:
-        self.setWindowTitle(t("netjoin.title"))
-        self._close.setText(t("dlg.close_btn"))
+        self.log_view.title_label.setText(t("netlog.card_title"))
         self.panel.retranslate()
