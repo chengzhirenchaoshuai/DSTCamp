@@ -31,7 +31,7 @@ from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, chip, fmt_ms
+from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, chip, fmt_bytes, fmt_ms
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.qt.widgets import section_card
@@ -45,6 +45,7 @@ _SAMPLE_NODE_NAME = "测" * 9                # 常见节点名（如「[BETA]济
 _CONTROL_PADDING = 44                        # 文字以外的边距、下拉箭头（逻辑像素）
 # 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
 _OVERVIEW_TTL_S = 60
+_LOW_TRAFFIC = 1024 ** 3                    # 牵线隧道账号剩余流量低于 1 GB 时在房间卡片上提醒
 
 
 def _selfhost_used_ports() -> frozenset:
@@ -240,6 +241,12 @@ class HostPanel(QWidget):
 
         run_async(work, done, lambda _exc: None)
 
+    def _traffic_left(self) -> int | None:
+        """当前牵线隧道所在账号的剩余流量（字节）；自建节点、还没查到或查询失败时为 None。"""
+        settings = self._settings()
+        provider = settings.get("provider") if settings else None
+        return (self._overview.get(provider) or {}).get("traffic_left") if provider else None
+
     def _quota_text(self, provider: str, current: bool) -> str:
         status = self._overview.get(provider)
         if status is None:
@@ -304,10 +311,16 @@ class HostPanel(QWidget):
     def _show_members(self, enabled: bool, status: dict) -> None:
         state = status.get("state")
         self.hint_label.setText(t("netbridge.hint") if enabled else t("netroom.intro_off"))
-        no_ipv6 = state == "running" and not status.get("direct_ready")
-        self.ipv6_label.setVisible(no_ipv6)
-        if no_ipv6:
-            self.ipv6_label.setText(t("netroom.no_ipv6"))
+        # 琥珀色提醒（可能几条）：本机没有公网 IPv6、牵线隧道剩余流量不多
+        warnings = []
+        if state == "running" and not status.get("direct_ready"):
+            warnings.append(t("netroom.no_ipv6"))
+        left = self._traffic_left() if enabled else None
+        if left is not None and left < _LOW_TRAFFIC:
+            warnings.append(t("netroom.low_traffic", size=fmt_bytes(left)))
+        self.ipv6_label.setVisible(bool(warnings))
+        if warnings:
+            self.ipv6_label.setText("\n".join(warnings))
             self.ipv6_label.setStyleSheet(f"color: {theme.hex('BANNER_TEXT')};")   # 每次刷新重设，跟随主题切换
         self.members.setVisible(enabled)
         if not enabled:
@@ -462,6 +475,8 @@ class HostPanel(QWidget):
         lines = [t(f"netbridge.desc_{selected}")] if selected else [t("netbridge.desc_none")]
         if status and not status.get("ready") and status.get("reason") and status.get("used") is not None:
             lines.append(status["reason"])
+        if status.get("traffic_left") is not None:   # 好友走中继的流量从这里扣
+            lines.append(t("netbridge.traffic_left", size=fmt_bytes(status["traffic_left"])))
         # 查询中也显示（不然查完才冒出来，后面的按钮跟着跳）；没登录 / 没 Token 时隐藏
         node_name = status.get("node_name")
         if not status:

@@ -35,6 +35,15 @@ def fmt_ms(value) -> str:
     return f"{value} ms" if value is not None else "--"
 
 
+def fmt_bytes(value: int) -> str:
+    """流量显示：KB / MB / GB（1024 进制，与樱花、Lolia 控制台一致）。"""
+    kb = value / 1024
+    if kb < 1024:
+        return f"{kb:.0f} KB"
+    mb = kb / 1024
+    return f"{mb:.0f} MB" if mb < 1024 else f"{mb / 1024:.2f} GB"
+
+
 # 走中继、仍在尝试直连时，在这些时刻（秒）往日志里写一行提示，之后每 10 分钟一次（不刷屏，又看得出没放弃）
 _TRYING_NOTICES = (60, 120, 300, 600)
 _TRYING_NOTICE_EVERY = 600

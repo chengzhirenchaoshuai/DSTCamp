@@ -32,14 +32,17 @@ from dstools.models import Platform
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
-from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DOWN, TAG_RELAY, LogBuffer, log_path_name, path_tag,
-                                             trying_notice_due, trying_text)
+from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_bytes, log_path_name,
+                                             path_tag, trying_notice_due, trying_text)
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
 
 _TICK_MS = 1000
 _FRPC_RETRY_SECONDS = 30      # 桥接 frpc 意外退出后多久自动重试（无人值守，不等用户处理）
 _LOG_SOURCE = "好友直连"
+# 某个好友这次连接走中继用掉的流量到这些值（字节）时提醒一次，之后每多 1 GB 再提醒（流量算在牵线隧道账号上）
+_RELAY_TRAFFIC_NOTICES = (200 * 1024 ** 2, 1024 ** 3)
+_RELAY_TRAFFIC_EVERY = 1024 ** 3
 # 樱花 frpc 的"世界名"：只用于它的日志行标注（日志里显示为"樱花 好友直连"）
 _SAKURA_SHARD = "好友直连"
 # 日志里的隧道名（日志统一中文，不随界面语言变）
@@ -64,6 +67,7 @@ class _Run:
         self.paths: dict[str, str] = {}  # 好友 ID -> 上一次快照里的路径，变了就在连接日志里写标记行
         self.trying_steps: dict[str, int] = {}   # 好友 ID -> 「仍在尝试直连」已提示几次
         self.relay_noted: set[str] = set()       # 已写过「只能走中继」原因的好友 ID（"*" 表示本机没有 IPv6）
+        self.traffic_steps: dict[str, int] = {}  # 好友 ID -> 中继流量已提醒几次
         self.names: dict[str, str] = {}          # 好友 ID -> 名字（断开那一刻快照里已没有它，日志要用记下的）
 
 
@@ -324,10 +328,29 @@ class NetbridgeHost(QObject):
             run.names.pop(pid, None)
             run.trying_steps.pop(pid, None)
             run.relay_noted.discard(pid)
+            run.traffic_steps.pop(pid, None)
         run.paths = paths
         for player in players:
             if player.get("path") == path_state.RELAY:
                 self._note_relay_progress(run, snap, player)
+            self._note_relay_traffic(run, player)
+
+    def _note_relay_traffic(self, run: _Run, player: dict) -> None:
+        """好友走中继的流量算在牵线隧道账号上：这次连接用到 200 MB、1 GB、之后每多 1 GB 时，日志写一行提醒，
+        窗口不在前台时发托盘通知，建议好友开启 IPv6 直连。"""
+        pid = player["id"]
+        step = run.traffic_steps.get(pid, 0)
+        if step < len(_RELAY_TRAFFIC_NOTICES):
+            due = _RELAY_TRAFFIC_NOTICES[step]
+        else:
+            due = _RELAY_TRAFFIC_NOTICES[-1] + (step - len(_RELAY_TRAFFIC_NOTICES) + 1) * _RELAY_TRAFFIC_EVERY
+        used = player.get("relay_bytes") or 0
+        if used < due:
+            return
+        run.traffic_steps[pid] = step + 1
+        self._mark(run.cluster, f"好友 {_who(run, pid)} 这次走中继已用 {fmt_bytes(used)} 流量（算在你的牵线隧道账号上）；"
+                                f"好友开启 IPv6 后可以直连，不再消耗流量", TAG_RELAY)
+        self.notify.emit(t("netbridge.tray_relay_traffic", who=run.names.get(pid) or pid, size=fmt_bytes(used)))
 
     def _note_relay_progress(self, run: _Run, snap: dict, player: dict) -> None:
         """好友走中继时让日志看得出在干什么：只能走中继就写一次原因，否则隔一段时间提示仍在尝试直连。"""

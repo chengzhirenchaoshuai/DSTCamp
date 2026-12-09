@@ -227,7 +227,8 @@ def provider_status(provider: str, cluster=None, tunnel=None) -> dict:
     """（工作线程）一种隧道在当前账号/服务器上的情况，供"牵线隧道"下拉框显示：
     {"ready": 能否直接开启, "reason": 不能时的原因, "used"/"max": 已用/上限条数（自建节点 max 为 None，
     used 是已分配的端口数）, "node_id"/"node_name": 这个存档牵线隧道的节点——给了 tunnel（桥接隧道名或 ID）且
-    找得到时是它实际所在的节点，否则是 bridge_node_id() 选的节点}。查询失败时 ready 为 False、reason 为错误。"""
+    找得到时是它实际所在的节点，否则是 bridge_node_id() 选的节点, "traffic_left": 账号剩余流量（字节；自建节点
+    没有额度为 None）}。查询失败时 ready 为 False、reason 为错误。"""
     try:
         if provider == PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
@@ -238,7 +239,8 @@ def provider_status(provider: str, cluster=None, tunnel=None) -> dict:
             node = next((n for n in nodes if str(n.get("id")) == str(node_id)), None)
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("max_tunnel_count") or 0),
-                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else "")}
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
+                    "traffic_left": lolia_api.available_traffic(user)}
         if provider == PROVIDER_SAKURA:
             token = app_settings.get_sakura_token()
             if not token:
@@ -249,13 +251,23 @@ def provider_status(provider: str, cluster=None, tunnel=None) -> dict:
             node = sakura_api.list_nodes(token).get(str(node_id)) if node_id is not None else None
             return {"ready": node_id is not None, "reason": "" if node_id is not None else t("netbridge.reason_no_node"),
                     "used": len(tunnels), "max": int(user.get("tunnels") or _SAKURA_FALLBACK_MAX_TUNNELS),
-                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else "")}
+                    "node_id": node_id, "node_name": (node or {}).get("name") or (str(node_id) if node_id else ""),
+                    "traffic_left": _sakura_traffic_left(user)}
         if not app_settings.get_selfhost_frp_server():
             return {"ready": False, "reason": t("netbridge.reason_not_configured")}
         return {"ready": True, "reason": "", "used": len(app_settings.get_all_selfhost_frp_ports()), "max": None,
-                "node_id": None, "node_name": ""}
+                "node_id": None, "node_name": "", "traffic_left": None}
     except Exception as exc:                      # 网络、接口错误都只影响显示，原样给出原因
         return {"ready": False, "reason": str(exc) or type(exc).__name__}
+
+
+def _sakura_traffic_left(user: dict) -> int | None:
+    """樱花账号剩余流量（字节）：用户信息的 traffic 是 [今日已用, 总剩余]；格式不对时为 None（不提醒）。"""
+    traffic = user.get("traffic")
+    try:
+        return int(traffic[1])
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def lolia_node_options() -> tuple[dict, bool]:
