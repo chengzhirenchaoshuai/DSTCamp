@@ -587,7 +587,7 @@ class HostPanel(QWidget):
 
     def _on_config_saved(self, cluster) -> None:
         self._codes.pop(str(cluster.path), None)        # 服务器密码、端口可能变了
-        self._room_names.pop(str(cluster.path), None)   # 服务器名可能改了（好友那边开服时才更新）
+        self._room_names.pop(str(cluster.path), None)   # 服务器名可能改了（NetbridgeHost 会立即同步给在线好友）
         self.refresh()
 
     # ---- 选择隧道类型 ----

@@ -68,7 +68,7 @@ class _Run:
         self.trying_steps: dict[str, int] = {}   # 好友 ID -> 「仍在尝试直连」已提示几次
         self.relay_noted: set[str] = set()       # 已写过「只能走中继」原因的好友 ID（"*" 表示本机没有 IPv6）
         self.traffic_steps: dict[str, int] = {}  # 好友 ID -> 中继流量已提醒几次
-        self.synced: tuple | None = None          # 上次核对过的（服务器密码, 世界端口），同样的变化不重复处理
+        self.synced: tuple | None = None          # 上次核对过的（服务器密码, 世界端口, 房间名），同样的变化不重复处理
         self.names: dict[str, str] = {}          # 好友 ID -> 名字（断开那一刻快照里已没有它，日志要用记下的）
 
 
@@ -154,22 +154,26 @@ class NetbridgeHost(QObject):
             self._sync_config(run)
 
     def _sync_config(self, run: _Run) -> None:
-        """开着房间时看服务器密码、世界端口（改了端口、添加或删除了世界）变没变。
-        专服没在运行就立即发给在线好友（他们的进服命令、本机监听跟着更新，界面上会提醒）；
+        """开着房间时看服务器密码、世界端口（改了端口、添加或删除了世界）、房间名变没变。
+        密码、端口：专服没在运行就立即发给在线好友（他们的进服命令、本机监听跟着更新，界面上会提醒）；
         正在运行的专服还在用旧的（游戏只在启动时读 cluster.ini / server.ini），等重启、主世界加载完成时
-        再发（见 _watch_server），房主日志里说明一句。同样的变化只处理一次（按 F5 重新扫描不会反复写日志）。"""
+        再发（见 _watch_server），房主日志里说明一句。房间名只是好友界面上显示的名字，随时立即发、不提醒好友。
+        同样的变化只处理一次（按 F5 重新扫描不会反复写日志）。"""
         if run.bridge is None:
             return
         key = str(run.cluster.path)
         password = host_setup.server_password(run.cluster)
         ports = host_setup.world_ports(run.cluster)      # 现扫存档目录，删除、添加世界后也是最新的
-        if (password, ports) == run.synced:
+        room = host_setup.room_name(run.cluster)
+        if (password, ports, room) == run.synced:
             return
-        # 只读引擎线程整体赋值的字符串 / 元组，不会读到一半
+        run.synced = (password, ports, room)
+        if room != run.bridge.room:                      # 只读引擎线程整体赋值的字符串 / 元组，不会读到一半
+            run.bridge.set_room_info(room, self.host_name()[0])
+            self._note(run.cluster, f"房间名改为「{room}」，已同步给在线好友")
         changes = [name for name, changed in (("服务器密码", password != run.bridge.password),
                                               ("世界端口", bool(ports) and ports != run.bridge.world_ports))
                    if changed]
-        run.synced = (password, ports)
         if not changes:
             return
         what = "、".join(changes)
@@ -178,7 +182,6 @@ class NetbridgeHost(QObject):
             return
         run.bridge.set_password(password)
         run.bridge.set_world_ports(ports)
-        run.bridge.set_room_info(host_setup.room_name(run.cluster), self.host_name()[0])
         self._note(run.cluster, f"{what}改了，已发给在线好友（他们的进服命令会自动更新）")
 
     def log_buffer(self, cluster) -> LogBuffer | None:

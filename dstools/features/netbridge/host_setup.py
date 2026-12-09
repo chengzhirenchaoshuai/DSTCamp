@@ -327,13 +327,15 @@ def delete_lolia_bridge(cluster, tunnel_name: str | None, keep_config: bool = Fa
 
 def world_ports(cluster) -> tuple[int, ...]:
     """各世界的 server_port（主世界在前）：玩家本地要按同号端口监听，下洞穴时客户端按它重连。
-    现扫存档目录而不用 cluster.shards：存档对象是扫描时建的，开着房间时加了洞穴，旧对象里没有新世界。"""
-    ports = []
-    shards = sorted(list_shards(Path(cluster.path)), key=lambda path: path.name != "Master")
-    for shard_path in shards:
+    现扫存档目录而不用 cluster.shards：存档对象是扫描时建的，开着房间时加了洞穴，旧对象里没有新世界。
+    主世界以外按端口号排序（不按文件夹名）：只有「主世界在前」有意义（进服命令连主世界），改世界文件夹名时
+    端口列表不变，不会被当成端口改了去打扰好友。"""
+    master, others = [], []
+    for shard_path in list_shards(Path(cluster.path)):
         port = get_shard_option(load_shard_config(shard_path), "NETWORK", "server_port")
-        if port and int(port) not in ports:
-            ports.append(int(port))
+        if port:
+            (master if shard_path.name == "Master" else others).append(int(port))
+    ports = master[:1] + sorted(set(others) - set(master[:1]))
     return tuple(ports)
 
 
