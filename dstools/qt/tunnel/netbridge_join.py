@@ -13,14 +13,17 @@
 """
 
 import os
+import string
 import threading
 import time
+from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
+from dstools.features.mod.legacy_v1 import is_dst_client_running
 from dstools.features.netbridge import identity, path_state, protocol, recent_rooms, room_code
 from dstools.features.netbridge.engine import PlayerBridge
 from dstools.i18n import t
@@ -53,6 +56,21 @@ def connect_command(world_ports, password: str, listen_ip: str = LISTEN_IP, hide
         password = "***" if hide_password else password.replace("\\", "\\\\").replace('"', '\\"')
         return f'c_connect("{listen_ip}", {port}, "{password}")'
     return f'c_connect("{listen_ip}", {port})'
+
+
+# 能直接放进游戏启动参数的密码字符：参数按空格拆开，以 + 开头的会被当成新参数；只收链接里不用编码的字符，
+# 生成的链接与真机验证过的形式一致（只有空格编码成 %20），其它字符经 Steam 链接传递没有核实过，改用复制进服命令
+_SAFE_ARG_CHARS = frozenset(string.ascii_letters + string.digits + "_-.~")
+
+
+def direct_join_url(world_ports, password: str, listen_ip: str = LISTEN_IP) -> str | None:
+    """让 Steam 启动游戏并直接进服的链接：游戏认 ``+connect IP:端口 +password 密码`` 启动参数，启动后直连
+    （2026-12-09 真机：client_log 里 OnDirectJoinRequested、DirectConnect Ping 到给定地址）。Steam 每次都会弹
+    「用自定义参数启动游戏」确认框，点「继续」才启动。密码含不安全字符时返回 None（调用方改用复制命令）。"""
+    if password and not set(password) <= _SAFE_ARG_CHARS:
+        return None
+    args = f"+connect {listen_ip}:{world_ports[0]}" + (f" +password {password}" if password else "")
+    return f"steam://run/{CLIENT_APP_ID}//{quote(args, safe='+:')}/"
 
 
 class PlayerSession(QObject):
@@ -466,7 +484,6 @@ class JoinRoomPanel(QWidget):
         self.alias_edit.setToolTip(t("netjoin.alias_tip"))
         self._rebuild_rooms(self.room_combo.currentIndex())   # 「新房间」一项和时间文字随语言变
         self.copy_button.setText(t("netjoin.copy_btn"))
-        self.launch_button.setText(t("netjoin.launch_btn"))
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.keep_label.setText(t("netjoin.keep_hint"))
@@ -655,15 +672,37 @@ class JoinRoomPanel(QWidget):
             dialogs.show_toast(self.window(), t("netjoin.command_changed_toast", what=self.session.command_notice_what()),
                                ms=3200)
 
+    def _can_direct_join(self) -> bool:
+        """连上房主、房主服务器已开启：「启动游戏」变成「启动游戏并进服」。"""
+        return bool(self.session.connect_info()) and (self.session.roster or {}).get("server") == protocol.SERVER_READY
+
     def _launch_game(self) -> None:
+        info = self.session.connect_info()
+        url, toast = f"steam://rungameid/{CLIENT_APP_ID}", t("netjoin.launch_sent")
+        if info is not None and self._can_direct_join():
+            # 进服命令先复制一份备用（Steam 确认框点了取消、或启动参数没生效时还能粘贴）
+            QGuiApplication.clipboard().setText(connect_command(*info))
+            if self.session.command_notice:        # 复制到的已是新的命令：提醒完成
+                self.session.command_notice = set()
+            if is_dst_client_running():            # 游戏已在运行：Steam 只会切到前台、忽略启动参数
+                self._show_error("")
+                dialogs.show_toast(self.window(), t("netjoin.launch_running"), ms=3600)
+                self._refresh()
+                return
+            join_url = direct_join_url(*info)
+            if join_url is not None:
+                url, toast = join_url, t("netjoin.launch_join_sent")
+            else:
+                toast = t("netjoin.launch_unsafe_password")
         # 游戏已在运行时 Steam 只会把它切到前台，不会再开一个
         try:
-            os.startfile(f"steam://rungameid/{CLIENT_APP_ID}")
+            os.startfile(url)
         except OSError as e:
             self._show_error(t("netjoin.launch_failed", detail=e.strerror or e))
             return
         self._show_error("")
-        dialogs.show_toast(self.window(), t("netjoin.launch_sent"))
+        dialogs.show_toast(self.window(), toast, ms=4000 if toast != t("netjoin.launch_sent") else 1400)
+        self._refresh()
 
     def log_status(self) -> tuple[list, list[str]]:
         """连接日志的（概要小标签, 详细状态行）。概要只在连上房主后显示：路径、延迟、直连通道、切换次数、流量、时长。"""
@@ -833,6 +872,10 @@ class JoinRoomPanel(QWidget):
             if self.room_combo.itemText(index) != text:
                 self.room_combo.setItemText(index, text)
         self.copy_button.setEnabled(running and joined)
+        # 房主服务器开着：一键启动游戏并直接进服；否则只是启动游戏
+        launch = t("netjoin.launch_join_btn" if self._can_direct_join() else "netjoin.launch_btn")
+        if self.launch_button.text() != launch:
+            self.launch_button.setText(launch)
         info = session.connect_info()
         roster = session.roster
         server = (roster or {}).get("server")
