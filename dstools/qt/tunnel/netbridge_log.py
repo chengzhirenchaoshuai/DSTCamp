@@ -8,6 +8,7 @@
   显示时每 0.5 秒刷新。客户端模式页面、「好友直连」页直接嵌入。
 """
 
+import re
 import threading
 import time
 from collections import deque
@@ -28,6 +29,24 @@ _REFRESH_MS = 500
 TAG_DIRECT, TAG_RELAY, TAG_DOWN = "direct", "relay", "down"
 TAG_DETAIL = "detail"      # 明细行（frpc 普通输出、引擎调试）：默认折叠
 _TAG_COLORS = {TAG_DIRECT: "SUCCESS", TAG_RELAY: "BANNER_TEXT", TAG_DOWN: "ERROR"}
+
+# 普通日志行按内容上色：错误红、警告琥珀、成功绿；行首的「frpc |」和时间戳淡色
+_PREFIX_RE = re.compile(r"(?:frpc \| )?(?:\d{4}[-/]\d{2}[-/]\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? )?")
+_ERROR_RE = re.compile(r"\[E\]|失败|出错|不可用|意外退出|已退出（退出码|crashed|\bfailed\b", re.IGNORECASE)
+_SUCCESS_RE = re.compile(r"已连上|成功|已就绪|可以进房间|可以进游戏|start proxy success|login to server success")
+
+
+def line_color(line: str, tag: str | None) -> str | None:
+    """日志行正文的颜色键：标记行按标记；frpc 的 [W] 是警告（里面常带 error 字样，先判）；其余按关键字。"""
+    if tag in _TAG_COLORS:
+        return _TAG_COLORS[tag]
+    if "[W]" in line:
+        return "BANNER_TEXT"
+    if _ERROR_RE.search(line):
+        return "ERROR"
+    if _SUCCESS_RE.search(line):
+        return "SUCCESS"
+    return None
 
 
 def fmt_ms(value) -> str:
@@ -311,16 +330,23 @@ class ConnectionLogView(QWidget):
             label.restyle()
 
     def _append(self, line: str, tag: str | None) -> None:
-        """追加一行：标记行加粗上色，普通行用默认格式。
+        """追加一行：时间戳和「frpc |」前缀淡色，正文按 line_color() 上色；标记行加粗。
         坑：appendPlainText / appendHtml 新起的段落会沿用上一段的字符格式，标记行之后的普通行全被染色加粗；
-        所以每一行都用显式的字符格式插入。"""
-        fmt = QTextCharFormat()
-        color = _TAG_COLORS.get(tag)
+        所以每一段都用显式的字符格式插入。"""
+        color = line_color(line, tag)
+        body = QTextCharFormat()
         if color is not None:
-            fmt.setForeground(theme.color(color))
-            fmt.setFontWeight(QFont.Weight.Bold)
+            body.setForeground(theme.color(color))
+        if tag in _TAG_COLORS:
+            body.setFontWeight(QFont.Weight.Bold)
+        prefix = QTextCharFormat()
+        prefix.setForeground(theme.color("TEXT_MUTED"))
+        match = _PREFIX_RE.match(line)
         cursor = QTextCursor(self.view.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
         if not self.view.document().isEmpty():
-            cursor.insertBlock(QTextBlockFormat(), fmt)
-        cursor.insertText(line, fmt)
+            cursor.insertBlock(QTextBlockFormat(), body)
+        if match and match.end():
+            cursor.insertText(line[:match.end()], prefix)
+            line = line[match.end():]
+        cursor.insertText(line, body)
