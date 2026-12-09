@@ -364,6 +364,9 @@ class HostPanel(QWidget):
         self.refresh()
         self._update_row_widths()                  # 按弹窗里的实际字体量下拉框、节点按钮
         self._settings_dialog.adjustSize()
+        # 弹窗只建一次、尺寸随内容变：每次打开都按当前尺寸摆到主窗口正中（Qt 只在第一次显示时居中）
+        dialog, owner = self._settings_dialog, self.window()
+        dialog.move(owner.frameGeometry().center() - dialog.rect().center())
         self._settings_dialog.open()
 
     def _refresh_settings_dialog(self, enabled: bool) -> None:
@@ -644,7 +647,10 @@ class HostPanel(QWidget):
                 return False, None
             # 樱花牵线隧道要用樱花自己的 frpc：没下载或被拦截时先去处理，免得建好隧道、换了房间码却开不起来
             from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
-            if not inspect_sakura_frpc().ready:
+            health = inspect_sakura_frpc()
+            if not health.ready:
+                # 原因记进连接日志（缺文件 / 被拦截 / 读不了 + 系统报错），排查时不用猜
+                self.ctx.netbridge_host.note(self._cluster, f"樱花 frpc 检查未通过：{health.status} {health.detail}".strip())
                 self._goto_tunnel_tab("netbridge.need_sakura_frpc")
                 return False, None
             node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider, self._cluster)
