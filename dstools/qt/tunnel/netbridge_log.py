@@ -13,7 +13,7 @@ import time
 from collections import deque
 from html import escape
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
@@ -136,6 +136,17 @@ class _Chip(QLabel):
             self.set_spec(spec)
 
 
+class _LogEdit(QPlainTextEdit):
+    """日志框：首选高度就是最小高度，多出的空间靠布局伸缩分给它。
+
+    坑（离屏实测）：页面里有自动换行的文字时，VScrollArea（QScrollArea）按 heightForWidth 也就是各控件的
+    首选高度排版内容；QPlainTextEdit 默认首选高度约 192，比设的最小高度大，内容被撑得比可视区域高，
+    窗口不高时日志框底边就被截在滚动区外面。"""
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), self.minimumHeight())
+
+
 class ConnectionLogView(QWidget):
     """连接日志内容：标题行、当前连接大字（可省略）、概要小标签、详细状态（勾选时）、实时日志。
     只在显示时刷新（每 0.5 秒），切走页签、最小化到托盘时不空转。
@@ -197,7 +208,7 @@ class ConnectionLogView(QWidget):
         self.status_label.hide()
         layout.addWidget(self.status_label)
         theme.changed.connect(self._restyle_chips)
-        self.view = QPlainTextEdit()
+        self.view = _LogEdit()
         self.view.setReadOnly(True)
         # 长行（frpc 配置路径等）按宽度换行，不出横向滚动条
         self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)

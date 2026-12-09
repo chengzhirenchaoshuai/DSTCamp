@@ -326,8 +326,12 @@ class JoinRoomPanel(QWidget):
         self.alias_edit.setMaxLength(recent_rooms.MAX_ALIAS)
         self.alias_edit.setFixedWidth(160)
         self.alias_edit.returnPressed.connect(self._on_connect)
-        code_row.addWidget(self.code_edit, 1)
+        # 房间码粘贴进来就行、不用看全，输入框定宽不拉满整行（与上面房间下拉框一样）：
+        # [房间码] [备注] [连接]，其余留空
+        self.code_edit.setFixedWidth(340)
+        code_row.addWidget(self.code_edit)
         code_row.addWidget(self.alias_edit)
+        code_row.addStretch(1)
         layout.addWidget(self.code_box)
         self.connect_button = QPushButton()
         self.connect_button.setMinimumWidth(88)
@@ -510,7 +514,7 @@ class JoinRoomPanel(QWidget):
         self.code_box.setVisible(new_room)
         if self.connect_button.parentWidget() is not (self.code_box if new_room else self.room_box):
             if new_room:
-                self._code_row.addWidget(self.connect_button)
+                self._code_row.insertWidget(self._code_row.indexOf(self.alias_edit) + 1, self.connect_button)
             else:                                    # 紧跟下拉框，在「改备注」「删除」前面
                 self._room_row.insertWidget(self._room_row.indexOf(self.room_combo) + 1, self.connect_button)
         if new_room and has_rooms and self.isVisible():
@@ -842,7 +846,7 @@ class JoinRoomView(QWidget):
         layout.addWidget(join_card)
         # 当前连接已在面板的状态行，日志卡片不再重复大字，只放概要小标签和日志
         log_card, log_layout = section_card()
-        self.log_view = ConnectionLogView(lambda: session.log, None, self.panel.log_status, min_log_height=140,
+        self.log_view = ConnectionLogView(lambda: session.log, None, self.panel.log_status, min_log_height=100,
                                           title=t("netlog.card_title"), actions=[self.panel.retry_button])
         log_layout.addWidget(self.log_view, 1)
         layout.addWidget(log_card, 1)
