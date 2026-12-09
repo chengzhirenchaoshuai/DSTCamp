@@ -23,6 +23,7 @@ from dstools.features.netbridge import protocol as p
 
 ADDR_CHECK_INTERVAL = 5.0       # 本机稳定 IPv6 检测间隔（后台线程，不阻塞收发）
 JOIN_INTERVAL = 0.5
+RESOLVE_RETRY = 10.0            # 玩家没连上、中继节点地址又没解析出来时，多久重新解析一次（网络恢复后能自己连上）
 SESSION_IDLE = 120.0
 STATUS_INTERVAL = 1.0
 ROSTER_INTERVAL = 3.0           # 房间名单没变时多久补发一次（防丢包、更新延迟）
@@ -565,6 +566,7 @@ class PlayerBridge(_BridgeBase):
         self._name_dirty = False
         self._password_stale = False               # 名单里的密码指纹和手上的密码对不上：重发 JOIN 拿最新 ACK
         self.kicked: int | None = None             # 收到房主的 KICK（原因）：不再重连，引擎随即退出
+        self._last_resolve = 0.0
         self.relay_host, self.relay_port = relay_host, relay_port
         self.relay_ip = relay_ip                   # 房间码里的兜底 IP：域名解析不了时用
         self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
@@ -584,6 +586,7 @@ class PlayerBridge(_BridgeBase):
 
     def _resolve_now(self) -> None:
         """先解析域名（节点换了 IP 也能连上），解析不了再用房间码里的兜底 IP。"""
+        self._last_resolve = time.monotonic()
         ip = self._resolve(self.relay_host)
         if ip is None and self.relay_ip:
             self.log(f"cannot resolve relay {self.relay_host}, using fallback IP from room code")
@@ -751,6 +754,8 @@ class PlayerBridge(_BridgeBase):
             self.log("relay lost, rejoining")
             self.joined = False
             self._resolve_now()                     # 节点可能是 DDNS，IP 会变
+        elif not self.joined and self.link.relay.addr is None and now - self._last_resolve >= RESOLVE_RETRY:
+            self._resolve_now()                     # 一开始就解析失败（断网、DNS 故障）：定时重试，网络恢复后自己连上
         if (not self.joined or self._name_dirty or self._password_stale) and now - self._last_join >= JOIN_INTERVAL:
             self._last_join = now
             body = p.encode_join(self.key, self.local_addrs if self.direct_sock else [], self.direct_port, self.name)
@@ -766,4 +771,5 @@ class PlayerBridge(_BridgeBase):
         return dict(joined=self.joined, world_ports=list(self.world_ports), listen_ip=self.listen_ip,
                     room=self.room, host_name=self.host_name, roster=self.roster, me=f"{self.player_id:08x}",
                     listening=sorted(self.listeners), listen_errors=dict(self.listen_errors),
+                    relay_resolved=self.link.relay.addr is not None,
                     direct_ready=self.direct_sock is not None, **self._path_status(self.link))

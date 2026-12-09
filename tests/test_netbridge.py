@@ -127,6 +127,9 @@ def test_recent_rooms_merge_same_room_and_limit():
     rooms = rr.remember([], old, "老王的档", 100)
     rooms = rr.remember(rooms, new, "", 200)
     assert len(rooms) == 1 and rooms[0]["code"] == new and rooms[0]["alias"] == "老王的档"
+    failed = rr.mark_failed(rooms, rc.decode(old))                              # 没连上：标记，读回来还在
+    assert rr.load(failed)[0]["fail"] and rr.mark_failed(failed, rc.decode(old)) is None
+    assert not rr.remember(failed, new, "", 250)[0]["fail"]                      # 再连上：清掉
     for i in range(rr.MAX_ROOMS + 2):
         rooms = rr.remember(rooms, rc.encode(rc.RoomCode("node.example.com", 17000 + i, rc.new_key())), "", 300 + i)
     assert len(rooms) == rr.MAX_ROOMS and rr.find(rooms, rc.decode(new)) == -1   # 最旧的被挤掉
@@ -238,9 +241,9 @@ def _free_udp_port(ip="127.0.0.1"):
 class _Loopback:
     """本机回环：回显服务假扮专服（127.0.0.1），玩家监听 127.0.0.2 同号端口，双方直连口都用 ::1。"""
 
-    def __init__(self, player_addrs):
-        self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW
-        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW = 0.2, 0.5
+    def __init__(self, player_addrs, resolve=None):
+        self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY
+        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY = 0.2, 0.5, 0.3
         self.world = _free_udp_port()
         self.echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.echo.bind(("127.0.0.1", self.world))
@@ -251,7 +254,8 @@ class _Loopback:
         self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1",
                                    password="pw1", room="世界", host_name="房主")
         self.player = eng.PlayerBridge(key, "127.0.0.1", relay_port, listen_ip="127.0.0.2",
-                                       direct_port=_free_udp_port(), detect=lambda: list(player_addrs), name="小明")
+                                       direct_port=_free_udp_port(), detect=lambda: list(player_addrs), name="小明",
+                                       resolve=resolve)
         self.threads = [threading.Thread(target=b.run, daemon=True) for b in (self.host, self.player)]
         for t in self.threads:
             t.start()
@@ -289,7 +293,7 @@ class _Loopback:
         self.stop = True
         self.client.close()
         self.echo.close()
-        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW = self.saved
+        eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY = self.saved
 
 
 def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
@@ -326,6 +330,22 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         lb.player.stop()
         lb.threads[1].join(3)
         assert lb.wait(lambda: not lb.host.players, 3)
+    finally:
+        lb.close()
+
+
+def test_engine_retries_relay_resolution_until_network_is_back():
+    """一开始解析不了中继节点（断网、DNS 故障）：状态报告解析失败，定时重新解析，网络恢复后自己连上。"""
+    calls = []
+
+    def resolve(host):
+        calls.append(host)
+        return None if len(calls) < 3 else "127.0.0.1"
+
+    lb = _Loopback([], resolve=resolve)
+    try:
+        assert lb.wait(lambda: lb.player.status()["relay_resolved"] is False or lb.player.joined, 2)
+        assert lb.wait(lambda: lb.player.joined, 5) and len(calls) >= 3
     finally:
         lb.close()
 

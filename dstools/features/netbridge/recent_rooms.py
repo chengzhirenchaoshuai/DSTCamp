@@ -1,6 +1,7 @@
 """好友直连玩家侧的「最近房间」：连上过的房间码按最近使用排在前面，附用户自己填的备注，下拉框里一键切换。
 
-每条记录 ``{"code": 房间码原文, "alias": 备注, "last": 最后连上的时间戳}``，存在 settings.json（同房主侧的房间密钥）。
+每条记录 ``{"code": 房间码原文, "alias": 备注, "last": 最后连上的时间戳, "fail": 上次连接是否没连上}``，
+存在 settings.json（同房主侧的房间密钥）。
 同一个房间（中继节点、端口、密钥相同；兜底 IP 不算）只留一条：房主重新复制的房间码兜底 IP 可能变了，
 新连上时换成新的房间码原文、保留原备注。房间码等同进房凭证，只存本机，不进日志和日志包。
 """
@@ -31,7 +32,8 @@ def load(raw) -> list[dict]:
         if any(code.same_room(other) for other in seen):
             continue
         seen.append(code)
-        rooms.append({"code": str(item["code"]).strip(), "alias": clean_alias(item.get("alias")), "last": last})
+        rooms.append({"code": str(item["code"]).strip(), "alias": clean_alias(item.get("alias")), "last": last,
+                      "fail": bool(item.get("fail"))})
     rooms.sort(key=lambda r: r["last"], reverse=True)
     return rooms[:MAX_ROOMS]
 
@@ -67,5 +69,16 @@ def remember(rooms: list[dict], code_text: str, alias: str, now: float) -> list[
         old = rooms.pop(index)
         alias = alias or old["alias"]
     alias = alias or default_alias(rooms)
-    rooms.insert(0, {"code": code_text.strip(), "alias": alias, "last": now})
+    rooms.insert(0, {"code": code_text.strip(), "alias": alias, "last": now, "fail": False})
     return rooms[:MAX_ROOMS]
+
+
+def mark_failed(rooms: list[dict], code: room_code.RoomCode) -> list[dict] | None:
+    """这次连这个房间没连上：标记「上次没连上」（下拉框里提示，下次连上时 remember 清掉），不改顺序。
+    不在列表里或已标记过返回 None（不用保存）。"""
+    index = find(rooms, code)
+    if index < 0 or rooms[index].get("fail"):
+        return None
+    rooms = [dict(room) for room in rooms]
+    rooms[index]["fail"] = True
+    return rooms

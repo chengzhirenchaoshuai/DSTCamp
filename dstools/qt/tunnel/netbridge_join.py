@@ -563,6 +563,8 @@ class JoinRoomPanel(QWidget):
     def _room_text(self, room: dict) -> str:
         current = "● " if self._is_current(room["code"]) else ""
         when = time.strftime("%m-%d %H:%M", time.localtime(room["last"])) if room["last"] else "--"
+        if room.get("fail") and not current:       # 上次连这个房间没连上（正在连的不标，状态行里看得到）
+            when += t("netjoin.room_failed")
         return t("netjoin.room_item", current=current, alias=room["alias"], when=when)
 
     def _rebuild_rooms(self, select: int) -> None:
@@ -910,8 +912,15 @@ class JoinRoomPanel(QWidget):
             self._set_status(t("netjoin.status_idle"), None)
         elif not joined:
             late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
-            self._set_status(t("netjoin.status_unreachable" if late else "netjoin.status_connecting"),
-                             "ERROR" if late else None)
+            if (status or {}).get("relay_resolved") is False:   # 中继节点地址都解析不出来：多半是网络 / DNS 问题
+                self._set_status(t("netjoin.status_no_relay"), "ERROR")
+            else:
+                self._set_status(t("netjoin.status_unreachable" if late else "netjoin.status_connecting"),
+                                 "ERROR" if late else None)
+            if late and pending is not None:       # 记进最近房间：下拉框里标「上次没连上」
+                rooms = recent_rooms.mark_failed(self._rooms, pending[0])
+                if rooms is not None:
+                    self._save_rooms(rooms, self.room_combo.currentIndex())
         elif status.get("listen_errors"):
             errors = status["listen_errors"]
             self._set_status(t("netjoin.port_busy", ports="/".join(str(p) for p in sorted(errors)),
