@@ -294,7 +294,8 @@ class _Loopback:
 
 def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
     """经中继 JOIN → 世界端口和密码经 ACK 下发 → 升级直连、游戏包往返正常；房主改密码后在线玩家收到新密码，
-    补发的 ACK 丢了也能靠名单里的密码指纹重新拿到；玩家退出时房主收到 BYE 清掉它。"""
+    补发的 ACK 丢了也能靠名单里的密码指纹重新拿到；改了世界端口玩家跟着增减本机监听；
+    玩家退出时房主收到 BYE 清掉它。"""
     lb = _Loopback(["::1"])
     try:
         assert lb.wait(lambda: lb.player.joined, 5)
@@ -313,6 +314,11 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         assert [(m["id"], m["name"]) for m in lb.player.roster["members"]] == [(me, "小红")]
         lb.host.password = "pw3"                          # 模拟改密码后补发的 ACK 丢了：只有名单里的指纹变了
         assert lb.wait(lambda: lb.player.password == "pw3", 5)
+        caves = _free_udp_port()                          # 房主加了洞穴：玩家多监听一个端口；去掉后关掉它
+        lb.host.set_world_ports([lb.world, caves])
+        assert lb.wait(lambda: lb.player.world_ports == (lb.world, caves) and caves in lb.player.listeners, 3)
+        lb.host.set_world_ports([lb.world])
+        assert lb.wait(lambda: lb.player.world_ports == (lb.world,) and caves not in lb.player.listeners, 3)
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
         host_link = next(iter(lb.host.players.values()))

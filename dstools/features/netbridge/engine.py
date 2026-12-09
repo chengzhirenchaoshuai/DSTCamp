@@ -252,6 +252,7 @@ class HostBridge(_BridgeBase):
                  password: str = "", room: str = "", host_name: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.world_ports = tuple(world_ports)
+        self._pending_ports: tuple[int, ...] | None = None
         self.password = password               # 服务器密码：经 ACK 加密下发，房间码里不放（改了不用重发房间码）
         self._pending_password: str | None = None
         self.room, self.host_name = room, host_name   # 房间名、房主名字：经 ACK 下发，玩家界面显示
@@ -278,6 +279,11 @@ class HostBridge(_BridgeBase):
         body = p.encode_ack(self.key, self.local_addrs if self.direct_sock else [], self.direct_port,
                             self.world_ports, self.password, self.room, self.host_name)
         self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
+
+    def set_world_ports(self, ports) -> None:
+        """（任意线程）世界端口可能变了（改了端口、加了洞穴）：主循环下一轮更新，变了就给在线玩家补发 ACK，
+        玩家据此重开本机监听、更新进服命令。旧端口上的会话没流量后按 SESSION_IDLE 自然回收。"""
+        self._pending_ports = tuple(ports)
 
     def set_password(self, password: str) -> None:
         """（任意线程）服务器密码可能变了（重新开服后）：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
@@ -449,6 +455,11 @@ class HostBridge(_BridgeBase):
             self.password = password
             self.log("server password changed, resending ACK")
             resend = True
+        ports, self._pending_ports = self._pending_ports, None
+        if ports is not None and ports and ports != self.world_ports:
+            self.log(f"world ports changed {list(self.world_ports)} -> {list(ports)}, resending ACK")
+            self.world_ports = ports
+            resend = True
         if info is not None and info != (self.room, self.host_name):
             self.room, self.host_name = info
             resend = True
@@ -567,6 +578,16 @@ class PlayerBridge(_BridgeBase):
                     self.log(f"listen {self.listen_ip}:{gp} failed: {e}")
                 self.listen_errors[gp] = str(e)
 
+    def _close_listeners(self, ports) -> None:
+        """房主不再用的世界端口：关掉本机监听，别占着端口。"""
+        for gp in ports:
+            sock = self.listeners.pop(gp, None)
+            if sock is not None:
+                sock.close()
+            self.listen_errors.pop(gp, None)
+            for key in [k for k in self.client_ip if k[0] == gp]:
+                del self.client_ip[key]
+
     def _sockets(self) -> list:
         socks = [self.relay_sock] + list(self.listeners.values())
         return socks + ([self.direct_sock] if self.direct_sock else [])
@@ -607,6 +628,9 @@ class PlayerBridge(_BridgeBase):
                     self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
                     self.joined = True
                 self.link.set_peer(ep.addrs, ep.direct_port, now, "host address changed")
+                if self.world_ports and ep.world_ports != self.world_ports:
+                    self.log(f"world ports changed {list(self.world_ports)} -> {list(ep.world_ports)}")
+                    self._close_listeners(set(self.world_ports) - set(ep.world_ports))
                 self.world_ports = ep.world_ports
                 self._open_listeners(ep.world_ports)
                 continue

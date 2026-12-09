@@ -24,6 +24,7 @@ from dstools.features.netbridge import room_code
 from dstools.features.sakura import api as sakura_api
 from dstools.i18n import t
 from dstools.shared import app_settings
+from dstools.shared.discovery import list_shards
 from dstools.shared.resource_paths import data_dir
 from dstools.shared.server_ports import stable_path_key
 
@@ -305,11 +306,12 @@ def delete_lolia_bridge(cluster, tunnel_name: str | None, keep_config: bool = Fa
 
 
 def world_ports(cluster) -> tuple[int, ...]:
-    """各世界的 server_port（主世界在前）：玩家本地要按同号端口监听，下洞穴时客户端按它重连。"""
+    """各世界的 server_port（主世界在前）：玩家本地要按同号端口监听，下洞穴时客户端按它重连。
+    现扫存档目录而不用 cluster.shards：存档对象是扫描时建的，开着房间时加了洞穴，旧对象里没有新世界。"""
     ports = []
-    shards = sorted(cluster.shards, key=lambda s: s.name != "Master")
-    for shard in shards:
-        port = get_shard_option(load_shard_config(shard.path), "NETWORK", "server_port")
+    shards = sorted(list_shards(Path(cluster.path)), key=lambda path: path.name != "Master")
+    for shard_path in shards:
+        port = get_shard_option(load_shard_config(shard_path), "NETWORK", "server_port")
         if port and int(port) not in ports:
             ports.append(int(port))
     return tuple(ports)

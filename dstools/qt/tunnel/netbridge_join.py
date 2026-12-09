@@ -57,7 +57,7 @@ class PlayerSession(QObject):
 
     changed = Signal()
     renamed = Signal()                     # 改了「我的名字」：房主侧（完整模式）和各处显示跟着更新
-    password_changed = Signal()            # 连着房间时房主下发了新的服务器密码（面板弹轻提示）
+    command_changed = Signal()             # 连着房间时房主改了服务器密码或世界端口，进服命令变了（面板弹轻提示）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -70,9 +70,11 @@ class PlayerSession(QObject):
         self.log = LogBuffer(_LOG_LINES)
         self._last_path: str | None = None         # 上一次状态快照里的路径（没连上为 None），变了就写标记行
         self._last_server: str | None = None       # 上一次名单里房主的专服状态，变了就写标记行
-        self._last_password: str | None = None     # 这次连接上一次看到的服务器密码，变了就提醒
-        # 房主改了密码、还没重新点「复制命令」：进服卡片上一直提示（已复制的旧命令进不去）
-        self.password_notice = False
+        # 这次连接上一次看到的（服务器密码, 世界端口），变了就提醒
+        self._last_command: tuple[str, tuple[int, ...]] | None = None
+        # 房主改了密码或端口、还没重新点「复制命令」：变了哪些（"password"/"ports"），进服卡片上一直提示
+        # （已复制的旧命令进不去）；空集合表示不用提示
+        self.command_notice: set[str] = set()
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
@@ -94,8 +96,8 @@ class PlayerSession(QObject):
         self._generation += 1
         generation = self._generation
         self.code, self.status, self.started_at = code, None, time.monotonic()
-        self._last_path = self._last_server = self._last_password = None
-        self.password_notice = False
+        self._last_path = self._last_server = self._last_command = None
+        self.command_notice = set()
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
@@ -230,20 +232,30 @@ class PlayerSession(QObject):
             elif self._last_server is not None:
                 self._mark("房主的服务器已关闭", TAG_DOWN)
             self._last_server = server
-        self._check_password(status)
+        self._check_command(status)
         self.changed.emit()
 
-    def _check_password(self, status: dict) -> None:
-        """房主下发的服务器密码变了（房主改密码后补发 ACK，或玩家核对名单里的密码指纹后重新拿到）：
+    def _check_command(self, status: dict) -> None:
+        """房主下发的服务器密码或世界端口变了（房主改了配置后补发 ACK，或玩家核对名单里的密码指纹后重新拿到）：
         日志写一行醒目的提醒，进服卡片提示重新复制命令。第一次连上时只记下，不提醒。"""
         if not status.get("joined") or self._bridge is None:
             return
-        password = self._bridge.password           # 引擎线程整体赋值的字符串，界面线程直接读
-        if self._last_password is not None and password != self._last_password:
-            self._mark("房主修改了服务器密码，进服命令已自动更新；进服前请重新点「复制命令」", TAG_RELAY)
-            self.password_notice = True
-            self.password_changed.emit()
-        self._last_password = password
+        # 密码是引擎线程整体赋值的字符串，界面线程直接读；端口取自状态快照
+        current = (self._bridge.password, tuple(status.get("world_ports") or ()))
+        last, self._last_command = self._last_command, current
+        if last is None or current == last:
+            return
+        changed = {kind for kind, old, new in (("password", last[0], current[0]), ("ports", last[1], current[1]))
+                   if old != new}
+        what = "、".join(name for kind, name in (("password", "服务器密码"), ("ports", "服务器端口")) if kind in changed)
+        self._mark(f"房主修改了{what}，进服命令已自动更新；进服前请重新点「复制命令」", TAG_RELAY)
+        self.command_notice |= changed
+        self.command_changed.emit()
+
+    def command_notice_what(self) -> str:
+        """界面上「房主改了……」里的内容（随界面语言）。"""
+        return t("netjoin.what_sep").join(t(f"netjoin.what_{kind}") for kind in ("password", "ports")
+                                           if kind in self.command_notice)
 
 
 def path_lines(status: dict) -> list[str]:
@@ -375,7 +387,7 @@ class JoinRoomPanel(QWidget):
         self.server_label = _label()
         command_text.addWidget(self.command_label)
         command_text.addWidget(self.server_label)
-        # 第三行：房主改了服务器密码、还没重新复制命令时提醒（复制后消失）
+        # 第三行：房主改了服务器密码或端口、还没重新复制命令时提醒（复制后消失）
         self.password_label = _label()
         self.password_label.hide()
         command_text.addWidget(self.password_label)
@@ -410,7 +422,7 @@ class JoinRoomPanel(QWidget):
 
         session.changed.connect(self._refresh)
         session.renamed.connect(self._show_my_name)
-        session.password_changed.connect(self._on_password_changed)
+        session.command_changed.connect(self._on_command_changed)
         theme.changed.connect(self._refresh)
         self._rebuild_rooms(0)
         self.retranslate()
@@ -608,13 +620,14 @@ class JoinRoomPanel(QWidget):
             return
         QGuiApplication.clipboard().setText(connect_command(*info))
         dialogs.show_toast(self.window(), t("netjoin.copied"))
-        if self.session.password_notice:           # 复制到的已是新密码的命令：提醒完成
-            self.session.password_notice = False
+        if self.session.command_notice:            # 复制到的已是新的命令：提醒完成
+            self.session.command_notice = set()
             self._refresh()
 
-    def _on_password_changed(self) -> None:
+    def _on_command_changed(self) -> None:
         if self.isVisible():
-            dialogs.show_toast(self.window(), t("netjoin.password_changed_toast"), ms=3200)
+            dialogs.show_toast(self.window(), t("netjoin.command_changed_toast", what=self.session.command_notice_what()),
+                               ms=3200)
 
     def _launch_game(self) -> None:
         # 游戏已在运行时 Steam 只会把它切到前台，不会再开一个
@@ -810,10 +823,10 @@ class JoinRoomPanel(QWidget):
             self.server_label.setText(("● " if server == protocol.SERVER_READY else "○ ") + t(f"netjoin.server_{server}"))
             color = "SUCCESS" if server == protocol.SERVER_READY else "BANNER_TEXT"
             self.server_label.setStyleSheet(f"color: {theme.hex(color)};")
-        notice = bool(info and session.password_notice)
+        notice = bool(info and session.command_notice)
         self.password_label.setVisible(notice)
         if notice:
-            self.password_label.setText("! " + t("netjoin.password_changed"))
+            self.password_label.setText("! " + t("netjoin.command_changed", what=session.command_notice_what()))
             self.password_label.setStyleSheet(f"color: {theme.hex('BANNER_TEXT')}; font-weight: bold;")
         self._show_members(joined, roster)
         self.command_box.setVisible(running)
