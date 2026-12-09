@@ -399,6 +399,8 @@ class HostPanel(QWidget):
             release_layout.addLayout(release_row)
             dialog.body.addWidget(self._release_card)
 
+            # 多余的高度放到「完成」上方，不分给标题行（不然房间名上下空出一大块）
+            dialog.body.addStretch(1)
             self._dlg_done = QPushButton(t("netroom.settings_done"))   # 不叫「关闭」，免得和「关闭房间」混淆
             self._dlg_done.clicked.connect(dialog.close)
             dialog.add_footer(right=[self._dlg_done])
@@ -413,6 +415,7 @@ class HostPanel(QWidget):
         dialog, owner = self._settings_dialog, self.window()
         dialog.move(owner.frameGeometry().center() - dialog.rect().center())
         self._settings_dialog.open()
+        QTimer.singleShot(0, self._fit_settings_dialog)   # 显示后按实际宽度再算一次高度
 
     def _refresh_settings_dialog(self, enabled: bool) -> None:
         if self._settings_dialog is None:
@@ -485,6 +488,11 @@ class HostPanel(QWidget):
             return
         center = dialog.frameGeometry().center()
         dialog.adjustSize()
+        # adjustSize 按折行估的高度偏大：按实际宽度算换行后的高度（卡片说明文字是可换行标签）
+        layout = dialog.layout()
+        height = layout.totalHeightForWidth(dialog.width()) if layout.hasHeightForWidth() else -1
+        if height > 0:
+            dialog.resize(dialog.width(), max(height, layout.totalMinimumSize().height()))
         dialog.move(center - dialog.rect().center())
 
     def _release_tunnel(self) -> None:
