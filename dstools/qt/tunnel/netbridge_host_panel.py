@@ -381,6 +381,19 @@ class HostPanel(QWidget):
             close_layout.addLayout(close_row)
             dialog.body.addWidget(self._close_card)
 
+            # 「保留的牵线隧道」卡片：关闭房间只停桥接、隧道保留（房间码不变），这里可以删掉腾出名额（关着房时才显示）
+            self._release_card, release_layout = section_card(t("netroom.release_card"))
+            release_row = QHBoxLayout()
+            release_row.setSpacing(12)
+            self._dlg_release_text = dialog.text_label("", muted=True)
+            self._release_button = dialogs.style_button(QPushButton(t("netroom.release_btn")), "danger")
+            self._release_button.setAutoDefault(False)
+            self._release_button.clicked.connect(self._release_tunnel)
+            release_row.addWidget(self._dlg_release_text, 1)
+            release_row.addWidget(self._release_button)
+            release_layout.addLayout(release_row)
+            dialog.body.addWidget(self._release_card)
+
             self._dlg_done = QPushButton(t("netroom.settings_done"))   # 不叫「关闭」，免得和「关闭房间」混淆
             self._dlg_done.clicked.connect(dialog.close)
             dialog.add_footer(right=[self._dlg_done])
@@ -406,6 +419,44 @@ class HostPanel(QWidget):
         self._close_card.setVisible(enabled)
         self._code_card.setVisible(enabled)
         self._regen_button.setEnabled(not self._busy)
+        settings = self._settings()
+        kept = bool(settings and not enabled and settings.get("provider") and settings.get("relay_port"))
+        self._release_card.setVisible(kept)
+        if kept:
+            self._dlg_release_text.setText(t("netroom.release_desc",
+                                             provider=t(f"netbridge.provider_{settings['provider']}")))
+        self._release_button.setEnabled(not self._busy)
+
+    def _release_tunnel(self) -> None:
+        """删掉关闭房间后保留着的牵线隧道（腾出名额 / 自建节点端口）。房间设置一起清掉，之后再开房会建新隧道、
+        房间码会变；账号上的隧道删不掉（没登录、没 Token、网络失败）时提示原因，本地照样清掉。"""
+        cluster = self._cluster
+        settings = self._settings()
+        if cluster is None or self._busy or not settings or settings["enabled"]:
+            return
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netroom.release_card"), t("netroom.release_confirm"),
+                                  danger=True):
+            return
+        work = self.ctx.netbridge_host.release_cluster(cluster, True)
+        if work is None:
+            return
+        self._codes.pop(str(cluster.path), None)
+        self._set_busy(True)
+
+        def done(failures: list[str]) -> None:
+            self._set_busy(False)
+            self._load_overview(force=True)        # 名额用量变了
+            if failures:
+                dialogs.show_warning(self._ui_parent(), t("netroom.release_card"),
+                                     t("netroom.release_partial", detail="\n".join(failures)))
+            else:
+                dialogs.show_toast(self._ui_parent(), t("netroom.released"))
+
+        def error(exc: Exception) -> None:
+            self._set_busy(False)
+            dialogs.show_error(self._ui_parent(), t("netroom.release_card"), t("netroom.release_partial", detail=exc))
+
+        run_async(work, done, error)
 
     def _kick(self, player_id: str, name: str) -> None:
         cluster = self._cluster
