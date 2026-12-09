@@ -130,6 +130,11 @@ def test_recent_rooms_merge_same_room_and_limit():
     failed = rr.mark_failed(rooms, rc.decode(old))                              # 没连上：标记，读回来还在
     assert rr.load(failed)[0]["fail"] and rr.mark_failed(failed, rc.decode(old)) is None
     assert not rr.remember(failed, new, "", 250)[0]["fail"]                      # 再连上：清掉
+    # 自己填的备注优先，房主改名不影响；自动取的房主房间名跟着房主改名
+    assert rr.follow_room_name(rooms, rc.decode(new), "新房名") is None
+    auto = rr.remember([], new, "橙之刃的世界", 100, custom=False)
+    assert rr.follow_room_name(auto, rc.decode(new), "新房名")[0]["alias"] == "新房名"
+    assert rr.load(auto)[0]["custom"] is False and rr.load([{"code": new, "alias": "旧", "last": 1}])[0]["custom"]
     for i in range(rr.MAX_ROOMS + 2):
         rooms = rr.remember(rooms, rc.encode(rc.RoomCode("node.example.com", 17000 + i, rc.new_key())), "", 300 + i)
     assert len(rooms) == rr.MAX_ROOMS and rr.find(rooms, rc.decode(new)) == -1   # 最旧的被挤掉

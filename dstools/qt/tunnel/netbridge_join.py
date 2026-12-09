@@ -99,6 +99,8 @@ class PlayerSession(QObject):
         self.command_notice: set[str] = set()
         self._lost_room: str | None = None         # 掉线时的房间名（None：没在掉线中）；重新连上时通知一次
         self.end_reason: str | None = None         # 上次连接为什么结束（被房主移出、房间码重置）；面板显示，重新连接时清掉
+        # 用户给正在连的房间自己填的备注（面板按最近房间设置）：显示房间名时优先用它，没有就用房主的房间名
+        self.room_alias: str | None = None
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
@@ -122,7 +124,7 @@ class PlayerSession(QObject):
         self.code, self.status, self.started_at = code, None, time.monotonic()
         self._last_path = self._last_server = self._last_command = None
         self.command_notice = set()
-        self._lost_room = self.end_reason = None
+        self._lost_room = self.end_reason = self.room_alias = None
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
@@ -202,6 +204,10 @@ class PlayerSession(QObject):
         status = self.status or {}
         return (status.get("room") or "", status.get("host_name") or "") if self.joined else ("", "")
 
+    def display_room(self) -> str:
+        """界面、托盘通知里显示的房间名：自己填过备注就用备注，否则用房主的房间名。"""
+        return self.room_alias or self.room_info[0]
+
     def retry_direct(self) -> bool:
         """手动重试直连：引擎立即重新检测本机 IPv6、清掉退避并重新打洞（走中继期间本来也在自动重试）。"""
         if self._bridge is None:
@@ -244,7 +250,7 @@ class PlayerSession(QObject):
             return
         self.status = status
         path = status.get("path") if status.get("joined") else None
-        room = status.get("room") or self.room_info[0]
+        room = self.room_alias or status.get("room") or self.room_info[0]
         if path != self._last_path:                # 连上、切换路径、掉线：日志里写一行醒目的标记
             if path is None:
                 self._mark("与房主的连接中断，正在重连", TAG_DOWN)
@@ -606,11 +612,25 @@ class JoinRoomPanel(QWidget):
         """这次连接连上房主了：记进最近房间（同一个房间只更新时间、换成这次的房间码原文），选中它。"""
         pending, self._pending = self._pending, None
         code, text, alias = pending
-        if not alias.strip() and recent_rooms.find(self._rooms, code) < 0:
-            alias = self.session.room_info[0]       # 新房间没填备注：用房主的房间名
-        self._save_rooms(recent_rooms.remember(self._rooms, text, alias, time.time()), 0)
+        custom = bool(alias.strip())               # 自己填了备注：以后优先显示它，房主改名不影响
+        if not custom and recent_rooms.find(self._rooms, code) < 0:
+            alias = self.session.room_info[0]       # 新房间没填备注：用房主的房间名，房主改名后跟着变
+        self._save_rooms(recent_rooms.remember(self._rooms, text, alias, time.time(), custom), 0)
         self.code_edit.clear()
         self.alias_edit.clear()
+
+    def _sync_room_alias(self) -> None:
+        """连着的房间：没自己填备注的，备注跟着房主的房间名变；自己填了的，告诉会话优先显示备注。"""
+        session = self.session
+        index = recent_rooms.find(self._rooms, session.code) if session.code is not None else -1
+        if index < 0:
+            session.room_alias = None
+            return
+        rooms = recent_rooms.follow_room_name(self._rooms, session.code, session.room_info[0])
+        if rooms is not None:
+            self._save_rooms(rooms, self.room_combo.currentIndex())
+        room = self._rooms[index]
+        session.room_alias = room["alias"] if room.get("custom", True) else None
 
     def _rename_room(self) -> None:
         room = self._selected_room()
@@ -622,7 +642,12 @@ class JoinRoomPanel(QWidget):
             return
         index = self._rooms.index(room)
         rooms = [dict(r) for r in self._rooms]
-        rooms[index]["alias"] = recent_rooms.clean_alias(dialog.value) or room["alias"]
+        alias = recent_rooms.clean_alias(dialog.value)
+        if alias:                                  # 自己填的备注：优先显示
+            rooms[index].update(alias=alias, custom=True)
+        else:                                      # 清空：改回跟随房主的房间名（连着这个房间时立即换上）
+            host_room = self.session.room_info[0] if self._is_current(room["code"]) else ""
+            rooms[index].update(alias=recent_rooms.clean_alias(host_room) or room["alias"], custom=False)
         self._save_rooms(rooms, index)
 
     # ---- 我的名字 ----
@@ -859,6 +884,8 @@ class JoinRoomPanel(QWidget):
             self._pending = None                   # 没连上就断开了、或已换成别的房间：不记
         elif pending is not None and joined:
             self._remember_joined()
+        if joined:
+            self._sync_room_alias()
         room = self._selected_room()
         target = room["code"] if room else self.code_edit.text().strip()
         if running and (not target or self._is_current(target)):
@@ -882,7 +909,7 @@ class JoinRoomPanel(QWidget):
         roster = session.roster
         server = (roster or {}).get("server")
         if info:
-            room, host = session.room_info
+            room, host = session.display_room(), session.room_info[1]
             self.command_label.setText(t("netjoin.in_room", room=room, host=host) if room
                                        else t("netjoin.command_ready", port=info[0][0]))
             self.command_label.setToolTip(t("netjoin.command_tip", command=connect_command(*info, hide_password=True)))
