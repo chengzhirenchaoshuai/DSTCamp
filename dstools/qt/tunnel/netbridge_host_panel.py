@@ -645,13 +645,16 @@ class HostPanel(QWidget):
             if not app_settings.get_sakura_token():
                 self._goto_tunnel_tab("netbridge.need_sakura")
                 return False, None
-            # 樱花牵线隧道要用樱花自己的 frpc：没下载或被拦截时先去处理，免得建好隧道、换了房间码却开不起来
+            # 樱花牵线隧道要用樱花自己的 frpc：没下载或被拦截时先处理，免得建好隧道、换了房间码却开不起来
             from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
             health = inspect_sakura_frpc()
             if not health.ready:
                 # 原因记进连接日志（缺文件 / 被拦截 / 读不了 + 系统报错），排查时不用猜
                 self.ctx.netbridge_host.note(self._cluster, f"樱花 frpc 检查未通过：{health.status} {health.detail}".strip())
-                self._goto_tunnel_tab("netbridge.need_sakura_frpc")
+                if health.status == "not_downloaded":
+                    self._download_sakura_frpc(retry)
+                else:                              # 被拦截、读不了：要在樱花页按提示恢复
+                    self._goto_tunnel_tab("netbridge.need_sakura_frpc")
                 return False, None
             node_id = node_id if node_id is not None else host_setup.bridge_node_id(provider, self._cluster)
             if node_id is None:
@@ -662,6 +665,26 @@ class HostPanel(QWidget):
             self._goto_tunnel_tab("netbridge.need_selfhost")
             return False, None
         return True, None
+
+    def _download_sakura_frpc(self, retry) -> None:
+        """樱花 frpc 还没下载（发布版不打包；工具包升级后旧版副本也校验不过）：同樱花页，问一句就下载，
+        下好后接着做 retry（开启或换隧道）。"""
+        from dstools.features.sakura.frpc_recovery import SAKURA_FRPC_ARCHIVE, inspect_sakura_frpc
+        from dstools.qt.tool_download import download_tool_with_dialog
+        from dstools.shared import tool_store
+
+        tool = tool_store.store_tool(SAKURA_FRPC_ARCHIVE)
+        if not dialogs.ask_yes_no(self._ui_parent(), t("sakura.frpc_download_title"),
+                                  t("sakura.frpc_download_confirm", size=f"{tool.size / 1e6:.1f}")):
+            self.refresh()                         # 下拉框退回当前隧道
+            return
+
+        def downloaded(_path) -> None:
+            self.refresh()
+            if retry is not None and inspect_sakura_frpc().ready:
+                retry()
+
+        download_tool_with_dialog(self._ui_parent(), SAKURA_FRPC_ARCHIVE, t("sakura.frpc_download_title"), downloaded)
 
     def _prepare_work(self, cluster, provider: str, node_id):
         """返回在工作线程里建好桥接隧道的函数（结果为 (设置, 隧道信息)）。"""

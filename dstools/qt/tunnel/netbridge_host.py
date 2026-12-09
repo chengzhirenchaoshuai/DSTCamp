@@ -311,7 +311,8 @@ class NetbridgeHost(QObject):
                 return
             if not health.ready:                # 樱花 frpc 下载、恢复都要用户在樱花页操作，这里只报原因
                 # 带上具体原因（缺文件 / 被拦截 / 读不了 + 系统报错）：只写「不可用」时日志里查不出为什么
-                reason = f"{health.status}：{health.detail}" if health.detail else health.status
+                status = t(f"netbridge.sakura_frpc_{health.status}")
+                reason = f"{status}：{health.detail}" if health.detail else status
                 self._fail(run, f"{t('netbridge.err_sakura_frpc')}（{reason}）")
                 return
         else:
