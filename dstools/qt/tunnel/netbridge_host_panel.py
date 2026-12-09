@@ -426,7 +426,9 @@ class HostPanel(QWidget):
         self._code_card.setVisible(enabled)
         self._regen_button.setEnabled(not self._busy)
         extra = self._spare_bridges(enabled)
-        kept = bool(extra)
+        # 哪个平台没查成（网络、Token 失效等）要说出来：不然只列出查到的，看起来像那个平台上没有
+        scan_errors = (getattr(self, "_bridge_scan", None) or ([], []))[1]
+        kept = bool(extra) or bool(scan_errors)
         self._release_card.setVisible(kept)
         if kept:
             counts = {}
@@ -434,8 +436,10 @@ class HostPanel(QWidget):
                 counts[bridge["provider"]] = counts.get(bridge["provider"], 0) + 1
             where = t("netroom.release_sep").join(
                 t("netroom.release_item", provider=t(f"netbridge.provider_{p}"), n=n) for p, n in counts.items())
-            self._dlg_release_text.setText(t("netroom.release_desc_open" if enabled else "netroom.release_desc",
-                                             where=where))
+            lines = [t("netroom.release_desc_open" if enabled else "netroom.release_desc", where=where)] if extra else []
+            lines += [t("netroom.release_scan_failed", detail=detail) for detail in scan_errors]
+            self._dlg_release_text.setText("\n".join(lines))
+        self._release_button.setVisible(bool(extra))
         self._release_button.setEnabled(not self._busy)
         # 卡片显隐变了（开关房间、删除隧道）：弹窗按内容收紧高度，不然多出的空白会把标题和状态行拉开；
         # 开关房间、换隧道后重新查一遍留下的牵线隧道
