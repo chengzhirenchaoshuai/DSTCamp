@@ -58,6 +58,7 @@ class PlayerSession(QObject):
     changed = Signal()
     renamed = Signal()                     # 改了「我的名字」：房主侧（完整模式）和各处显示跟着更新
     command_changed = Signal()             # 连着房间时房主改了服务器密码或世界端口，进服命令变了（面板弹轻提示）
+    notify = Signal(str)                   # 值得托盘通知的事（服务器开了/关了、掉线/重连上、进服命令变了）；主窗口不在前台时才弹
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -75,6 +76,7 @@ class PlayerSession(QObject):
         # 房主改了密码或端口、还没重新点「复制命令」：变了哪些（"password"/"ports"），进服卡片上一直提示
         # （已复制的旧命令进不去）；空集合表示不用提示
         self.command_notice: set[str] = set()
+        self._lost_room: str | None = None         # 掉线时的房间名（None：没在掉线中）；重新连上时通知一次
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
@@ -98,6 +100,7 @@ class PlayerSession(QObject):
         self.code, self.status, self.started_at = code, None, time.monotonic()
         self._last_path = self._last_server = self._last_command = None
         self.command_notice = set()
+        self._lost_room = None
         self._reset_relay_notes()
         self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
@@ -211,11 +214,17 @@ class PlayerSession(QObject):
             return
         self.status = status
         path = status.get("path") if status.get("joined") else None
+        room = status.get("room") or self.room_info[0]
         if path != self._last_path:                # 连上、切换路径、掉线：日志里写一行醒目的标记
             if path is None:
                 self._mark("与房主的连接中断，正在重连", TAG_DOWN)
+                self._lost_room = room or self._lost_room
+                self.notify.emit(t("netjoin.tray_lost", room=self._lost_room))
             elif self._last_path is None:
                 self._mark(f"已连上房主，当前连接：{log_path_name(path)}", path_tag(path))
+                if self._lost_room is not None:     # 掉线后重新连上（第一次连上不通知）
+                    self.notify.emit(t("netjoin.tray_back", room=room or self._lost_room))
+                    self._lost_room = None
             else:
                 self._mark(f"当前连接切换为：{log_path_name(path)}（第 {status.get('switches', 0)} 次切换）",
                            path_tag(path))
@@ -227,10 +236,13 @@ class PlayerSession(QObject):
         if server and server != self._last_server:
             if server == protocol.SERVER_READY:
                 self._mark("房主的服务器已开启，可以进游戏", TAG_DIRECT)
+                if self._last_server is not None:   # 连上时服务器本来就开着不通知，等开服的才通知
+                    self.notify.emit(t("netjoin.tray_server_ready", room=room))
             elif server == protocol.SERVER_STARTING:
                 self._mark("房主正在开服", TAG_RELAY)
             elif self._last_server is not None:
                 self._mark("房主的服务器已关闭", TAG_DOWN)
+                self.notify.emit(t("netjoin.tray_server_closed", room=room))
             self._last_server = server
         self._check_command(status)
         self.changed.emit()
@@ -251,6 +263,7 @@ class PlayerSession(QObject):
         self._mark(f"房主修改了{what}，进服命令已自动更新；进服前请重新点「复制命令」", TAG_RELAY)
         self.command_notice |= changed
         self.command_changed.emit()
+        self.notify.emit(t("netjoin.command_changed_toast", what=self.command_notice_what()))
 
     def command_notice_what(self) -> str:
         """界面上「房主改了……」里的内容（随界面语言）。"""

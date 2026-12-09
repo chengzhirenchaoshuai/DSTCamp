@@ -859,8 +859,11 @@ class MainWindow(QWidget):
         from dstools.qt.tunnel.netbridge_host import NetbridgeHost
         from dstools.qt.tunnel.netbridge_join import PlayerSession
         ctx.netbridge_host = NetbridgeHost(ctx, supervise=not self.client_mode)   # 客户端模式不开服，不用巡检
-        # 好友直连玩家侧连接：不随页面或加入房间窗口创建，切页签、关窗口都不影响
+        # 好友直连玩家侧连接：不随页面创建，切页签、关窗口都不影响
         ctx.netbridge_player = PlayerSession(self)
+        # 好友进出房间、房主服务器开关、掉线重连等：窗口不在前台时发托盘通知
+        ctx.netbridge_host.notify.connect(self._netbridge_tray_notify)
+        ctx.netbridge_player.notify.connect(self._netbridge_tray_notify)
         # 「我的名字」两边共用：没自己设时按存档栏当前 Steam 账号取昵称；改名后在跑的房间给好友补发房主名字
         ctx.netbridge_player.name_func = ctx.netbridge_host.host_name
         ctx.netbridge_player.renamed.connect(ctx.netbridge_host.refresh_room_info)
@@ -1409,6 +1412,15 @@ class MainWindow(QWidget):
         )
         self._tray_menu = menu
         self.tray.show()
+
+    def _netbridge_tray_notify(self, text: str) -> None:
+        """好友直连的托盘通知：只在窗口最小化、藏在托盘或没被激活时弹（在前台时界面和连接日志里已经看得到）。"""
+        tray = getattr(self, "tray", None)
+        if tray is None or not tray.isVisible():
+            return
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            return
+        tray.showMessage(t("tab.netbridge").strip(), text)
 
     def restore_from_tray(self) -> None:
         self.showNormal()

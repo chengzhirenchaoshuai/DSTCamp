@@ -85,6 +85,7 @@ def _master_name(cluster) -> str | None:
 
 class NetbridgeHost(QObject):
     changed = Signal(str)            # 存档路径：状态变了，开服页据此刷新
+    notify = Signal(str)             # 值得托盘通知的事（好友进入、离开房间）；主窗口不在前台时才弹
 
     def __init__(self, ctx, supervise: bool = True):
         """supervise 为 False（客户端模式）时不开每秒巡检：不会开服，也就不会拉起房主桥接。"""
@@ -285,6 +286,8 @@ class NetbridgeHost(QObject):
             who = _who(run, pid)
             if old is None:
                 self._mark(run.cluster, f"好友 {who} 已连上，当前连接：{log_path_name(path)}", path_tag(path))
+                self.notify.emit(t("netbridge.tray_friend_joined", who=run.names.get(pid) or pid,
+                                   room=host_setup.room_name(run.cluster)))
             elif old != path:
                 switches = next((p.get("switches", 0) for p in players if p["id"] == pid), 0)
                 self._mark(run.cluster, f"好友 {who} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
@@ -292,6 +295,8 @@ class NetbridgeHost(QObject):
                 run.trying_steps.pop(pid, None)    # 每次回到中继重新计「仍在尝试」
         for pid in run.paths.keys() - paths.keys():
             self._mark(run.cluster, f"好友 {_who(run, pid)} 已断开", TAG_DOWN)
+            self.notify.emit(t("netbridge.tray_friend_left", who=run.names.get(pid) or pid,
+                               room=host_setup.room_name(run.cluster)))
             run.names.pop(pid, None)
             run.trying_steps.pop(pid, None)
             run.relay_noted.discard(pid)
