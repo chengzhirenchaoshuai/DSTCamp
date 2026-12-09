@@ -110,15 +110,38 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.1.2 changes
+## 2.2.0 changes
 
 ### ✨ New features
+
+- New "Friend Direct" tab: the host opens a room and sends the room code to friends, who paste it to join; it connects over IPv6 directly when possible, otherwise relays through a bridge tunnel (Lolia, Sakura or a self-hosted node). Hosts can see room members, remove friends and regenerate the room code; friends get a recent-rooms list and one-click launch-and-join; both sides have a connection log.
+- New "Client Mode": people who only join friends' rooms can pick it on first launch, and only "Join a Friend's Room" is shown; switch any time from Settings.
+- Settings adds "Hide Local Saves", so the save dropdown lists only server saves.
+
+### ✨ Improvements
+
+- When hosting on your own PC, the public-IP connect code is hidden by default (most home broadband has no public IP, so it showed green yet could not be joined); the home page shows direct codes only as "address:port".
+- "Collect logs" packs faster and shows progress; log bundles include each Mod's Steam registration status.
+- Network check can be stopped at any time.
+
+### 🐞 Fixes
+
+- In multi-world saves, events such as Hallow's Nights turned on in the main world were missing in the caves.
+- frpc logs contained garbage like "□[0m".
+- The close badge on server world tabs showed a needless "Close window" tooltip on hover.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.1.2)</strong></summary>
+
+### 2.1.2
+
+#### ✨ New features
 
 - World settings support Heap of Foods and the Tropical Adventures remake.
 - World presets and Mod presets can be edited directly and given icons.
 - "Save as Preset" saves the currently enabled Mods directly, without ticking them one by one.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - The config window of Mods with many options opens faster (about 1.4 s down to 0.4 s).
 - When there are too many sound files, the warning suggests players install FmodLimit (now among the recommended Mods); the pre-launch warning can be turned off per save.
@@ -126,12 +149,9 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - The preset and Mod preset windows no longer preselect the first row, and double-clicking a Mod preset applies it.
 - "Pick from Save" for admins and the blocklist shows progress while reading, and repeated clicks no longer open several windows.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Some Mods' configs could not be read (such as the Huahua World ranking system).
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.1.1)</strong></summary>
 
 ### 2.1.1
 
