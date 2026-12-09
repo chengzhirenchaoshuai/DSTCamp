@@ -144,6 +144,46 @@ def test_recent_rooms_merge_same_room_and_limit():
     assert [r["code"] for r in loaded] == [rooms[0]["code"], rooms[1]["code"]]   # 去掉坏码和重复，按时间排
 
 
+def test_find_bridges_only_matches_this_saves_bridge_tunnels():
+    """「删除隧道」要一起删的牵线隧道：Lolia、樱花上只认这个存档的牵线隧道（含换节点留下的多条），
+    不碰别的存档的牵线隧道和这个存档的游戏映射隧道；自建节点按记账的端口。"""
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace
+    from dstools.features.lolia import api as lolia_api
+    from dstools.features.netbridge import host_setup as hs
+    from dstools.features.sakura import api as sakura_api
+    from dstools.models import Platform, SaveSource
+
+    root = Path(tempfile.mkdtemp())
+    mine, other = (SimpleNamespace(path=root / name, source=SaveSource.SERVER, platform=Platform.STEAM)
+                   for name in ("Cluster_1", "Cluster_2"))
+
+    def sakura_name(cluster, shard):
+        return sakura_api.sanitize_tunnel_name(cluster.path.name, shard, cluster.source.value, cluster.platform.value,
+                                               cluster_identity=hs.stable_path_key(cluster.path))
+
+    lolia = [{"name": "a", "remark": hs.lolia_bridge_remark(mine)}, {"name": "b", "remark": hs.lolia_bridge_remark(mine)},
+             {"name": "c", "remark": hs.lolia_bridge_remark(other)},
+             {"name": "d", "remark": lolia_api.make_remark("Cluster_1", "Master", "server", "steam",
+                                                           hs.stable_path_key(mine.path))}]
+    sakura = [{"id": 1, "name": sakura_name(mine, hs._BRIDGE_SHARD)}, {"id": 2, "name": sakura_name(other, hs._BRIDGE_SHARD)},
+              {"id": 3, "name": sakura_name(mine, "Master")}]
+    saved = (lolia_api.is_logged_in, lolia_api.list_tunnels, sakura_api.list_tunnels,
+             hs.app_settings.get_sakura_token, hs.selfhost_bridge_port)
+    lolia_api.is_logged_in, lolia_api.list_tunnels = lambda: True, lambda: lolia
+    sakura_api.list_tunnels, hs.app_settings.get_sakura_token = lambda token: sakura, lambda: "token"
+    hs.selfhost_bridge_port = lambda path: 7001 if path == mine.path else None
+    try:
+        found, errors = hs.find_bridges(mine)
+    finally:
+        (lolia_api.is_logged_in, lolia_api.list_tunnels, sakura_api.list_tunnels,
+         hs.app_settings.get_sakura_token, hs.selfhost_bridge_port) = saved
+    assert errors == []
+    assert found == [{"provider": "lolia", "tunnel": "a"}, {"provider": "lolia", "tunnel": "b"},
+                     {"provider": "sakura", "tunnel": 1}, {"provider": "selfhost", "tunnel": 7001}], found
+
+
 def test_stable_ipv6_selection():
     """只留稳定全局地址；默认出口网卡优先，同网卡内路由通告地址排在 DHCPv6 前（数据仿照实测）。"""
     RA, DHCP, LINK, RAND = ip6.PREFIX_ROUTER_ADVERTISEMENT, ip6.PREFIX_DHCP, ip6.SUFFIX_LINK_LAYER, ip6.SUFFIX_RANDOM

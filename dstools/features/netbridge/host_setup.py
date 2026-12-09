@@ -203,6 +203,52 @@ def delete_bridge(cluster, settings: dict, remote: bool = True, keep_config: boo
         delete_lolia_bridge(cluster, settings.get("tunnel") if remote else None, keep_config)
 
 
+def find_bridges(cluster) -> tuple[list[dict], list[str]]:
+    """（工作线程）在三种穿透上找这个存档的所有牵线隧道（Lolia 按备注、樱花按隧道名、自建节点按记账的端口），
+    包括换隧道类型 / 换节点时没删成的旧隧道。返回 ([{"provider", "tunnel"}], [查询失败的说明])；
+    没登录 Lolia、没樱花 Token 的平台直接跳过（查不了，也没法删）。"""
+    found, errors = [], []
+    if lolia_api.is_logged_in():
+        try:
+            remark = lolia_bridge_remark(cluster)
+            found += [{"provider": PROVIDER_LOLIA, "tunnel": x["name"]} for x in lolia_api.list_tunnels()
+                      if (x.get("remark") or "").strip() == remark]
+        except Exception as exc:                  # 网络、接口错误：报给调用方，不影响查别的平台
+            errors.append(f"Lolia：{exc}")
+    token = app_settings.get_sakura_token()
+    if token:
+        try:
+            name = sakura_api.sanitize_tunnel_name(cluster.path.name, _BRIDGE_SHARD, cluster.source.value,
+                                                   cluster.platform.value, cluster_identity=stable_path_key(cluster.path))
+            found += [{"provider": PROVIDER_SAKURA, "tunnel": int(x["id"])} for x in sakura_api.list_tunnels(token)
+                      if x.get("name") == name]
+        except Exception as exc:
+            errors.append(f"{t('netbridge.provider_sakura')}：{exc}")
+    port = selfhost_bridge_port(cluster.path)
+    if port:
+        found.append({"provider": PROVIDER_SELFHOST, "tunnel": port})
+    return found, errors
+
+
+def delete_found_bridges(cluster, bridges: list[dict], keep_config: bool) -> list[str]:
+    """（工作线程）删除 find_bridges 找到的隧道，返回删不掉的说明。keep_config：正在用的隧道还要它的配置文件。"""
+    failures = []
+    if not keep_config:
+        bridge_frpc_config_path(cluster).unlink(missing_ok=True)
+    for bridge in bridges:
+        provider, tunnel = bridge["provider"], bridge["tunnel"]
+        try:
+            if provider == PROVIDER_SELFHOST:
+                app_settings.set_selfhost_frp_mapping(cluster.path, _BRIDGE_SHARD, None)
+            elif provider == PROVIDER_SAKURA:
+                delete_sakura_bridge(int(tunnel))
+            else:
+                delete_lolia_bridge(cluster, str(tunnel), keep_config=True)
+        except Exception as exc:
+            failures.append(f"{t(f'netbridge.provider_{provider}')}：{exc}")
+    return failures
+
+
 def bridge_node_id(provider: str, cluster) -> int | None:
     """这个存档的牵线隧道要用的节点：在好友直连页给这个存档选过就用它，没选过沿用「内网穿透」页当前选的节点。"""
     settings = app_settings.get_netbridge_host(cluster.path) if cluster is not None else None

@@ -407,6 +407,7 @@ class HostPanel(QWidget):
         self._load_overview()
         self.refresh()
         self._update_row_widths()                  # 按弹窗里的实际字体量下拉框、节点按钮
+        self._scan_bridges()                       # 后台查三种穿透上这个存档留下的牵线隧道
         self._settings_dialog.adjustSize()
         # 弹窗只建一次、尺寸随内容变：每次打开都按当前尺寸摆到主窗口正中（Qt 只在第一次显示时居中）
         dialog, owner = self._settings_dialog, self.window()
@@ -424,19 +425,54 @@ class HostPanel(QWidget):
         self._close_card.setVisible(enabled)
         self._code_card.setVisible(enabled)
         self._regen_button.setEnabled(not self._busy)
-        settings = self._settings()
-        kept = bool(settings and not enabled and settings.get("provider") and settings.get("relay_port"))
+        extra = self._spare_bridges(enabled)
+        kept = bool(extra)
         self._release_card.setVisible(kept)
         if kept:
-            self._dlg_release_text.setText(t("netroom.release_desc",
-                                             provider=t(f"netbridge.provider_{settings['provider']}")))
+            counts = {}
+            for bridge in extra:
+                counts[bridge["provider"]] = counts.get(bridge["provider"], 0) + 1
+            where = t("netroom.release_sep").join(
+                t("netroom.release_item", provider=t(f"netbridge.provider_{p}"), n=n) for p, n in counts.items())
+            self._dlg_release_text.setText(t("netroom.release_desc_open" if enabled else "netroom.release_desc",
+                                             where=where))
         self._release_button.setEnabled(not self._busy)
-        # 卡片显隐变了（开关房间、删除隧道）：弹窗按内容收紧高度，不然多出的空白会把标题和状态行拉开
+        # 卡片显隐变了（开关房间、删除隧道）：弹窗按内容收紧高度，不然多出的空白会把标题和状态行拉开；
+        # 开关房间、换隧道后重新查一遍留下的牵线隧道
         cards = (enabled, kept)
         if cards != getattr(self, "_dlg_cards", None):
+            if getattr(self, "_dlg_cards", None) is not None and cards[0] != self._dlg_cards[0]:
+                self._scan_bridges()
             self._dlg_cards = cards
             if self._settings_dialog.isVisible():
                 QTimer.singleShot(0, self._fit_settings_dialog)
+
+    # ---- 留下的牵线隧道 ----
+    def _scan_bridges(self) -> None:
+        """后台在 Lolia、樱花、自建节点上找这个存档的所有牵线隧道（含换类型 / 换节点时没删成的旧隧道）。"""
+        cluster = self._cluster
+        self._bridge_scan_gen = getattr(self, "_bridge_scan_gen", 0) + 1
+        gen = self._bridge_scan_gen
+        self._bridge_scan = None
+        if cluster is None or cluster.source != SaveSource.SERVER:
+            return
+
+        def done(result) -> None:
+            if gen == self._bridge_scan_gen and cluster is self._cluster:
+                self._bridge_scan = result
+                self.refresh()
+
+        run_async(lambda: host_setup.find_bridges(cluster), done, lambda _exc: None)
+
+    def _spare_bridges(self, enabled: bool) -> list[dict]:
+        """可以删的牵线隧道：房间关着时是查到的全部；开着时去掉正在用的那条（只剩别的平台、旧节点上的）。"""
+        found = (getattr(self, "_bridge_scan", None) or ([], []))[0]
+        settings = self._settings()
+        if not enabled or not settings:
+            return list(found)
+        provider, tunnel = settings.get("provider"), str(settings.get("tunnel"))
+        return [b for b in found if b["provider"] != provider
+                or (provider != host_setup.PROVIDER_SELFHOST and str(b["tunnel"]) != tunnel)]
 
     def _fit_settings_dialog(self) -> None:
         """按内容重设弹窗大小，保持中心位置不动。"""
@@ -448,24 +484,33 @@ class HostPanel(QWidget):
         dialog.move(center - dialog.rect().center())
 
     def _release_tunnel(self) -> None:
-        """删掉关闭房间后保留着的牵线隧道（腾出名额 / 自建节点端口）。房间设置一起清掉，之后再开房会建新隧道、
-        房间码会变；账号上的隧道删不掉（没登录、没 Token、网络失败）时提示原因，本地照样清掉。"""
+        """一起删掉这个存档留下的牵线隧道（三种穿透上查到的全部；开着房时不动正在用的那条），腾出名额。
+        房间关着时这个存档的房间设置一起清掉，之后再开房会建新隧道、房间码会变；
+        账号上的隧道删不掉（没登录、没 Token、网络失败）时提示原因，本地照样清掉。"""
         cluster = self._cluster
         settings = self._settings()
-        if cluster is None or self._busy or not settings or settings["enabled"]:
+        enabled = bool(settings and settings["enabled"])
+        bridges = self._spare_bridges(enabled)
+        if cluster is None or self._busy or not bridges:
             return
-        if not dialogs.ask_yes_no(self._ui_parent(), t("netroom.release_card"), t("netroom.release_confirm"),
+        if not dialogs.ask_yes_no(self._ui_parent(), t("netroom.release_card"),
+                                  t("netroom.release_confirm_open" if enabled else "netroom.release_confirm"),
                                   danger=True):
             return
-        work = self.ctx.netbridge_host.release_cluster(cluster, True)
-        if work is None:
-            return
-        self._codes.pop(str(cluster.path), None)
+        # 关着房：先在界面线程清掉房间设置、停桥接、删本地配置（账号上的隧道下面按查到的列表删）
+        release = None if enabled else self.ctx.netbridge_host.release_cluster(cluster, False)
+        if not enabled:
+            self._codes.pop(str(cluster.path), None)
         self._set_busy(True)
+
+        def work() -> list[str]:
+            failures = release() if release is not None else []
+            return failures + host_setup.delete_found_bridges(cluster, bridges, keep_config=enabled)
 
         def done(failures: list[str]) -> None:
             self._set_busy(False)
             self._load_overview(force=True)        # 名额用量变了
+            self._scan_bridges()
             if failures:
                 dialogs.show_warning(self._ui_parent(), t("netroom.release_card"),
                                      t("netroom.release_partial", detail="\n".join(failures)))
@@ -474,6 +519,7 @@ class HostPanel(QWidget):
 
         def error(exc: Exception) -> None:
             self._set_busy(False)
+            self._scan_bridges()
             dialogs.show_error(self._ui_parent(), t("netroom.release_card"), t("netroom.release_partial", detail=exc))
 
         run_async(work, done, error)
