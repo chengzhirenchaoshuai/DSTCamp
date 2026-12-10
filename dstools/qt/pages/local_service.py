@@ -3062,6 +3062,53 @@ class LocalServicePage(Page):
         dialogs.show_error(self.window(), t("local.install_title"), t("local.legacy_prepare_failed", detail="\n".join(prepared.errors)))
         return False
 
+    def _unattended_mod_update(self, cluster, known_outdated, log, done) -> None:
+        """无人值守流程用：后台更新存档启用的工坊 Mod 中需要更新的部分，不弹窗；done(outcome) 在界面线程回调。
+        非 Steam 存档或没有需要处理的 Mod 时直接回调空结果。"""
+        from dstools.features.local_service.unattended_mods import ModUpdateOutcome, update_mods_unattended
+        from dstools.features.mod.sync import get_enabled_mod_ids
+        if cluster.platform != Platform.STEAM:
+            done(ModUpdateOutcome())
+            return
+        enabled = [str(w) for w in get_enabled_mod_ids(cluster)]
+        steamcmd = get_backend() is SteamBackend.STEAMCMD
+        outdated = [w for w in known_outdated if w in enabled]
+
+        def work():
+            return update_mods_unattended(enabled, steamcmd_channel=steamcmd, known_outdated=outdated, log=log)
+
+        def finished(outcome) -> None:
+            if outcome.updated:
+                self._steamcmd_mod_check = None
+                self.ctx.workshop_mods_changed.emit()
+            done(outcome)
+
+        run_async(work, finished, lambda exc: done(ModUpdateOutcome(error=f"{type(exc).__name__}: {exc}")))
+
+    def _prepare_legacy_mods_quiet(self, cluster) -> str:
+        """无人值守版的 _prepare_legacy_mods_for_start：不弹窗，失败时返回原因（成功返回空串）。"""
+        if cluster.platform != Platform.STEAM:
+            return ""
+        mods_root = self._runtime_mods_root()
+        if mods_root is None:
+            return ""
+        from dstools.features.mod.legacy_v1 import prepare_enabled_legacy_mods
+        from dstools.features.mod.parser import find_shared_ugc_directory
+        from dstools.features.mod.sync import get_enabled_mod_ids
+        from dstools.features.mod.v1_shadow import find_shadowed_mods, remove_shadowed_mods
+        enabled_ids = get_enabled_mod_ids(cluster)
+        ugc_directory = find_shared_ugc_directory()
+        if ugc_directory is not None:
+            shadowed = find_shadowed_mods(enabled_ids, mods_root, Path(ugc_directory) / "content" / "322330",
+                                          with_versions=False)
+            if shadowed:
+                try:
+                    remove_shadowed_mods(shadowed)
+                except OSError as exc:
+                    return t("local.v1_shadow_failed", error=str(exc))
+        prepared = prepare_enabled_legacy_mods(enabled_ids, mods_root)
+        return "" if prepared.completed else "\n".join(prepared.errors)
+
     def _resolve_v1_shadows(self, enabled_ids, server_mods_root: Path) -> bool:
         """启用的 V2 Mod 在专服 mods 下还有旧副本时直接清理（见 v1_shadow.py）：文件夹移入回收站、
         链接只删链接，完成后渐隐提示。清理失败返回 False 并报错，否则专服会照样加载旧版本。"""

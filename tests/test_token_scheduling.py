@@ -368,6 +368,12 @@ def test_auto_restart_controller_flow() -> None:
         choose_calls = []
         switch_calls = []
         opts = {"switch": True, "alternative": NEW_B, "minutes": 30, "hold": None}
+        from dstools.features.local_service.unattended_mods import ModUpdateOutcome
+        mod_update = {"outcome": ModUpdateOutcome(), "calls": []}
+
+        def unattended_mod_update(_cluster, known, _log, done):
+            mod_update["calls"].append(tuple(known))
+            done(mod_update["outcome"])
 
         def make_proc(name, *, ready=True, status=ServerStatus.RUNNING):
             procs[name] = SimpleNamespace(cluster_path=cluster.path, shard_name=name, is_master=name == "Master",
@@ -399,6 +405,8 @@ def test_auto_restart_controller_flow() -> None:
             _continue_start_shard=lambda _c, shard, _arg: (events.append(("start", shard.name)),
                                                            make_proc(shard.name, ready=False)),
             _select_master_console_tab=lambda _c: None,
+            _unattended_mod_update=unattended_mod_update,
+            _prepare_legacy_mods_quiet=lambda _c: "",
             window=lambda: None,
         )
         crash = SimpleNamespace(category="unknown", title="服务器启动失败")
@@ -414,7 +422,7 @@ def test_auto_restart_controller_flow() -> None:
                 patch.object(controller_module.luajit_injector, "needs_regeneration", return_value=False):
             controller = controller_module.AutoRestartController.__new__(controller_module.AutoRestartController)
             controller_module.QObject.__init__(controller)
-            controller._page, controller._states = page, {}
+            controller._page, controller._states, controller._outdated = page, {}, {}
             controller._log_path = root / "logs" / "auto_restart.log"
 
             # 1. 手动启动就失败（世界没就绪过）：不重启
@@ -508,6 +516,20 @@ def test_auto_restart_controller_flow() -> None:
             controller.on_failure(make_proc("Master", status=ServerStatus.CRASHED), crash)
             assert state.phase == "gave_up" and str(MAX_CRASH_RESTARTS) in state.reason
             assert "放弃自动重启" in (root / "logs" / "auto_restart.log").read_text(encoding="utf-8")
+
+            # 9. 拉起前更新了 Mod：洞穴还在跑也要一并重启（各世界 Mod 版本必须一致），已知过期的交给更新
+            state.budget.reset()
+            controller.cancel(cluster)
+            events.clear()
+            make_proc("Caves")
+            controller.note_outdated(cluster, ["123", "abc"])
+            mod_update["outcome"] = ModUpdateOutcome(updated=["123"])
+            controller.on_failure(make_proc("Master", status=ServerStatus.CRASHED), crash)
+            controller._run(key)
+            assert mod_update["calls"][-1] == ("123",), "只把已知过期的工坊 ID 交给更新"
+            assert ("stop", ("Master", "Caves")) in events or ("stop", ("Caves",)) in events, "洞穴要停下重启"
+            assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
+            assert not controller.outdated_ids(cluster), "更新成功后清掉过期记录"
 
 
 if __name__ == "__main__":

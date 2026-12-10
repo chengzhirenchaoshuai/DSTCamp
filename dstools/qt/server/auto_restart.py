@@ -7,6 +7,8 @@
    否则用原令牌拉起（忽略其等待标记）；
 3. 注册冲突时不停服，等专服自行重试成功；设定了等待分钟数时，到点仍冲突且池中有替代令牌才停服换令牌重启；
    超过 TOKEN_WAIT_LIMIT 不再管理。注册成功即结束本轮并记录用时。
+4. 拉起前先更新过期的 Mod（SteamCMD 通道按 Web API 查；Steam 客户端通道只处理专服报过 [Mod Warning] 的），
+   更新失败照常拉起；更新了 Mod 而同存档还有世界在运行时改为整组重启，V1 Mod 拉起前重新解压。
 全程不弹模态框（用户可能不在电脑前），失败原因显示在横幅并发托盘通知。
 """
 
@@ -56,6 +58,8 @@ class AutoRestartController(QObject):
         super().__init__(page)
         self._page = page
         self._states: dict[str, _ClusterState] = {}
+        # 已知过期的工坊 Mod（存档路径 -> 工坊 ID）：专服报出 [Mod Warning] 时记下，拉起前让 Steam 先下载
+        self._outdated: dict[str, set[str]] = {}
         self._log_path = data_dir("auto_restart") / "auto_restart.log"
 
     # ── 页面回调 ────────────────────────────────────────────────────────
@@ -113,6 +117,15 @@ class AutoRestartController(QObject):
             self._log(cluster, f"注册成功，距崩溃 {self._elapsed(state)}，共拉起 {state.attempts} 次")
         self._finish_if_ready(str(proc.cluster_path), state)
 
+    def note_outdated(self, cluster, workshop_ids) -> None:
+        """记下专服报告过期的 Mod，下次拉起前先更新它们。"""
+        ids = {str(w) for w in workshop_ids if str(w).isdigit()}
+        if ids:
+            self._outdated.setdefault(str(cluster.path), set()).update(ids)
+
+    def outdated_ids(self, cluster) -> set[str]:
+        return set(self._outdated.get(str(cluster.path), ()))
+
     def poll(self) -> None:
         for key, state in list(self._states.items()):
             if state.phase == "starting":
@@ -166,6 +179,42 @@ class AutoRestartController(QObject):
         master_running = master is not None and self._running(cluster, master.name)
         if master is not None and not master_running and master.name in state.group:
             state.shards.add(master.name)  # 从世界崩溃时主世界也已经掉了：从世界单独起来连不上，带上主世界
+        self._update_mods_then(cluster, state, lambda: self._stop_then_start(cluster, state))
+
+    def _update_mods_then(self, cluster, state: _ClusterState, then) -> None:
+        """拉起前先把过期的 Mod 更新好，否则拉起来还是旧版，玩家照样进不来。更新失败不拦拉起（旧版也比停着好）。
+
+        更新了 Mod 而同存档还有世界在运行时改为整组重启：各世界加载的 Mod 版本必须一致。"""
+        key = str(cluster.path)
+        known = sorted(self._outdated.get(key, ()))
+
+        def log(line: str) -> None:
+            self._log(cluster, f"[Mod 更新] {line}")  # 后台线程调用：只追加日志文件
+
+        def done(outcome) -> None:
+            if state.phase != "starting":
+                return  # 更新期间被用户取消
+            if outcome.error:
+                self._log(cluster, f"Mod 更新失败（{outcome.error}），仍按现有版本拉起")
+            elif outcome.failed:
+                self._log(cluster, f"{len(outcome.failed)} 个 Mod 没更新成功（{'、'.join(outcome.failed)}），仍按现有版本拉起")
+            if outcome.updated:
+                self._outdated.pop(key, None)
+                self._log(cluster, f"已更新 {len(outcome.updated)} 个 Mod：{'、'.join(outcome.updated)}")
+                running = {s.name for s in cluster.shards if self._running(cluster, s.name)}
+                if not state.full and running - state.shards:
+                    state.full = True
+                    state.group |= running | state.shards
+                    self._log(cluster, f"Mod 有更新，{'、'.join(sorted(running))} 一并重启，保持各世界 Mod 版本一致")
+            elif not outcome.error and not outcome.failed:
+                self._outdated.pop(key, None)
+            then()
+
+        self._page._unattended_mod_update(cluster, known, log, done)
+
+    def _stop_then_start(self, cluster, state: _ClusterState) -> None:
+        if state.phase != "starting":
+            return
         targets = self._target_shards(cluster, state)
         stop_first = [s for s in targets if self._running(cluster, s.name)]
         self._page._stop_shards_and_then(cluster, stop_first, lambda: self._start(cluster, state, targets))
@@ -197,6 +246,11 @@ class AutoRestartController(QObject):
         # 无人值守不弹框：存档写坏了照常拉起只会读档报错，或不报错地生成新世界，交给用户处理
         if save_integrity.find_save_problems([shard.path for shard in targets]):
             self._give_up(cluster, state, t("local.auto_restart_reason_save_damaged"))
+            return
+        # Mod 刚更新过时 V1 Mod 要重新解压到专服 mods 目录，否则加载的还是旧副本
+        legacy_error = page._prepare_legacy_mods_quiet(cluster)
+        if legacy_error:
+            self._give_up(cluster, state, t("local.auto_restart_reason_legacy", detail=legacy_error))
             return
         keys = {(str(cluster.path), shard.name) for shard in targets}
         page._launching_keys.update(keys)
