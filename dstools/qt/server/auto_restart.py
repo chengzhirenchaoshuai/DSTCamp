@@ -394,8 +394,9 @@ class AutoRestartController(QObject):
                 return
             state.attempts += 1
             token = read_token(cluster.token_path or (cluster.path / "cluster_token.txt"))
+            since = "距开始" if state.planned else "距崩溃"
             self._log(cluster, f"第 {state.attempts} 次拉起 {'、'.join(s.name for s in targets)}，"
-                               f"令牌 {token_fingerprint(token)[:8] if token else '-'}，距崩溃 {self._elapsed(state)}")
+                               f"令牌 {token_fingerprint(token)[:8] if token else '-'}，{since} {self._elapsed(state)}")
             for shard in targets:
                 page._continue_start_shard(cluster, shard, storage_args)
             page._select_master_console_tab(cluster)
@@ -475,6 +476,10 @@ class AutoRestartController(QObject):
         cluster = next((c for c in self._page.ctx.env.clusters if str(c.path) == key), None)
         if cluster is None:
             state.phase = "idle"
+            return
+        if state.attempts == 0:
+            # 还没拉起：此刻在跑的是正在关的旧进程（整组重启、更新重启），它们"已就绪"不代表恢复了
+            # （真机端到端实测：没有这一条时更新重启刚开始关服就被判完成，关完后没人拉起）
             return
         names = [s.name for s in self._target_shards(cluster, state)]
         procs = [self._page.manager.get(cluster.path, name) for name in names]

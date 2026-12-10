@@ -395,16 +395,23 @@ def test_auto_restart_controller_flow() -> None:
             for proc, nonce in list(controller.updates._states[key].queries.items()):
                 controller.feed_lines(proc, [f"[00:01:00]: DSTCampA:{nonce}\t0\t{counts[proc.shard_name]}"])
 
+        deferred_stop = []  # 非空时关服不立即完成，模拟旧进程还在退出
+
         def stop_then(_cluster, shards, on_done):
-            for shard in shards:
-                procs.pop(shard.name, None)
-            events.append(("stop", tuple(s.name for s in shards)))
-            on_done()
+            def finish():
+                for shard in shards:
+                    procs.pop(shard.name, None)
+                events.append(("stop", tuple(s.name for s in shards)))
+                on_done()
+            if deferred_stop:
+                deferred_stop.append(finish)
+            else:
+                finish()
 
         page = SimpleNamespace(
             ctx=SimpleNamespace(env=SimpleNamespace(clusters=[cluster], klei_root=root),
                                 ensure_lobby_accel=lambda _c, callback: callback(True, "")),
-            manager=SimpleNamespace(get=lambda _path, name: procs.get(name)),
+            manager=SimpleNamespace(get=lambda _path, name: procs.get(name), running=lambda: list(procs.values())),
             _cluster_for_running_process=lambda _proc, _current: cluster,
             _master_shard=lambda _c: cluster.shards[0],
             _stop_shards_and_then=stop_then,
@@ -571,7 +578,14 @@ def test_auto_restart_controller_flow() -> None:
                 upd._run(key)
                 assert mod_update["check_all"] is False
                 assert ustate.phase == "querying" and len(ustate.queries) == 2, "向每个世界查在线人数"
+                deferred_stop.append(None)
                 answer_players({"Master": 0, "Caves": 0})
+                with patch.object(controller_module, "load_cluster_config",
+                                  return_value=SimpleNamespace(network={"offline_cluster": True})):
+                    controller.poll()  # 离线存档不等注册，最容易把正在关的旧进程当成已恢复
+                assert state.phase == "starting", "旧进程还在关：已就绪的旧进程不能算重启完成（真机端到端发现）"
+                deferred_stop.pop()()
+                deferred_stop.clear()
                 assert ("stop", ("Master", "Caves")) in events, "整组正常关服"
                 assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
                 assert state.planned and state.phase == "starting"
