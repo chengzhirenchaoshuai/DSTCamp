@@ -140,6 +140,10 @@ class AutoRestartController(QObject):
     def outdated_ids(self, cluster) -> set[str]:
         return set(self._outdated.get(str(cluster.path), ()))
 
+    def has_unmapped_outdated(self, cluster) -> bool:
+        """专服报过的过期 Mod 里有名字对不上工坊 ID 的。"""
+        return any(key.startswith("?") for key in self._outdated_notice.get(str(cluster.path), {}))
+
     def on_mods_outdated(self, cluster, mods: dict[str, str], source: str) -> None:
         """运行中的专服 Mod 已过期（新玩家进不来）。mods 为 {工坊 ID: 名字}，对不上工坊 ID 的键为 "?名字"；
         source 为 chat（专服 [Mod Warning]）或 web（工坊比开服时加载的版本新）。

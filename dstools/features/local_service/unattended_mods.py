@@ -22,13 +22,18 @@ class ModUpdateOutcome:
         return not self.error and not self.failed
 
 
-def update_mods_unattended(enabled_ids, *, steamcmd_channel: bool, known_outdated=(),
+def update_mods_unattended(enabled_ids, *, steamcmd_channel: bool, known_outdated=(), fallback_ids=(),
                            log: Callable[[str], None]) -> ModUpdateOutcome:
-    """更新存档启用的工坊 Mod 中需要更新的部分，在后台线程调用。"""
+    """更新存档启用的工坊 Mod 中需要更新的部分，在后台线程调用。
+
+    fallback_ids：Steam 客户端通道下专服报了过期、但名字对不上工坊 ID 时，改让 Steam 逐个核对这些 Mod
+    （调用方传存档启用且已订阅的），否则重启后可能还是旧版。"""
     ids = [str(w) for w in dict.fromkeys(enabled_ids) if str(w).isdigit()]
     if steamcmd_channel:
         return _update_steamcmd(ids, log)
     targets = [str(w) for w in dict.fromkeys(known_outdated) if str(w).isdigit()]
+    if not targets:
+        targets = [str(w) for w in dict.fromkeys(fallback_ids) if str(w).isdigit()]
     if not targets:
         return ModUpdateOutcome()
     return _update_steam_client(targets, log)

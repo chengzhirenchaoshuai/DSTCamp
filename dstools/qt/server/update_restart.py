@@ -145,7 +145,8 @@ class UpdateRestartController(QObject):
                 self._auto._log(cluster, f"已下载 {len(outcome.updated)} 个 Mod 的新版本：{'、'.join(outcome.updated)}")
             self._begin_countdown(cluster, state)
 
-        self._page._unattended_mod_update(cluster, sorted(self._auto.outdated_ids(cluster)), log, done)
+        self._page._unattended_mod_update(cluster, sorted(self._auto.outdated_ids(cluster)), log, done,
+                                          check_all=self._auto.has_unmapped_outdated(cluster))
 
     def _begin_countdown(self, cluster, state: _UpdateState) -> None:
         total = get_update_countdown_minutes() * 60

@@ -3091,9 +3091,10 @@ class LocalServicePage(Page):
         dialogs.show_error(self.window(), t("local.install_title"), t("local.legacy_prepare_failed", detail="\n".join(prepared.errors)))
         return False
 
-    def _unattended_mod_update(self, cluster, known_outdated, log, done) -> None:
+    def _unattended_mod_update(self, cluster, known_outdated, log, done, check_all: bool = False) -> None:
         """无人值守流程用：后台更新存档启用的工坊 Mod 中需要更新的部分，不弹窗；done(outcome) 在界面线程回调。
-        非 Steam 存档或没有需要处理的 Mod 时直接回调空结果。"""
+        非 Steam 存档或没有需要处理的 Mod 时直接回调空结果。check_all：Steam 客户端通道下没有已知过期的
+        工坊 ID 时，让 Steam 核对存档启用且已订阅的全部 Mod（专服报的过期名字对不上工坊 ID 时用）。"""
         from dstools.features.local_service.unattended_mods import ModUpdateOutcome, update_mods_unattended
         from dstools.features.mod.sync import get_enabled_mod_ids
         if cluster.platform != Platform.STEAM:
@@ -3102,9 +3103,18 @@ class LocalServicePage(Page):
         enabled = [str(w) for w in get_enabled_mod_ids(cluster)]
         steamcmd = get_backend() is SteamBackend.STEAMCMD
         outdated = [w for w in known_outdated if w in enabled]
+        fallback: list[str] = []
+        if check_all and not steamcmd and not outdated:
+            from dstools.features.mod.parser import find_shared_ugc_directory
+            from dstools.features.mod.workshop_acf import read_acf_subscribed_ids
+            ugc_directory = find_shared_ugc_directory()
+            if ugc_directory is not None:
+                subscribed = read_acf_subscribed_ids(Path(ugc_directory) / "content" / "322330")
+                fallback = [w for w in enabled if w.isdigit() and int(w) in subscribed]
 
         def work():
-            return update_mods_unattended(enabled, steamcmd_channel=steamcmd, known_outdated=outdated, log=log)
+            return update_mods_unattended(enabled, steamcmd_channel=steamcmd, known_outdated=outdated,
+                                          fallback_ids=fallback, log=log)
 
         def finished(outcome) -> None:
             if outcome.updated:

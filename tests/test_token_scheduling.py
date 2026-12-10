@@ -371,8 +371,9 @@ def test_auto_restart_controller_flow() -> None:
         from dstools.features.local_service.unattended_mods import ModUpdateOutcome
         mod_update = {"outcome": ModUpdateOutcome(), "calls": []}
 
-        def unattended_mod_update(_cluster, known, _log, done):
+        def unattended_mod_update(_cluster, known, _log, done, check_all=False):
             mod_update["calls"].append(tuple(known))
+            mod_update["check_all"] = check_all
             done(mod_update["outcome"])
 
         def make_proc(name, *, ready=True, status=ServerStatus.RUNNING):
@@ -553,6 +554,7 @@ def test_auto_restart_controller_flow() -> None:
                     encoding="utf-8")
                 mod_update["outcome"] = ModUpdateOutcome(updated=["123"])
                 upd._run(key)
+                assert mod_update["check_all"] is False
                 assert ("stop", ("Master", "Caves")) in events, "整组正常关服"
                 assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
                 assert state.planned and state.phase == "starting"
@@ -576,6 +578,8 @@ def test_auto_restart_controller_flow() -> None:
                 controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
                 upd._run(key)
                 assert ustate.phase == "failed" and "2" in ustate.reason, "1 小时内最多 2 次"
+                controller.on_mods_outdated(cluster, {"?Tips": "Tips"}, "chat")
+                assert controller.has_unmapped_outdated(cluster), "名字对不上工坊 ID 时让 Steam 核对全部已订阅的"
 
 
 if __name__ == "__main__":
