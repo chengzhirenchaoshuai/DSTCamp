@@ -10,6 +10,10 @@
 由 FrpcManager 管理，上次 DSTCamp 退出时遗留的会被认领后重启（与 Lolia 游戏映射相同）；樱花用它自己的
 frpc 按 Token:隧道ID 启动，进程记在 _sakura（不用樱花页的 FrpcManager：它停止完成后才移除记录，
 停了马上重启时会把新进程的记录一起删掉）。
+
+仅 IPv6（不建隧道）的房间只起桥接、不起 frpc；房间码取自桥接状态里的本机地址和实际直连端口（room_code()），
+本机 IPv6 变了在日志和托盘提醒重新复制；好友的回码经 punch() 交给引擎打洞。没有中继，好友的直连中断、
+恢复都写进连接日志。
 """
 
 import threading
@@ -22,8 +26,8 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
-from dstools.features.netbridge import host_setup, identity, path_state, protocol
-from dstools.features.netbridge.engine import HostBridge
+from dstools.features.netbridge import host_setup, identity, path_state, protocol, reply_code
+from dstools.features.netbridge.engine import HostBridge, mask_ipv6
 from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
 from dstools.features.sakura.api import SakuraApiError
 from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
@@ -47,7 +51,7 @@ _RELAY_TRAFFIC_EVERY = 1024 ** 3
 _SAKURA_SHARD = "好友直连"
 # 日志里的隧道名（日志统一中文，不随界面语言变）
 _PROVIDER_LOG_NAMES = {host_setup.PROVIDER_LOLIA: "Lolia", host_setup.PROVIDER_SELFHOST: "自建节点",
-                       host_setup.PROVIDER_SAKURA: "樱花"}
+                       host_setup.PROVIDER_SAKURA: "樱花", host_setup.PROVIDER_DIRECT: "仅 IPv6（不建隧道）"}
 
 
 class _Run:
@@ -70,6 +74,9 @@ class _Run:
         self.traffic_steps: dict[str, int] = {}  # 好友 ID -> 中继流量已提醒几次
         self.synced: tuple | None = None          # 上次核对过的（服务器密码, 世界端口, 房间名），同样的变化不重复处理
         self.names: dict[str, str] = {}          # 好友 ID -> 名字（断开那一刻快照里已没有它，日志要用记下的）
+        self.direct = False                      # 仅 IPv6（不建隧道）的房间
+        self.addrs: tuple = ()                   # 仅 IPv6：上次快照里的本机地址与直连端口（房间码的内容），变了要提醒
+        self.down: set[str] = set()              # 仅 IPv6：直连中断中的好友 ID
 
 
 def _who(run: _Run, pid: str) -> str:
@@ -123,12 +130,41 @@ class NetbridgeHost(QObject):
             return {"state": "starting", "server": protocol.SERVER_OFFLINE}   # 刚开启，下一秒拉起
         if run.error:
             return {"state": "error", "error": run.error, "server": run.server}
+        if run.direct and run.snapshot and not run.snapshot.get("direct_ready"):
+            # 仅 IPv6：本机没有（或暂时没了）稳定 IPv6，好友连不进来；桥接照常在跑，地址回来后自动恢复
+            return {"state": "error", "error": t("netbridge.err_no_ipv6"), "server": run.server}
         proc = self.frpc.get(self._frpc_key(cluster)) or self._sakura.get(str(cluster.path))
         if proc is not None and proc.status in (FrpcStatus.CRASHED, SakuraStatus.CRASHED):
             return {"state": "error", "error": proc.error or "frpc", "server": run.server}
         if run.preparing or not run.snapshot:
             return {"state": "starting", "server": run.server}
         return {"state": "running", **run.snapshot, "server": run.server}
+
+    def room_code(self, cluster) -> str | None:
+        """仅 IPv6 房间当前的房间码（本机地址与实际直连端口取自运行中的桥接）；还没绑上地址、没在运行时为 None。
+        隧道牵线的房间码不在这里生成（要解析节点地址，见好友直连页）。"""
+        run = self._runs.get(str(cluster.path))
+        settings = app_settings.get_netbridge_host(cluster.path)
+        if run is None or not run.direct or not run.snapshot.get("direct_ready") or not host_setup.is_direct(settings):
+            return None
+        try:
+            return host_setup.build_room_code(settings, direct_addrs=run.snapshot.get("local_addrs") or (),
+                                              direct_port=run.snapshot.get("direct_port") or 0)
+        except ValueError:
+            return None
+
+    def punch(self, cluster, text: str) -> reply_code.ReplyCode:
+        """（界面线程，仅 IPv6）按好友发来的回码往它的地址打洞。回码不对时抛 ReplyCodeError（reason 见
+        reply_code.ReplyCodeError），房间没在运行时抛 ReplyCodeError("offline")。"""
+        run = self._runs.get(str(cluster.path))
+        settings = app_settings.get_netbridge_host(cluster.path)
+        if run is None or run.bridge is None or not run.direct or not settings:
+            raise reply_code.ReplyCodeError("offline")
+        code = reply_code.decode(text, bytes.fromhex(settings["key"]))
+        run.bridge.punch(code.player_id, code.addrs, code.port)
+        self._note(cluster, f"已按好友回码打洞（{code.player_id:08x}，{[mask_ipv6(a) for a in code.addrs]}），"
+                            f"好友那边保持连接中即可连上")
+        return code
 
     def host_name(self) -> tuple[str, str]:
         """房主在好友那边显示的名字和来源（自己设的 / 当前 Steam 账号昵称 / 随机名字）。"""
@@ -206,8 +242,12 @@ class NetbridgeHost(QObject):
         state = status["state"]
         if state == "off":
             return "好友直连：未开启"
-        text = f"好友直连：{settings['provider']} 隧道，状态 {state}，专服 {status.get('server', '-')}"
-        if state == "running":
+        kind = "仅 IPv6（不建隧道）" if host_setup.is_direct(settings) else f"{settings['provider']} 隧道"
+        text = f"好友直连：{kind}，状态 {state}，专服 {status.get('server', '-')}"
+        if state == "running" and host_setup.is_direct(settings):
+            down = sum(1 for p in status.get("players", []) if not p.get("direct_up"))
+            text += f"，好友 {len(status.get('players', []))} 位（直连中断 {down}）"
+        elif state == "running":
             text += f"，直连 {status.get('direct', 0)} · 中继 {status.get('relay', 0)}"
         elif state == "error":
             text += f"（{status.get('error', '')}）"
@@ -347,11 +387,28 @@ class NetbridgeHost(QObject):
             run.trying_steps.pop(pid, None)
             run.relay_noted.discard(pid)
             run.traffic_steps.pop(pid, None)
+            run.down.discard(pid)
         run.paths = paths
+        if run.direct:
+            self._mark_direct_down(run, players)
+            return
         for player in players:
             if player.get("path") == path_state.RELAY:
                 self._note_relay_progress(run, snap, player)
             self._note_relay_traffic(run, player)
+
+    def _mark_direct_down(self, run: _Run, players: list) -> None:
+        """仅 IPv6 没有中继兜底：好友的直连往返断了、又恢复了都写一行（好友在游戏里会卡顿或掉线）。
+        刚连上那一刻往返还没确认，不算中断。"""
+        for player in players:
+            pid, up = player["id"], player.get("direct_up")
+            if not up and pid not in run.down and player.get("direct_rtt_ms") is not None:
+                run.down.add(pid)
+                self._mark(run.cluster, f"好友 {_who(run, pid)} 直连中断（没有中继兜底，游戏里会卡顿），"
+                                        f"正在等待恢复", TAG_DOWN)
+            elif up and pid in run.down:
+                run.down.discard(pid)
+                self._mark(run.cluster, f"好友 {_who(run, pid)} 直连已恢复", path_tag(path_state.DIRECT))
 
     def _note_relay_traffic(self, run: _Run, player: dict) -> None:
         """好友走中继的流量算在牵线隧道账号上：这次连接用到 200 MB、1 GB、之后每多 1 GB 时，日志写一行提醒，
@@ -392,9 +449,28 @@ class NetbridgeHost(QObject):
         self._note(run.cluster, f"启动失败：{message}")
         self.changed.emit(str(run.cluster.path))
 
+    def _make_bridge(self, run: _Run, settings: dict, relay_port: int | None) -> None:
+        """建房主桥接并在后台线程跑起来；relay_port 为 None 是仅 IPv6。中继口被占用时抛 OSError。"""
+        cluster, key = run.cluster, str(run.cluster.path)
+        run.bridge = HostBridge(bytes.fromhex(settings["key"]), relay_port,
+                                host_setup.world_ports(cluster), direct_port=settings["direct_port"],
+                                password=host_setup.server_password(cluster),
+                                room=host_setup.room_name(cluster), host_name=self.host_name()[0],
+                                log=self._log_func(cluster),
+                                on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)))
+        run.thread = threading.Thread(target=run.bridge.run, name=f"netbridge-{cluster.path.name}", daemon=True)
+        run.thread.start()
+
     def _start(self, cluster, settings: dict) -> None:
         key = str(cluster.path)
         run = self._runs[key] = _Run(cluster)
+        if host_setup.is_direct(settings):
+            # 仅 IPv6：不建隧道、不起 frpc，只起桥接的直连口；本机有没有 IPv6 看桥接状态（status() 里报错）
+            run.direct = True
+            self._note(cluster, f"开始启动：仅 IPv6（不建隧道），直连端口 {settings['direct_port']}")
+            self._make_bridge(run, settings, None)
+            self.changed.emit(key)
+            return
         provider = _PROVIDER_LOG_NAMES.get(settings["provider"], settings["provider"] or "-")
         self._note(cluster, f"开始启动：{provider} 隧道，中继端口 {settings['relay_port'] or '-'}")
         if settings["provider"] not in host_setup.PROVIDERS or not settings["relay_port"]:
@@ -422,17 +498,10 @@ class NetbridgeHost(QObject):
                 run.preparing = True               # 发布版不打包 frpc：后台下载完成后再拉起
                 return
         try:
-            run.bridge = HostBridge(bytes.fromhex(settings["key"]), settings["relay_port"],
-                                    host_setup.world_ports(cluster), direct_port=settings["direct_port"],
-                                    password=host_setup.server_password(cluster),
-                                    room=host_setup.room_name(cluster), host_name=self.host_name()[0],
-                                    log=self._log_func(cluster),
-                                    on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)))
+            self._make_bridge(run, settings, settings["relay_port"])
         except OSError as e:
             self._fail(run, t("netbridge.err_relay_port", port=settings["relay_port"], detail=e))
             return
-        run.thread = threading.Thread(target=run.bridge.run, name=f"netbridge-{cluster.path.name}", daemon=True)
-        run.thread.start()
         if sakura:
             proc = SakuraFrpcProcess(cluster.path, _SAKURA_SHARD, health.path, token, settings["tunnel"])
             proc.start()
@@ -513,12 +582,29 @@ class NetbridgeHost(QObject):
         run = self._runs.get(key)
         if run is None:
             return
-        changed = (run.snapshot.get("direct"), run.snapshot.get("relay"), len(run.snapshot.get("players", []))) != \
-                  (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])))
+        changed = (run.snapshot.get("direct"), run.snapshot.get("relay"), len(run.snapshot.get("players", [])),
+                   run.snapshot.get("direct_ready")) != \
+                  (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])), snap.get("direct_ready"))
         run.snapshot = snap
         self._mark_paths(run, snap)
+        if run.direct:
+            changed = self._check_direct_addrs(run, snap) or changed
         if changed:
             self.changed.emit(key)
+
+    def _check_direct_addrs(self, run: _Run, snap: dict) -> bool:
+        """仅 IPv6：本机地址或直连端口（房间码的内容）变了就提醒重新复制房间码。第一次拿到地址、地址暂时没了
+        （又回到原来的）都不提醒：只有换成了另一个地址，旧房间码才真的失效。返回房间码是否变了。"""
+        addrs = (tuple(snap.get("local_addrs") or ()), snap.get("direct_port"))
+        if not addrs[0] or addrs == run.addrs:
+            return False
+        old, run.addrs = run.addrs, addrs
+        if old:
+            self._mark(run.cluster, f"本机 IPv6 或直连端口变了（{[mask_ipv6(a) for a in old[0]]}:{old[1]} → "
+                                    f"{[mask_ipv6(a) for a in addrs[0]]}:{addrs[1]}），旧房间码已失效，"
+                                    f"请重新复制房间码发给好友", TAG_DOWN)
+            self.notify.emit(t("netbridge.tray_code_invalid", room=host_setup.room_name(run.cluster)))
+        return True
 
     def _stop(self, key: str, blocking: bool = False) -> None:
         run = self._runs.pop(key, None)

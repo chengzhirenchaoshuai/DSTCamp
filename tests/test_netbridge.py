@@ -197,6 +197,34 @@ def test_recent_rooms_merge_same_room_and_limit():
     assert [r["code"] for r in loaded] == [rooms[0]["code"], rooms[1]["code"]]   # 去掉坏码和重复，按时间排
 
 
+def test_direct_room_settings_touch_no_tunnel():
+    """仅 IPv6 的房主设置：房间码按运行中桥接的本机地址和实际端口生成（还没地址时生成不了）；
+    删除存档、关房间时不去任何穿透平台删隧道，也不动共用的 frpc 配置。"""
+    from types import SimpleNamespace
+    from dstools.features.netbridge import host_setup as hs
+
+    settings = {"enabled": True, "key": KEY.hex(), "direct_port": 11010, "provider": hs.PROVIDER_DIRECT,
+                "tunnel": None, "host": "", "relay_port": None, "node": None, "nodes": {}}
+    code = rc.decode(hs.build_room_code(settings, direct_addrs=["240e:1::5"], direct_port=11011))
+    assert code.is_direct and code.direct_addrs == ("240e:1::5",) and code.direct_port == 11011 and code.key == KEY
+    try:
+        hs.room_code_of(settings)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("no address yet")
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("must not touch tunnels or frpc config")
+
+    saved = hs.delete_lolia_bridge, hs.delete_sakura_bridge, hs.bridge_frpc_config_path
+    hs.delete_lolia_bridge = hs.delete_sakura_bridge = hs.bridge_frpc_config_path = forbidden
+    try:
+        hs.delete_bridge(SimpleNamespace(path=None), settings, remote=True)
+    finally:
+        hs.delete_lolia_bridge, hs.delete_sakura_bridge, hs.bridge_frpc_config_path = saved
+
+
 def test_find_bridges_only_matches_this_saves_bridge_tunnels():
     """「删除隧道」要一起删的牵线隧道：Lolia、樱花上只认这个存档的牵线隧道（含换节点留下的多条），
     不碰别的存档的牵线隧道和这个存档的游戏映射隧道；自建节点按记账的端口。"""

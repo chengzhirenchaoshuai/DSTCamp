@@ -8,6 +8,10 @@
 - 樱花：远程端口由樱花随机分配，建好后把本地端口改成它；frpc 用樱花自己的客户端按 Token:隧道ID 启动，
   不写本地配置。免费账号只有 2 条隧道，带洞穴的存档开了游戏映射就没有名额了。
 
+仅 IPv6（provider 为 PROVIDER_DIRECT，不建隧道，reference/ipv6直连实施方案.md 第十三节）：没有中继口、
+节点和 frpc，房间码直接写房主本机的稳定 IPv6 和实际直连端口（取自运行中桥接的状态），本机 IPv6 变了就要
+重新复制。PROVIDERS 只列三种隧道，仅 IPv6 不在其中。
+
 隧道相关函数会联网，必须在工作线程调用。
 """
 
@@ -20,7 +24,7 @@ from dstools.features.cluster_config.config_manager import (
 from dstools.features.frp_selfhost.client import build_frpc_toml
 from dstools.features.lolia import api as lolia_api
 from dstools.features.lolia import config as lolia_config
-from dstools.features.netbridge import room_code
+from dstools.features.netbridge import ipv6_addr, room_code
 from dstools.features.sakura import api as sakura_api
 from dstools.i18n import t
 from dstools.shared import app_settings
@@ -33,6 +37,7 @@ PROVIDER_LOLIA = "lolia"
 PROVIDER_SELFHOST = "selfhost"
 PROVIDER_SAKURA = "sakura"
 PROVIDERS = (PROVIDER_LOLIA, PROVIDER_SELFHOST, PROVIDER_SAKURA)
+PROVIDER_DIRECT = "direct"      # 仅 IPv6：不建隧道（不在 PROVIDERS 里）
 # 樱花账号信息里取不到隧道上限时按免费账号算
 _SAKURA_FALLBACK_MAX_TUNNELS = 2
 # 隧道备注里的"世界名"：参与哈希区分存档，用不可能是真实世界文件夹名的写法
@@ -67,6 +72,19 @@ def regenerate_key(cluster) -> dict:
     settings["key"] = room_code.new_key().hex()
     app_settings.set_netbridge_host(cluster.path, settings)
     return app_settings.get_netbridge_host(cluster.path)
+
+
+def is_direct(settings: dict | None) -> bool:
+    """这个存档的房间是不是仅 IPv6（不建隧道）。"""
+    return bool(settings) and settings.get("provider") == PROVIDER_DIRECT
+
+
+def prepare_direct_bridge() -> dict:
+    """仅 IPv6：没有隧道要建，返回与 prepare_*_bridge 相同结构的隧道信息（全部为空）。
+    本机没有稳定的公网 IPv6 时抛 ValueError（可直接显示的原因）。"""
+    if not ipv6_addr.stable_ipv6():
+        raise ValueError(t("netbridge.reason_no_ipv6"))
+    return {"tunnel": None, "host": "", "relay_port": None, "node": None}
 
 
 def bridge_frpc_config_path(cluster) -> Path:
@@ -192,6 +210,8 @@ def delete_bridge(cluster, settings: dict, remote: bool = True, keep_config: boo
 
     keep_config：换隧道类型时清理旧隧道用——各类型共用一个配置文件，新隧道已经写好了，不能删。"""
     provider = settings.get("provider")
+    if provider == PROVIDER_DIRECT:
+        return                                  # 仅 IPv6：没有隧道和 frpc 配置（共用的配置文件也不是它的，不删）
     if not keep_config:
         bridge_frpc_config_path(cluster).unlink(missing_ok=True)
     if provider == PROVIDER_SELFHOST:
@@ -274,8 +294,13 @@ def provider_status(provider: str, cluster=None, tunnel=None) -> dict:
     {"ready": 能否直接开启, "reason": 不能时的原因, "used"/"max": 已用/上限条数（自建节点 max 为 None，
     used 是已分配的端口数）, "node_id"/"node_name": 这个存档牵线隧道的节点——给了 tunnel（桥接隧道名或 ID）且
     找得到时是它实际所在的节点，否则是 bridge_node_id() 选的节点, "traffic_left": 账号剩余流量（字节；自建节点
-    没有额度为 None）}。查询失败时 ready 为 False、reason 为错误。"""
+    没有额度为 None）}。查询失败时 ready 为 False、reason 为错误。
+    仅 IPv6 只看本机有没有稳定的公网 IPv6（没有名额、节点、流量）。"""
     try:
+        if provider == PROVIDER_DIRECT:
+            ok = bool(ipv6_addr.stable_ipv6())
+            return {"ready": ok, "reason": "" if ok else t("netbridge.reason_no_ipv6"), "used": None, "max": None,
+                    "node_id": None, "node_name": "", "traffic_left": None}
         if provider == PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
                 return {"ready": False, "reason": t("netbridge.reason_not_logged_in")}
@@ -402,9 +427,13 @@ def room_name(cluster) -> str:
     return name or cluster.path.name
 
 
-def room_code_of(settings: dict, relay_ip: str = "") -> room_code.RoomCode:
+def room_code_of(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0) -> room_code.RoomCode:
     """这个存档当前的房间码内容。relay_ip 是调用方解析好的节点 IPv4（兜底用；解析不了或不是 IPv4 时不带）。
-    只放连上房主必需的：节点域名、中继端口、房间密钥；改密码、改世界端口、节点换 IP 都不影响。"""
+    只放连上房主必需的：节点域名、中继端口、房间密钥；改密码、改世界端口、节点换 IP 都不影响。
+    仅 IPv6：direct_addrs、direct_port 取运行中桥接状态里的本机地址和实际直连端口（端口被占用时会顺延，
+    不能用设置里的）；桥接还没绑上地址时抛 ValueError。"""
+    if is_direct(settings):
+        return room_code.direct(direct_addrs, direct_port, bytes.fromhex(settings["key"]))
     host = settings["host"]
     try:
         fallback = relay_ip if relay_ip != host and ipaddress.ip_address(relay_ip).version == 4 else ""
@@ -413,5 +442,5 @@ def room_code_of(settings: dict, relay_ip: str = "") -> room_code.RoomCode:
     return room_code.RoomCode(host, int(settings["relay_port"]), bytes.fromhex(settings["key"]), fallback)
 
 
-def build_room_code(settings: dict, relay_ip: str = "") -> str:
-    return room_code.encode(room_code_of(settings, relay_ip))
+def build_room_code(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0) -> str:
+    return room_code.encode(room_code_of(settings, relay_ip, direct_addrs, direct_port))
