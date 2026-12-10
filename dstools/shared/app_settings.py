@@ -80,6 +80,8 @@ _KEY_TOKEN_HOLDS = "token_holds"
 _KEY_AUTO_RESTART_CLUSTERS = "auto_restart_clusters"
 _KEY_UPDATE_RESTART_CLUSTERS = "update_restart_clusters"
 _KEY_UPDATE_COUNTDOWN_MINUTES = "update_restart_countdown_minutes"
+_KEY_UPDATE_WAIT_EMPTY = "update_restart_wait_empty"
+_KEY_UPDATE_WAIT_EMPTY_MINUTES = "update_restart_wait_empty_minutes"
 _KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
 _KEY_TOKEN_SWITCH_AFTER_MINUTES = "token_switch_after_minutes"
@@ -1310,3 +1312,40 @@ def set_mod_presets(presets: list[dict]) -> None:
     data = load_settings()
     data[_KEY_MOD_PRESETS] = list(presets)
     save_settings(data)
+
+
+UPDATE_WAIT_EMPTY_MINUTES_RANGE = (10, 360)
+UPDATE_WAIT_EMPTY_MINUTES_DEFAULT = 60
+
+
+def get_update_wait_empty() -> bool:
+    """有更新自动重启时，有玩家在线是否先等玩家都离开（默认否：直接倒计时）。"""
+    return load_settings().get(_KEY_UPDATE_WAIT_EMPTY, False) is True
+
+
+def set_update_wait_empty(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_UPDATE_WAIT_EMPTY] = bool(enabled)
+    save_settings(data)
+
+
+def get_update_wait_empty_minutes() -> int:
+    """等玩家都离开最多等几分钟，到时仍有人就改为倒计时重启。"""
+    low, high = UPDATE_WAIT_EMPTY_MINUTES_RANGE
+    try:
+        return min(max(int(load_settings().get(_KEY_UPDATE_WAIT_EMPTY_MINUTES, UPDATE_WAIT_EMPTY_MINUTES_DEFAULT)), low),
+                   high)
+    except (TypeError, ValueError):
+        return UPDATE_WAIT_EMPTY_MINUTES_DEFAULT
+
+
+def set_update_wait_empty_minutes(minutes: int) -> int:
+    low, high = UPDATE_WAIT_EMPTY_MINUTES_RANGE
+    try:
+        value = min(max(int(minutes), low), high)
+    except (TypeError, ValueError):
+        value = UPDATE_WAIT_EMPTY_MINUTES_DEFAULT
+    data = load_settings()
+    data[_KEY_UPDATE_WAIT_EMPTY_MINUTES] = value
+    save_settings(data)
+    return value

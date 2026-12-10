@@ -376,10 +376,24 @@ def test_auto_restart_controller_flow() -> None:
             mod_update["check_all"] = check_all
             done(mod_update["outcome"])
 
+        sent = []
+
+        class FakeProc(SimpleNamespace):
+            __hash__ = object.__hash__  # 调度器按进程对象记录在线人数查询
+
+            def send_command(self, text):
+                sent.append((self.shard_name, text))
+                return True
+
         def make_proc(name, *, ready=True, status=ServerStatus.RUNNING):
-            procs[name] = SimpleNamespace(cluster_path=cluster.path, shard_name=name, is_master=name == "Master",
-                                          world_ready=ready, status=status)
+            procs[name] = FakeProc(cluster_path=cluster.path, shard_name=name, is_master=name == "Master",
+                                   world_ready=ready, status=status)
             return procs[name]
+
+        def answer_players(counts):
+            """按世界回答在线人数查询（模拟控制台结果行）。"""
+            for proc, nonce in list(controller.updates._states[key].queries.items()):
+                controller.feed_lines(proc, [f"[00:01:00]: DSTCampA:{nonce}\t0\t{counts[proc.shard_name]}"])
 
         def stop_then(_cluster, shards, on_done):
             for shard in shards:
@@ -535,8 +549,8 @@ def test_auto_restart_controller_flow() -> None:
             assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
             assert not controller.outdated_ids(cluster), "更新成功后清掉过期记录"
 
-            # 10. 有更新时自动重启：合并等待 → 下载 → 倒计时 0 分钟 → 整组正常关服 → 拉起 → 注册成功即结束；
-            #     下载失败不重启；1 小时内最多 2 次
+            # 10. 有更新时自动重启：合并等待 → 下载 → 查在线人数（没人立即重启）→ 整组正常关服 → 拉起 →
+            #     注册成功即结束；下载失败不重启；1 小时内最多 2 次
             for proc in procs.values():
                 proc.world_ready, proc.status = True, ServerStatus.RUNNING
             controller.on_registered(procs["Master"])
@@ -555,6 +569,8 @@ def test_auto_restart_controller_flow() -> None:
                 mod_update["outcome"] = ModUpdateOutcome(updated=["123"])
                 upd._run(key)
                 assert mod_update["check_all"] is False
+                assert ustate.phase == "querying" and len(ustate.queries) == 2, "向每个世界查在线人数"
+                answer_players({"Master": 0, "Caves": 0})
                 assert ("stop", ("Master", "Caves")) in events, "整组正常关服"
                 assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
                 assert state.planned and state.phase == "starting"
@@ -573,7 +589,16 @@ def test_auto_restart_controller_flow() -> None:
                 ustate.cooldown_until = 0
                 controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
                 mod_update["outcome"] = ModUpdateOutcome()
-                upd._run(key)
+                with patch.object(update_module, "get_update_wait_empty", return_value=True):
+                    upd._run(key)
+                    answer_players({"Master": 0, "Caves": 2})
+                    assert ustate.phase == "waiting_empty" and not events, "有人在线时等玩家离开"
+                    assert upd.banner_text(cluster)
+                    upd._run(key)  # 一分钟后再问
+                    answer_players({"Master": 0, "Caves": 0})
+                assert [e for e in events if e[0] == "start"], "玩家都离开后重启"
+                for proc in procs.values():
+                    proc.world_ready, proc.status = True, ServerStatus.RUNNING
                 controller.on_registered(procs["Master"])
                 controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
                 upd._run(key)

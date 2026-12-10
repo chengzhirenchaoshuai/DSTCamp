@@ -164,6 +164,10 @@ class AutoRestartController(QObject):
                        mods="、".join(sorted(set(reported.values())))),
                      title=t("local.unattended_tray_title"))
 
+    def feed_lines(self, proc, lines) -> None:
+        """控制台新到的输出行（页面转交）：更新重启查在线人数要读结果行。"""
+        self.updates.feed_lines(proc, lines)
+
     def busy(self, cluster) -> bool:
         """崩溃重启或计划重启正在进行（排队、拉起、等令牌）。"""
         state = self._states.get(str(cluster.path))

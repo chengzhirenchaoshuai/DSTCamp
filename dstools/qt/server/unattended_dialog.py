@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton
 
 from dstools.i18n import t
 from dstools.qt.dialogs import Dialog, style_button
-from dstools.qt.widgets import section_card
+from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared import app_settings
 
 
@@ -30,6 +30,29 @@ class UnattendedSettingsDialog(Dialog):
         low, high = app_settings.UPDATE_COUNTDOWN_MINUTES_RANGE
         layout.addWidget(self.text_label(t("unattended.countdown_hint", low=low, high=high),
                                          muted=True, size_key="FONT_SIZE_SM"))
+
+        wait_row = QHBoxLayout()
+        wait_row.addWidget(self.text_label(t("unattended.wait_empty_label"), size_key="FONT_SIZE_BASE", wrap=False))
+        wait_row.addStretch()
+        self._wait_empty = ToggleSwitch(app_settings.get_update_wait_empty())
+        self._wait_empty.toggled.connect(self._on_wait_empty_toggled)
+        wait_row.addWidget(self._wait_empty)
+        layout.addLayout(wait_row)
+        minutes_row = QHBoxLayout()
+        minutes_row.addWidget(self.text_label(t("unattended.wait_empty_minutes_label"), size_key="FONT_SIZE_BASE",
+                                              wrap=False))
+        minutes_row.addStretch()
+        self._wait_minutes = QLineEdit(str(app_settings.get_update_wait_empty_minutes()))
+        self._wait_minutes.setFixedWidth(90)
+        self._wait_minutes.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._wait_minutes.setValidator(QIntValidator(*app_settings.UPDATE_WAIT_EMPTY_MINUTES_RANGE))
+        self._wait_minutes.editingFinished.connect(self._on_wait_minutes_edited)
+        self._wait_minutes.setEnabled(self._wait_empty.isChecked())
+        minutes_row.addWidget(self._wait_minutes)
+        layout.addLayout(minutes_row)
+        low, high = app_settings.UPDATE_WAIT_EMPTY_MINUTES_RANGE
+        layout.addWidget(self.text_label(t("unattended.wait_empty_hint", low=low, high=high),
+                                         muted=True, size_key="FONT_SIZE_SM"))
         self.body.addWidget(card)
 
         close = style_button(QPushButton(t("dlg.close_btn")), "secondary")
@@ -44,6 +67,18 @@ class UnattendedSettingsDialog(Dialog):
             int(text) if text.isdigit() else app_settings.UPDATE_COUNTDOWN_MINUTES_DEFAULT)
         self._countdown.setText(str(value))
 
+    def _on_wait_empty_toggled(self, enabled: bool) -> None:
+        app_settings.set_update_wait_empty(enabled)
+        self._wait_minutes.setEnabled(enabled)
+
+    def _on_wait_minutes_edited(self) -> None:
+        text = self._wait_minutes.text().strip()
+        value = app_settings.set_update_wait_empty_minutes(
+            int(text) if text.isdigit() else app_settings.UPDATE_WAIT_EMPTY_MINUTES_DEFAULT)
+        self._wait_minutes.setText(str(value))
+
     def reject(self) -> None:
-        self._on_countdown_edited()  # 直接关窗口时输入框可能还没触发 editingFinished
+        # 直接关窗口时输入框可能还没触发 editingFinished
+        self._on_countdown_edited()
+        self._on_wait_minutes_edited()
         super().reject()

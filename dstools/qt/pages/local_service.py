@@ -3306,7 +3306,8 @@ class LocalServicePage(Page):
                                 cluster_procs=lambda c=cluster: self._cluster_procs(c),
                                 unregistered_mods=self._unregistered_failed_mods,
                                 on_fix_unregistered=self._fix_unregistered_mods,
-                                on_sounds_read=self._on_sounds_read)
+                                on_sounds_read=self._on_sounds_read,
+                                on_lines=self._auto_restart.feed_lines)
             self._console_panes[key] = pane
             if str(cluster.path) == (str(self.get_cluster().path) if self.get_cluster() else None):
                 self._add_console_tab(pane, shard.name)

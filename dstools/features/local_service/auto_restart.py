@@ -59,6 +59,10 @@ class CrashBudget:
         self.times.append(now)
         return True
 
+    def full(self, now: float) -> bool:
+        """时间窗内次数已用完（只查看，不记一次）。"""
+        return sum(1 for moment in self.times if now - moment < self.window) >= self.limit
+
     def reset(self) -> None:
         self.times.clear()
 

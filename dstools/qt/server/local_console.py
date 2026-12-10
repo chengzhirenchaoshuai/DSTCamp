@@ -422,8 +422,10 @@ class ConsolePane(QWidget):
 
     def __init__(self, proc, on_close, on_rollback, on_failure=None, on_registered=None, on_export_mods=None,
                  token_conflict_actions=None, cluster_procs=None, unregistered_mods=None,
-                 on_fix_unregistered=None, on_sounds_read=None, parent=None):
+                 on_fix_unregistered=None, on_sounds_read=None, on_lines=None, parent=None):
         super().__init__(parent)
+        # 每批新到的输出行 (proc, lines)，在显示之前回调：无人值守的在线人数查询、心跳探测要读自己的结果行
+        self._on_lines = on_lines
         self._on_export_mods = on_export_mods
         # 加载失败列表里"Steam 清单没登记"的 Mod：(proc, ids) -> 其中未登记的 ID；修复回调收纯数字 ID
         self._unregistered_mods = unregistered_mods
@@ -896,6 +898,8 @@ class ConsolePane(QWidget):
     def pump(self) -> None:
         """轮询一次：把新到的输出行追加到日志，同步状态徽标/命令框可用性。"""
         lines = self.proc.read_available_lines(max_lines=500)
+        if lines and self._on_lines is not None:
+            self._on_lines(self.proc, lines)
         if lines:
             for line in lines:
                 self._mod_check_real_start_seen, ready_now = advance_world_ready_marker(
