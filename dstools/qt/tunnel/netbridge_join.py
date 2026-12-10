@@ -8,6 +8,10 @@
   不依赖存档、专服，没装专服也能用。
 - JoinRoomView：面板卡片 + 连接日志卡片（概要小标签 + 实时日志），两处页面共用。
 
+仅 IPv6 房间码（房主不建隧道）：引擎直接连房间码里的房主地址；连了 _REPLY_AFTER 秒还没连上（房主那边拦了连入），
+面板显示回码（DSR- 开头）让玩家发给房主，房主粘贴后主动打洞，这边保持连接中即可。没有中继兜底，直连中断、
+恢复都写进连接日志。
+
 本机监听地址固定用 127.0.0.2：玩家自己开着专服时世界端口已被占（专服绑 0.0.0.0、没有独占绑定，
 桥接绑 127.0.0.1 时未必报错，却可能抢走发给本机专服的包）；127.0.0.2 与专服共存、进服和下洞穴已实测可行。
 """
@@ -24,8 +28,8 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushBu
 
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
 from dstools.features.mod.legacy_v1 import is_dst_client_running
-from dstools.features.netbridge import identity, path_state, protocol, recent_rooms, room_code
-from dstools.features.netbridge.engine import PlayerBridge
+from dstools.features.netbridge import identity, path_state, protocol, recent_rooms, reply_code, room_code
+from dstools.features.netbridge.engine import PlayerBridge, mask_ipv6
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
@@ -44,6 +48,8 @@ _KICK_LOG = {protocol.KICK_REMOVED: "房主把你移出了房间",
              protocol.KICK_RESET: "房主重新生成了房间码，旧房间码已失效，需要向房主要新的房间码"}
 # 这么久还没收到房主的 ACK，就提示可能的原因（引擎仍在重试）
 _UNREACHABLE_AFTER = 10.0
+# 仅 IPv6：连了这么久还没连上，就显示回码（房主那边多半拦了连入；连入能通的话 1 秒内就连上了）
+_REPLY_AFTER = 5.0
 _LOG_LINES = 300
 
 
@@ -104,6 +110,8 @@ class PlayerSession(QObject):
         # 报给房主的名字：(名字, 来源)。完整模式由主窗口换成按存档栏当前 Steam 账号取昵称（与房主侧一致）
         self.name_func = identity.my_name
         self._reset_relay_notes()
+        self._reply_noted = False                  # 仅 IPv6：「等房主粘贴回码」已写进日志
+        self._direct_down = False                  # 仅 IPv6：直连中断中（已写过中断标记）
         app = QGuiApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -126,9 +134,15 @@ class PlayerSession(QObject):
         self.command_notice = set()
         self._lost_room = self.end_reason = self.room_alias = None
         self._reset_relay_notes()
-        self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
+        self._reply_noted = self._direct_down = False
+        if code.is_direct:
+            self._note(f"join direct-only room {[mask_ipv6(a) for a in code.direct_addrs]}:{code.direct_port}, "
+                       f"listen {LISTEN_IP}")
+        else:
+            self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
                               relay_ip=code.relay_ip, log=self._note, name=self.name_func()[0],
+                              host_addrs=code.direct_addrs, host_port=code.direct_port,
                               on_status=lambda st: post_to_ui(lambda s: self._on_status(generation, s), st))
         self._bridge = bridge
         self._thread = threading.Thread(target=self._run, args=(bridge, generation), name="netbridge-player", daemon=True)
@@ -204,6 +218,24 @@ class PlayerSession(QObject):
         status = self.status or {}
         return (status.get("room") or "", status.get("host_name") or "") if self.joined else ("", "")
 
+    @property
+    def direct_only(self) -> bool:
+        """正在连的是仅 IPv6（不建隧道）的房间。"""
+        return self.code is not None and self.code.is_direct
+
+    def reply_text(self) -> str | None:
+        """（仅 IPv6）要发给房主的回码：连了 _REPLY_AFTER 秒还没连上（掉线后重连中也算）才给；
+        本机没有 IPv6、还没绑上直连口时为 None（那时回码也没用）。"""
+        status = self.status or {}
+        if (self._bridge is None or not self.direct_only or self.joined
+                or time.monotonic() - self.started_at < _REPLY_AFTER
+                or not status.get("direct_ready") or not status.get("local_addrs")):
+            return None
+        try:
+            return reply_code.encode(self.code.key, int(status["me"], 16), status["local_addrs"], status["direct_port"])
+        except (KeyError, ValueError):
+            return None
+
     def display_room(self) -> str:
         """界面、托盘通知里显示的房间名：自己填过备注就用备注，否则用房主的房间名。"""
         return self.room_alias or self.room_info[0]
@@ -235,6 +267,25 @@ class PlayerSession(QObject):
         elif trying_notice_due(status.get("trying_s"), self._trying_step):
             self._trying_step += 1
             self._mark(f"仍在尝试 IPv6 直连（已 {trying_text(status['trying_s'])}），暂走中继", TAG_RELAY)
+
+    def _note_direct_only(self, status: dict, joined: bool) -> None:
+        """仅 IPv6 的房间：本机没有 IPv6、要等房主粘贴回码、直连中断与恢复，各写一行（日志统一中文）。"""
+        if not joined:
+            if not status.get("direct_ready") and not self._relay_reason_noted:
+                self._relay_reason_noted = True
+                self._mark("本机没有可用的公网 IPv6，连不了仅 IPv6 的房间", TAG_DOWN)
+            elif self.reply_text() and not self._reply_noted:
+                self._reply_noted = True
+                self._mark("房主那边连不进来：回码已显示在面板上，发给房主、等房主粘贴即可（这里保持连接中）", TAG_RELAY)
+            return
+        self._reply_noted = False                  # 连上后再掉线、还要回码时再写一次
+        up = bool(status.get("direct_up"))
+        if not up and not self._direct_down and status.get("direct_rtt_ms") is not None:
+            self._direct_down = True
+            self._mark("直连中断（这个房间没有中继兜底，游戏里会卡顿），正在等待恢复", TAG_DOWN)
+        elif up and self._direct_down:
+            self._direct_down = False
+            self._mark("直连已恢复", TAG_DIRECT)
 
     def _mark(self, text: str, tag: str) -> None:
         append_player_bridge_log(self.log.mark(text, tag))
@@ -268,6 +319,8 @@ class PlayerSession(QObject):
             self._trying_step = 0                  # 每次回到中继重新计「仍在尝试」
         if path == path_state.RELAY:
             self._note_relay_progress(status)
+        if self.direct_only:
+            self._note_direct_only(status, path is not None)
         server = (status.get("roster") or {}).get("server")
         if server and server != self._last_server:
             if server == protocol.SERVER_READY:
@@ -421,6 +474,19 @@ class JoinRoomPanel(QWidget):
         self.error.hide()
         layout.addWidget(self.error)
 
+        # 仅 IPv6 连不上时：说明 + 「复制回码」（回码是给房主的，内容不显示）
+        self.reply_box = Card(alpha=110, fill_key="CARD_BG", radius=10)
+        reply_row = QHBoxLayout(self.reply_box)
+        reply_row.setContentsMargins(14, 10, 10, 10)
+        reply_row.setSpacing(8)
+        self.reply_label = _label()
+        self.reply_copy_button = dialogs.style_button(QPushButton(), "primary")
+        self.reply_copy_button.clicked.connect(self._copy_reply)
+        reply_row.addWidget(self.reply_label, 1)
+        reply_row.addWidget(self.reply_copy_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.reply_box.hide()
+        layout.addWidget(self.reply_box)
+
         # 命令一行只在连接后显示：没连接时按钮点不了，空占一行。命令本身不显示（很长），只说一句已就绪，
         # 悬停看命令（密码打码），点「复制命令」复制完整的
         # 左边两行字（进了哪个房间、房主的专服状态），右边「复制命令」和醒目的「启动游戏」
@@ -490,6 +556,8 @@ class JoinRoomPanel(QWidget):
         self.alias_edit.setToolTip(t("netjoin.alias_tip"))
         self._rebuild_rooms(self.room_combo.currentIndex())   # 「新房间」一项和时间文字随语言变
         self.copy_button.setText(t("netjoin.copy_btn"))
+        self.reply_label.setText(t("netjoin.reply_hint"))
+        self.reply_copy_button.setText(t("netjoin.reply_copy_btn"))
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.keep_label.setText(t("netjoin.keep_hint"))
@@ -523,10 +591,6 @@ class JoinRoomPanel(QWidget):
             code = room_code.decode(text)
         except room_code.RoomCodeError as e:
             self._show_error(t(_DECODE_ERRORS.get(e.reason, "netjoin.err_format")))
-            return
-        if code.is_direct:
-            # 仅 IPv6 房间码（档 B）：玩家端还没实现，先按版本不认识提示，不拿空的中继地址去连
-            self._show_error(t("netjoin.err_version"))
             return
         # 新粘贴的房间码已在最近房间里：直接当那个房间（备注填了就用新的）
         if room is None and (index := recent_rooms.find(self._rooms, code)) >= 0:
@@ -688,6 +752,13 @@ class JoinRoomPanel(QWidget):
         if self.session.retry_direct():
             dialogs.show_toast(self.window(), t("netlog.retry_sent"))
 
+    def _copy_reply(self) -> None:
+        text = self.session.reply_text()
+        if text is None:
+            return
+        QGuiApplication.clipboard().setText(text)
+        dialogs.show_toast(self.window(), t("netjoin.reply_copied"), ms=2400)
+
     def _copy_command(self) -> None:
         info = self.session.connect_info()
         if info is None:
@@ -827,8 +898,12 @@ class JoinRoomPanel(QWidget):
             elapsed = int(time.monotonic() - session.started_at)
             room = (f"{len(info[0])} 个世界（端口 {'/'.join(map(str, info[0]))}），{'有' if info[1] else '没有'}服务器密码，"
                     if info else "还没连上房主（世界端口、密码由房主下发），")
-            lines.append(f"  房间：{room}中继端口 {code.relay_port}，"
-                         f"{'带兜底 IP' if code.relay_ip else '无兜底 IP'}，已连接 {elapsed} 秒")
+            if code.is_direct:
+                lines.append(f"  房间：{room}仅 IPv6（不建隧道，房主地址 {len(code.direct_addrs)} 个），"
+                             f"已连接 {elapsed} 秒")
+            else:
+                lines.append(f"  房间：{room}中继端口 {code.relay_port}，"
+                             f"{'带兜底 IP' if code.relay_ip else '无兜底 IP'}，已连接 {elapsed} 秒")
         if status:
             def ms(key):
                 return f"{status[key]} ms" if status.get(key) is not None else "--"
@@ -856,8 +931,6 @@ class JoinRoomPanel(QWidget):
         try:
             code = room_code.decode(text)
         except room_code.RoomCodeError:
-            return False
-        if code.is_direct:                      # 仅 IPv6 房间码：玩家端还没实现，不自动填
             return False
         self._clipboard_filled = text
         self._show_error("")
@@ -934,6 +1007,7 @@ class JoinRoomPanel(QWidget):
             self.password_label.setStyleSheet(f"color: {theme.hex('BANNER_TEXT')}; font-weight: bold;")
         self._show_members(joined, roster)
         self.command_box.setVisible(running)
+        self.reply_box.setVisible(session.reply_text() is not None)
         self.keep_label.setVisible(running)
         self.retry_button.setVisible(joined and (status or {}).get("path") == path_state.RELAY)
         if self.error.isVisible():
@@ -943,6 +1017,19 @@ class JoinRoomPanel(QWidget):
             self._show_error(session.end_reason)
         if not running:
             self._set_status(t("netjoin.status_idle"), None)
+        elif not joined and session.direct_only:
+            # 仅 IPv6：本机没有 IPv6 就连不了；连了一会儿没连上就让玩家发回码（琥珀色，是要做的事不是故障）
+            late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
+            if status and not status.get("direct_ready"):
+                self._set_status(t("netjoin.status_no_ipv6_direct"), "ERROR")
+            elif session.reply_text() is not None:
+                self._set_status(t("netjoin.status_need_reply"), "BANNER_TEXT")
+            else:
+                self._set_status(t("netjoin.status_connecting"), None)
+            if late and pending is not None:       # 记进最近房间：下拉框里标「上次没连上」
+                rooms = recent_rooms.mark_failed(self._rooms, pending[0])
+                if rooms is not None:
+                    self._save_rooms(rooms, self.room_combo.currentIndex())
         elif not joined:
             late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
             if (status or {}).get("relay_resolved") is False:   # 中继节点地址都解析不出来：多半是网络 / DNS 问题
@@ -958,6 +1045,8 @@ class JoinRoomPanel(QWidget):
             errors = status["listen_errors"]
             self._set_status(t("netjoin.port_busy", ports="/".join(str(p) for p in sorted(errors)),
                                detail=next(iter(errors.values()))), "ERROR")
+        elif session.direct_only and not status.get("direct_up") and status.get("direct_rtt_ms") is not None:
+            self._set_status(t("netjoin.status_direct_down"), "ERROR")
         else:
             direct = status.get("path") == path_state.DIRECT
             rtt = status.get("direct_rtt_ms" if direct else "relay_rtt_ms")

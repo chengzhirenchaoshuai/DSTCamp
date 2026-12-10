@@ -16,6 +16,9 @@
   房间码不变；删除存档时才删隧道。关闭期间改选了别的隧道类型再开启，新隧道建好后删掉旧的那条。
 - 复制房间码：后台把节点地址解析成 IP（玩家电脑就不用解析节点域名）。房间码等同进房凭证，界面上不显示内容。
 - 连接日志：log_headline() / log_status() 给「好友直连」页下面的日志卡片用（每个好友的路径、延迟、切换次数）。
+- 仅 IPv6（不建隧道）：下拉框最后一项，只要本机有稳定的公网 IPv6 就能开。房间码取自运行中的桥接（本机地址和
+  实际直连端口），不缓存；开着房时标题行多一个「粘贴好友回码」（好友连不进来时发来的 DSR- 码，房主粘贴后主动
+  打洞）。从隧道换成仅 IPv6 时删掉原来的牵线隧道（同换隧道类型）。
 """
 
 import time
@@ -46,6 +49,12 @@ _CONTROL_PADDING = 44                        # 文字以外的边距、下拉箭
 # 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
 _OVERVIEW_TTL_S = 60
 _LOW_TRAFFIC = 1024 ** 3                    # 牵线隧道账号剩余流量低于 1 GB 时在房间卡片上提醒
+# 下拉框里的牵线方式：三种隧道 + 仅 IPv6（不建隧道）
+_CHOICES = host_setup.PROVIDERS + (host_setup.PROVIDER_DIRECT,)
+_COPY_RETRY_MS, _COPY_RETRIES = 300, 10    # 仅 IPv6 刚开启时桥接还没绑上地址：复制房间码等一会儿再试
+_REPLY_ERRORS = {"format": "netbridge.reply_err_format", "checksum": "netbridge.reply_err_checksum",
+                 "room_code": "netbridge.reply_err_room_code", "room": "netbridge.reply_err_room",
+                 "offline": "netbridge.reply_err_offline"}
 
 
 def _selfhost_used_ports() -> frozenset:
@@ -102,7 +111,11 @@ class HostPanel(QWidget):
         self.heading.setFont(theme.font("FONT_SIZE_MD", bold=True))
         self.status_label = _label()
         self.copy_button = dialogs.style_button(QPushButton(), "secondary")
-        self.copy_button.clicked.connect(self._copy_code)
+        self.copy_button.clicked.connect(lambda: self._copy_code())
+        # 仅 IPv6 开着房时才显示：好友连不进来时发来的回码
+        self.reply_button = dialogs.style_button(QPushButton(self), "secondary")
+        self.reply_button.hide()
+        self.reply_button.clicked.connect(self._paste_reply)
         self.toggle_button = QPushButton()
         self.toggle_button.clicked.connect(self._on_toggle)
         self.settings_button = dialogs.style_button(QPushButton(), "secondary")
@@ -115,6 +128,7 @@ class HostPanel(QWidget):
         self.retry_button = dialogs.style_button(QPushButton(self), "secondary")
         self.retry_button.hide()
         self.retry_button.clicked.connect(self._retry_direct)
+        header.addWidget(self.reply_button)
         header.addWidget(self.copy_button)
         header.addWidget(self.toggle_button)
         header.addWidget(self.settings_button)
@@ -184,6 +198,7 @@ class HostPanel(QWidget):
 
     def retranslate(self) -> None:
         self.copy_button.setText(t("netbridge.copy_code_btn"))   # 房间码是进房凭证，界面上不显示内容
+        self.reply_button.setText(t("netbridge.reply_btn"))
         self.retry_button.setText(t("netlog.retry_btn"))
         self.retry_button.setToolTip(t("netlog.retry_tip"))
         self.not_server_label.setText(t("netbridge.host_not_server"))
@@ -199,8 +214,10 @@ class HostPanel(QWidget):
         # 不算「（已满）」：按它量会空出一大截，用满时撑宽一点即可
         quota = t("netbridge.quota_used", used=_SAMPLE_USED, max=_SAMPLE_MAX)
         metrics = self.provider_combo.fontMetrics()
-        combo_text = max((metrics.horizontalAdvance(f"{t(f'netbridge.provider_{p}')} · {quota}")
-                          for p in host_setup.PROVIDERS))
+        combo_text = max([metrics.horizontalAdvance(f"{t(f'netbridge.provider_{p}')} · {quota}")
+                          for p in host_setup.PROVIDERS]
+                         + [metrics.horizontalAdvance(f"{t('netbridge.provider_direct')} · "
+                                                      f"{t('netbridge.quota_direct_ok')}")])
         self.provider_combo.setMinimumWidth(combo_text + _CONTROL_PADDING)
         node_text = self.node_button.fontMetrics().horizontalAdvance(t("netbridge.node_btn", node=_SAMPLE_NODE_NAME))
         self.node_button.setMinimumWidth(node_text + _CONTROL_PADDING)
@@ -232,7 +249,7 @@ class HostPanel(QWidget):
 
         def work():
             return {p: host_setup.provider_status(p, cluster, bridge[1] if p == bridge[0] else None)
-                    for p in host_setup.PROVIDERS}
+                    for p in _CHOICES}
 
         def done(result) -> None:
             if gen == self._overview_gen:
@@ -251,6 +268,8 @@ class HostPanel(QWidget):
         status = self._overview.get(provider)
         if status is None:
             return t("netbridge.quota_loading")
+        if provider == host_setup.PROVIDER_DIRECT:     # 没有名额，只看本机有没有 IPv6
+            return t("netbridge.quota_direct_ok") if status["ready"] else status["reason"]
         if not status["ready"] and status.get("used") is None:
             return status["reason"]
         if status.get("max") is None:
@@ -280,6 +299,7 @@ class HostPanel(QWidget):
             widget.setVisible(is_server)
         if not is_server:
             self.heading.setText(t("netroom.title_none"))
+            self.reply_button.setVisible(False)
             self.ipv6_label.setVisible(False)
             self.members.setVisible(False)
             if self._settings_dialog is not None:
@@ -299,6 +319,7 @@ class HostPanel(QWidget):
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
         self.retry_button.setVisible(status.get("state") == "running" and bool(status.get("relay")))
+        self.reply_button.setVisible(enabled and host_setup.is_direct(settings) and status.get("state") == "running")
         self._show_members(enabled, status)
         self._refresh_settings_dialog(enabled)
 
@@ -310,7 +331,9 @@ class HostPanel(QWidget):
 
     def _show_members(self, enabled: bool, status: dict) -> None:
         state = status.get("state")
-        self.hint_label.setText(t("netbridge.hint") if enabled else t("netroom.intro_off"))
+        direct = host_setup.is_direct(self._settings())
+        self.hint_label.setText(t("netbridge.hint_direct" if direct else "netbridge.hint") if enabled
+                                else t("netroom.intro_off"))
         # 琥珀色提醒（可能几条）：本机没有公网 IPv6、牵线隧道剩余流量不多
         warnings = []
         if state == "running" and not status.get("direct_ready"):
@@ -423,6 +446,8 @@ class HostPanel(QWidget):
         self._dlg_title.setText(self.heading.text())
         self._dlg_status.setText(self.status_label.text())
         self._dlg_status.setStyleSheet(self.status_label.styleSheet())
+        self._dlg_close_text.setText(t("netroom.close_desc_direct" if host_setup.is_direct(self._settings())
+                                       else "netroom.close_desc"))
         self._close_room_button.setText(t("netbridge.busy") if self._busy else t("netroom.close_btn"))
         self._close_room_button.setEnabled(not self._busy)
         self._close_card.setVisible(enabled)
@@ -589,13 +614,13 @@ class HostPanel(QWidget):
         selected = self._selected_provider(settings)
         combo = self.provider_combo
         texts = [f"{t(f'netbridge.provider_{p}')} · "
-                 f"{self._quota_text(p, enabled and p == settings['provider'])}" for p in host_setup.PROVIDERS]
-        index = host_setup.PROVIDERS.index(selected) if selected in host_setup.PROVIDERS else -1
+                 f"{self._quota_text(p, enabled and p == settings['provider'])}" for p in _CHOICES]
+        index = _CHOICES.index(selected) if selected in _CHOICES else -1
         # 只在内容变了时重建：好友列表每 2 秒刷新一次，每次都重建会把正在展开的下拉列表关掉
         if [combo.itemText(i) for i in range(combo.count())] != texts or combo.currentIndex() != index:
             combo.blockSignals(True)
             combo.clear()
-            for provider, text in zip(host_setup.PROVIDERS, texts):
+            for provider, text in zip(_CHOICES, texts):
                 combo.addItem(text, provider)
             combo.setCurrentIndex(index)
             combo.blockSignals(False)
@@ -813,6 +838,12 @@ class HostPanel(QWidget):
         if provider is None:
             self._goto_tunnel_tab("netbridge.need_tunnel")
             return False, None
+        if provider == host_setup.PROVIDER_DIRECT:
+            from dstools.features.netbridge import ipv6_addr
+            if not ipv6_addr.stable_ipv6():           # 本机读网卡，很快；没有就开不了，说明原因
+                dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.err_no_ipv6"))
+                return False, None
+            return True, None
         if provider == host_setup.PROVIDER_LOLIA:
             if not lolia_api.is_logged_in():
                 self._goto_tunnel_tab("netbridge.need_lolia_login")
@@ -873,6 +904,8 @@ class HostPanel(QWidget):
 
         def work():
             settings = host_setup.ensure_host_settings(cluster)
+            if provider == host_setup.PROVIDER_DIRECT:
+                return settings, host_setup.prepare_direct_bridge()
             if provider == host_setup.PROVIDER_LOLIA:
                 return settings, host_setup.prepare_lolia_bridge(cluster, node_id)
             if provider == host_setup.PROVIDER_SAKURA:
@@ -901,9 +934,18 @@ class HostPanel(QWidget):
         """房间码真的变了（中继节点、端口或密钥不同；兜底 IP 不算）才提醒，并可一键复制新房间码。
         第一次开启（以前没有房间码）不提醒；重新开启复用了原隧道时房间码不变，也不打扰。"""
         new = self._settings()
-        if not old or not old.get("relay_port") or not old.get("host") or not new or not new.get("relay_port"):
+        if not old or not new:
             return
-        if host_setup.room_code_of(old).same_room(host_setup.room_code_of(new)):
+        if host_setup.is_direct(old) or host_setup.is_direct(new):
+            # 隧道牵线 ↔ 仅 IPv6：房间码一定变了。两边都是仅 IPv6（重新开启）时地址没变房间码就不变，不提醒；
+            # 以前是隧道但从没建成过（第一次开启）也不提醒
+            if host_setup.is_direct(old) == host_setup.is_direct(new):
+                return
+            if not host_setup.is_direct(old) and not old.get("relay_port"):
+                return
+        elif not old.get("relay_port") or not old.get("host") or not new.get("relay_port"):
+            return
+        elif host_setup.room_code_of(old).same_room(host_setup.room_code_of(new)):
             return
         self.ctx.netbridge_host.note(cluster, "房间码已变（换了牵线隧道、节点或端口），旧房间码不能再用，需要把新房间码发给好友")
         if dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), t("netbridge.code_changed")):
@@ -947,6 +989,7 @@ class HostPanel(QWidget):
         migrate = node_id is not None
         ok, node_id = self._check_ready(provider, node_id, retry=None if migrate else lambda: self._switch(provider))
         text = (t("netbridge.migrate_confirm", node=node_name) if migrate
+                else t("netbridge.switch_confirm_direct") if provider == host_setup.PROVIDER_DIRECT
                 else t("netbridge.switch_confirm", where=t(f"netbridge.where_{provider}")))
         if not ok or not dialogs.ask_yes_no(self._ui_parent(), t("netbridge.label"), text):
             self.refresh()                                  # 下拉框退回当前隧道
@@ -974,7 +1017,8 @@ class HostPanel(QWidget):
         清理旧隧道时不能删。"""
         if not old.get("provider") or old["provider"] == provider:
             return
-        keep = provider != host_setup.PROVIDER_SAKURA
+        # 新的是樱花或仅 IPv6 时共用的 frpc 配置已没人用，跟着旧隧道删掉
+        keep = provider in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SELFHOST)
 
         def finished() -> None:
             # 建好新隧道时刷过一次用量，那时旧隧道还没删：删完再刷一次，下拉框里旧平台的「已用 N 条」才对
@@ -1000,9 +1044,19 @@ class HostPanel(QWidget):
         self.refresh()
 
     # ---- 复制房间码 ----
-    def _copy_code(self) -> None:
+    def _copy_code(self, tries: int = 0) -> None:
         cluster = self._cluster
         if cluster is None:
+            return
+        if host_setup.is_direct(self._settings()):
+            # 仅 IPv6：房间码取自运行中的桥接（本机地址会变，不缓存）；刚开启时桥接还没绑上地址，稍等再试
+            code = self.ctx.netbridge_host.room_code(cluster)
+            if code:
+                self._put_on_clipboard(code)
+            elif tries < _COPY_RETRIES:
+                QTimer.singleShot(_COPY_RETRY_MS, lambda: self._cluster is cluster and self._copy_code(tries + 1))
+            else:
+                dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.copy_direct_failed"))
             return
         key = str(cluster.path)
         if key in self._codes:
@@ -1024,6 +1078,31 @@ class HostPanel(QWidget):
             dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.copy_failed", detail=exc))
 
         run_async(work, done, error)
+
+    def _paste_reply(self) -> None:
+        """粘贴好友回码（仅 IPv6）：剪贴板里就是回码时预先填好。回码不对时说明原因，可以改了再确定。"""
+        from dstools.features.netbridge import reply_code
+        from dstools.qt.tunnel.netbridge_join import TextInputDialog
+
+        cluster = self._cluster
+        if cluster is None:
+            return
+        clip = (QGuiApplication.clipboard().text() or "").strip()
+        value = clip if clip.upper().startswith(reply_code.PREFIX.rstrip("-")) and len(clip) < 200 else ""
+        prompt = t("netbridge.reply_prompt")
+        while True:
+            dialog = TextInputDialog(self._ui_parent(), t("netbridge.reply_btn"), prompt, value, 200,
+                                     placeholder=reply_code.PREFIX + "…")
+            if not dialog.exec() or not (dialog.value or "").strip():
+                return
+            value = dialog.value.strip()
+            try:
+                self.ctx.netbridge_host.punch(cluster, value)
+            except reply_code.ReplyCodeError as e:
+                prompt = f"{t(_REPLY_ERRORS.get(e.reason, 'netbridge.reply_err_format'))}\n\n{t('netbridge.reply_prompt')}"
+                continue
+            dialogs.show_toast(self._ui_parent(), t("netbridge.reply_sent"), ms=2400)
+            return
 
     def _put_on_clipboard(self, code: str) -> None:
         QGuiApplication.clipboard().setText(code)

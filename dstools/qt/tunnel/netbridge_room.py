@@ -167,8 +167,13 @@ class RoomMembersView(Card):
             no_ipv6 = player.get("peer_ipv6") is False
             row.sub_label.setText(t("netroom.player_sub_no_ipv6" if no_ipv6 else "netroom.player_sub", id=pid))
             direct = player.get("path") == path_state.DIRECT
-            row.set_pill(t("netbridge.path_direct" if direct else "netbridge.path_relay"),
-                         "SUCCESS" if direct else "BANNER_TEXT")
+            # 房主侧快照带 direct_up：走直连却往返不通（仅 IPv6 没有中继可退）标「直连中断」；刚连上还没测过往返不算
+            down = direct and player.get("direct_up") is False and player.get("direct_rtt_ms") is not None
+            if down:
+                row.set_pill(t("netbridge.path_down"), "ERROR")
+            else:
+                row.set_pill(t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+                             "SUCCESS" if direct else "BANNER_TEXT")
             rtt = player["rtt"] if "rtt" in player else player.get("direct_rtt_ms" if direct else "relay_rtt_ms")
             row.rtt_label.setText(fmt_ms(rtt))
         more = total - len(players)
