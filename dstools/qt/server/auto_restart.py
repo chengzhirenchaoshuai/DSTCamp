@@ -28,6 +28,7 @@ from dstools.features.local_service.auto_restart import (
 )
 from dstools.features.local_service.shard_helpers import RUNNING_LIKE, ordered_shards
 from dstools.i18n import t
+from dstools.qt.threads import run_async
 from dstools.shared.app_settings import (
     get_auto_restart_enabled, get_token_switch_after_minutes, get_token_switch_on_timeout,
 )
@@ -51,6 +52,7 @@ class _ClusterState:
     switch_pending: bool = False  # 下一次拉起前换用池中其它令牌
     reason: str = ""             # gave_up 的原因
     timer: QTimer | None = None
+    planned: bool = False        # 本轮是「有更新时自动更新并重启」发起的计划重启（不是崩溃）
 
 
 class AutoRestartController(QObject):
@@ -63,14 +65,18 @@ class AutoRestartController(QObject):
         # 运行中发现过的过期 Mod（存档路径 -> {工坊 ID: 名字}，横幅提示用）；存档的世界全部停下后清掉，重新开服仍过期会再报
         self._outdated_notice: dict[str, dict[str, str]] = {}
         self._log_path = data_dir("auto_restart") / "auto_restart.log"
+        from dstools.qt.server.update_restart import UpdateRestartController
+        self.updates = UpdateRestartController(self)
 
     # ── 页面回调 ────────────────────────────────────────────────────────
     def on_failure(self, proc, report) -> None:
         """控制台诊断出一次失败（每个进程最多一次）。页面已先更新令牌等待标记。"""
         cluster = self._page._cluster_for_running_process(proc, None)
-        if cluster is None or not get_auto_restart_enabled(str(cluster.path)):
+        if cluster is None:
             return
         state = self._state(cluster)
+        if not (get_auto_restart_enabled(str(cluster.path)) or (state.planned and state.phase != "idle")):
+            return  # 没开崩溃自动重启；计划重启拉起过程中的失败仍由本流程处理
         now = time.time()
         in_attempt = (state.phase in ("starting", "waiting_release")
                       and proc.shard_name in (state.group if state.full else state.shards))
@@ -86,6 +92,10 @@ class AutoRestartController(QObject):
             if in_attempt:
                 self._give_up(cluster, state, report.title)
             return
+        if not get_auto_restart_enabled(str(cluster.path)):
+            # 计划重启拉起后又失败，而存档没开崩溃自动重启：不再拉起，说明原因
+            self._give_up(cluster, state, report.title)
+            return
         if state.phase in ("scheduled", "waiting_token"):
             # 已在排队：又有世界崩溃，一并重启它
             state.shards.add(proc.shard_name)
@@ -94,7 +104,9 @@ class AutoRestartController(QObject):
         if not state.budget.allow(now):
             self._give_up(cluster, state, t("local.auto_restart_reason_limit", count=MAX_CRASH_RESTARTS))
             return
+        self.updates.cancel(cluster)  # 崩溃重启接手：拉起前它自己会先更新过期的 Mod
         state.crashed_at = now
+        state.planned = False
         state.full = False
         state.shards = {proc.shard_name}
         # 崩溃的进程已不算"运行中"，要单独补进去；没开过的世界（如用户只开了地上）不在范围内
@@ -138,6 +150,7 @@ class AutoRestartController(QObject):
         reported = self._outdated_notice.setdefault(key, {})
         new = {wid: name for wid, name in mods.items() if wid not in reported}
         reported.update(mods)
+        self.updates.request(cluster, "mods")
         if not new:
             return
         origin = "专服报告" if source == "chat" else "工坊上有新版本"
@@ -146,6 +159,49 @@ class AutoRestartController(QObject):
         self._notify(t("local.mod_outdated_tray", cluster=cluster.name,
                        mods="、".join(sorted(set(reported.values())))),
                      title=t("local.unattended_tray_title"))
+
+    def busy(self, cluster) -> bool:
+        """崩溃重启或计划重启正在进行（排队、拉起、等令牌）。"""
+        state = self._states.get(str(cluster.path))
+        return state is not None and state.phase in ("scheduled", "waiting_token", "starting", "waiting_release")
+
+    def start_planned(self, cluster, kinds: set[str]) -> None:
+        """计划重启（更新已下载好、倒计时结束）：整组正常关服（c_shutdown 先存档）→ 备份 → 拉起前再核对一次 Mod
+        → 拉起并等注册成功。之后令牌冲突、拉起失败等沿用崩溃重启的处理。
+
+        关服后再核对 Mod：实测专服关服时会把开服时的工坊清单写回，运行中下好的更新在清单里被改回旧版本，
+        SteamCMD 通道要再跑一遍才能把清单改对（文件已是新的，很快）。"""
+        running = {s.name for s in cluster.shards if self._running(cluster, s.name)}
+        if not running:
+            self._log(cluster, "更新重启时服务器已经停了，本轮取消")
+            return
+        state = self._state(cluster)
+        self._stop_timer(state)
+        state.phase, state.planned, state.full = "starting", True, True
+        state.group, state.shards = set(running), set(running)
+        state.crashed_at = time.time()
+        state.attempts = state.conflicts = 0
+        state.registered = state.switched = state.switch_pending = False
+        targets = self._target_shards(cluster, state)
+        self._log(cluster, f"开始更新重启：正常关闭 {'、'.join(s.name for s in targets)}")
+        self._notify(t("local.update_restart_tray_started", cluster=cluster.name), title=t("local.unattended_tray_title"))
+        self._page._stop_shards_and_then(cluster, targets, lambda: self._after_planned_stop(cluster, state, targets))
+
+    def _after_planned_stop(self, cluster, state: _ClusterState, targets) -> None:
+        if state.phase != "starting":
+            return  # 关服期间被用户取消
+
+        def backed_up(path) -> None:
+            if path is not None:
+                self._log(cluster, f"已备份存档：{path.name}")
+            self._update_mods_then(cluster, state, lambda: self._start(cluster, state, targets))
+
+        def failed(exc: Exception) -> None:
+            self._log(cluster, f"更新重启前备份失败（{type(exc).__name__}: {exc}），继续重启")
+            backed_up(None)
+
+        from dstools.features.local_service.backup_manager import create_backup
+        run_async(lambda: create_backup(cluster.path), backed_up, failed)
 
     def poll(self) -> None:
         for key, state in list(self._states.items()):
@@ -157,7 +213,8 @@ class AutoRestartController(QObject):
                 del self._outdated_notice[key]
 
     def cancel(self, cluster) -> None:
-        """用户手动启停/重启或关闭开关：取消排队中的自动重启，清掉放弃提示。"""
+        """用户手动启停/重启或关闭开关：取消排队中的自动重启和更新重启，清掉放弃提示。"""
+        self.updates.cancel(cluster)
         state = self._states.get(str(cluster.path))
         if state is None or state.phase == "idle":
             return
@@ -165,9 +222,10 @@ class AutoRestartController(QObject):
             self._log(cluster, "用户手动操作，取消本轮自动重启")
         self._stop_timer(state)
         state.phase = "idle"
+        state.planned = False
 
     def banner_text(self, cluster) -> str:
-        text = self._phase_text(cluster)
+        text = self._phase_text(cluster) or self.updates.banner_text(cluster)
         if text or cluster is None:
             return text
         reported = self._outdated_notice.get(str(cluster.path))
@@ -203,7 +261,7 @@ class AutoRestartController(QObject):
         cluster = next((c for c in self._page.ctx.env.clusters if str(c.path) == key), None)
         if state is None or state.phase not in ("scheduled", "waiting_token", "waiting_release"):
             return
-        if cluster is None or not get_auto_restart_enabled(key):
+        if cluster is None or not (get_auto_restart_enabled(key) or state.planned):
             state.phase = "idle"
             return
         if state.phase == "waiting_release":
@@ -371,6 +429,11 @@ class AutoRestartController(QObject):
         if needs_registration and not state.registered:
             return  # 主世界要等 Klei 注册成功才算恢复，注册冲突可能在世界就绪之后才出现
         state.phase = "idle"
+        if state.planned:
+            state.planned = False
+            self._log(cluster, f"更新重启完成，用时 {self._elapsed(state)}")
+            self._notify(t("local.update_restart_tray_done", cluster=cluster.name), title=t("local.unattended_tray_title"))
+            return
         self._log(cluster, f"自动重启完成，距崩溃 {self._elapsed(state)}")
         self._notify(t("local.auto_restart_tray_done", cluster=cluster.name))
 
@@ -407,6 +470,7 @@ class AutoRestartController(QObject):
     def _give_up(self, cluster, state: _ClusterState, reason: str) -> None:
         self._stop_timer(state)
         state.phase, state.reason = "gave_up", reason
+        state.planned = False
         self._page._release_token_reservation_if_stopped(cluster.path)
         self._log(cluster, f"放弃自动重启：{reason}")
         self._notify(t("local.auto_restart_tray_gave_up", cluster=cluster.name, reason=reason))

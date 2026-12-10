@@ -423,6 +423,9 @@ def test_auto_restart_controller_flow() -> None:
             controller = controller_module.AutoRestartController.__new__(controller_module.AutoRestartController)
             controller_module.QObject.__init__(controller)
             controller._page, controller._states, controller._outdated = page, {}, {}
+            controller._outdated_notice = {}
+            from dstools.qt.server import update_restart as update_module
+            controller.updates = update_module.UpdateRestartController(controller)
             controller._log_path = root / "logs" / "auto_restart.log"
 
             # 1. 手动启动就失败（世界没就绪过）：不重启
@@ -530,6 +533,49 @@ def test_auto_restart_controller_flow() -> None:
             assert ("stop", ("Master", "Caves")) in events or ("stop", ("Caves",)) in events, "洞穴要停下重启"
             assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
             assert not controller.outdated_ids(cluster), "更新成功后清掉过期记录"
+
+            # 10. 有更新时自动重启：合并等待 → 下载 → 倒计时 0 分钟 → 整组正常关服 → 拉起 → 注册成功即结束；
+            #     下载失败不重启；1 小时内最多 2 次
+            for proc in procs.values():
+                proc.world_ready, proc.status = True, ServerStatus.RUNNING
+            controller.on_registered(procs["Master"])
+            state.phase = "idle"
+            events.clear()
+            with patch.object(update_module, "get_update_restart_enabled", return_value=True), \
+                    patch.object(update_module, "get_update_countdown_minutes", return_value=0), \
+                    patch.object(controller_module, "get_auto_restart_enabled", return_value=False), \
+                    patch.object(controller_module, "run_async",
+                                 side_effect=lambda work, done, error=None: done(None)):
+                upd = controller.updates
+                controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
+                ustate = upd._states[key]
+                assert ustate.phase == "pending" and "Tips" in (root / "logs" / "auto_restart.log").read_text(
+                    encoding="utf-8")
+                mod_update["outcome"] = ModUpdateOutcome(updated=["123"])
+                upd._run(key)
+                assert ("stop", ("Master", "Caves")) in events, "整组正常关服"
+                assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")]
+                assert state.planned and state.phase == "starting"
+                for proc in procs.values():
+                    proc.world_ready, proc.status = True, ServerStatus.RUNNING
+                controller.on_registered(procs["Master"])
+                assert state.phase == "idle" and not state.planned
+                assert "更新重启完成" in (root / "logs" / "auto_restart.log").read_text(encoding="utf-8")
+
+                events.clear()
+                controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
+                mod_update["outcome"] = ModUpdateOutcome(failed=["123"])
+                upd._run(key)
+                assert ustate.phase == "failed" and not events, "下载失败不重启"
+                assert upd.banner_text(cluster)
+                ustate.cooldown_until = 0
+                controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
+                mod_update["outcome"] = ModUpdateOutcome()
+                upd._run(key)
+                controller.on_registered(procs["Master"])
+                controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
+                upd._run(key)
+                assert ustate.phase == "failed" and "2" in ustate.reason, "1 小时内最多 2 次"
 
 
 if __name__ == "__main__":

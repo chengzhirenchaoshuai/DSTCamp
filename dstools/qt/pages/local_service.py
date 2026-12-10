@@ -81,7 +81,7 @@ from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
-    blocking_token_holds, get_auto_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
+    blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
     get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_netbridge_host, get_public_connect_host,
     get_sakura_token,
     get_show_public_connect,
@@ -1079,7 +1079,19 @@ class LocalServicePage(Page):
         self._auto_restart_switch.toggled.connect(self._on_auto_restart_toggled)
         auto_row.addWidget(auto_label)
         auto_row.addWidget(self._auto_restart_switch)
+        auto_row.addSpacing(16)
+        update_label = QLabel(t("local.update_restart_label"))
+        update_label.setToolTip(t("local.update_restart_tooltip"))
+        self._update_restart_switch = ToggleSwitch()
+        self._update_restart_switch.setToolTip(t("local.update_restart_tooltip"))
+        self._update_restart_switch.toggled.connect(self._on_update_restart_toggled)
+        auto_row.addWidget(update_label)
+        auto_row.addWidget(self._update_restart_switch)
         auto_row.addStretch()
+        self._unattended_btn = QPushButton(t("local.unattended_settings_btn"))
+        self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
+        self._unattended_btn.clicked.connect(self._open_unattended_settings)
+        auto_row.addWidget(self._unattended_btn)
         layout.addLayout(auto_row)
         self._auto_restart_banner = Banner()
         layout.addWidget(self._auto_restart_banner)
@@ -1208,6 +1220,9 @@ class LocalServicePage(Page):
         can_auto_restart = is_server and not is_wegame
         self._auto_restart_switch.setEnabled(can_auto_restart)
         self._auto_restart_switch.setChecked(can_auto_restart and get_auto_restart_enabled(str(c.path)))
+        # 有更新时自动重启只对 Steam 存档有意义（WeGame 不能从这里开服）
+        self._update_restart_switch.setEnabled(can_auto_restart)
+        self._update_restart_switch.setChecked(can_auto_restart and get_update_restart_enabled(str(c.path)))
         self._auto_restart_banner.set_text(self._auto_restart.banner_text(c) if can_auto_restart else "")
 
     def _on_auto_restart_toggled(self, checked: bool) -> None:
@@ -1218,6 +1233,18 @@ class LocalServicePage(Page):
         if not checked:
             self._auto_restart.cancel(cluster)
             self._auto_restart_banner.set_text("")
+
+    def _on_update_restart_toggled(self, checked: bool) -> None:
+        cluster = self.get_cluster()
+        if not cluster:
+            return
+        set_update_restart_enabled(str(cluster.path), checked)
+        if not checked:
+            self._auto_restart.updates.cancel(cluster)
+
+    def _open_unattended_settings(self) -> None:
+        from dstools.qt.server.unattended_dialog import UnattendedSettingsDialog
+        UnattendedSettingsDialog(self.window()).exec()
 
     def _refresh_shard_rows(self, cluster) -> None:
         if cluster is None:

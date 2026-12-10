@@ -78,6 +78,8 @@ _KEY_LOBBY_ACCEL_WG_SERVER_PUBLIC_KEY = "lobby_accel_wireguard_server_public_key
 _KEY_GLOBAL_TOKENS = "global_tokens"
 _KEY_TOKEN_HOLDS = "token_holds"
 _KEY_AUTO_RESTART_CLUSTERS = "auto_restart_clusters"
+_KEY_UPDATE_RESTART_CLUSTERS = "update_restart_clusters"
+_KEY_UPDATE_COUNTDOWN_MINUTES = "update_restart_countdown_minutes"
 _KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
 _KEY_TOKEN_SWITCH_AFTER_MINUTES = "token_switch_after_minutes"
@@ -1160,24 +1162,67 @@ def clear_token_hold(fingerprint: str) -> None:
     save_settings(data)
 
 
-def get_auto_restart_enabled(cluster_key: str) -> bool:
-    """存档是否开启崩溃自动重启（按存档单独设置，默认关闭）。"""
-    raw = load_settings().get(_KEY_AUTO_RESTART_CLUSTERS) or []
+def _cluster_flag(settings_key: str, cluster_key: str) -> bool:
+    raw = load_settings().get(settings_key) or []
     return isinstance(raw, list) and cluster_key in raw
 
 
-def set_auto_restart_enabled(cluster_key: str, enabled: bool) -> None:
+def _set_cluster_flag(settings_key: str, cluster_key: str, enabled: bool) -> None:
     data = load_settings()
-    raw = data.get(_KEY_AUTO_RESTART_CLUSTERS)
+    raw = data.get(settings_key)
     keys = [key for key in raw if isinstance(key, str)] if isinstance(raw, list) else []
     keys = [key for key in keys if key != cluster_key]
     if enabled:
         keys.append(cluster_key)
     if keys:
-        data[_KEY_AUTO_RESTART_CLUSTERS] = keys
+        data[settings_key] = keys
     else:
-        data.pop(_KEY_AUTO_RESTART_CLUSTERS, None)
+        data.pop(settings_key, None)
     save_settings(data)
+
+
+def get_auto_restart_enabled(cluster_key: str) -> bool:
+    """存档是否开启崩溃自动重启（按存档单独设置，默认关闭）。"""
+    return _cluster_flag(_KEY_AUTO_RESTART_CLUSTERS, cluster_key)
+
+
+def set_auto_restart_enabled(cluster_key: str, enabled: bool) -> None:
+    _set_cluster_flag(_KEY_AUTO_RESTART_CLUSTERS, cluster_key, enabled)
+
+
+def get_update_restart_enabled(cluster_key: str) -> bool:
+    """存档是否开启「有更新时自动更新并重启」（按存档单独设置，默认关闭）。"""
+    return _cluster_flag(_KEY_UPDATE_RESTART_CLUSTERS, cluster_key)
+
+
+def set_update_restart_enabled(cluster_key: str, enabled: bool) -> None:
+    _set_cluster_flag(_KEY_UPDATE_RESTART_CLUSTERS, cluster_key, enabled)
+
+
+UPDATE_COUNTDOWN_MINUTES_RANGE = (0, 30)
+UPDATE_COUNTDOWN_MINUTES_DEFAULT = 5
+
+
+def get_update_countdown_minutes() -> int:
+    """有更新自动重启时，有玩家在线先在游戏内倒计时几分钟（0 为立即重启）。"""
+    low, high = UPDATE_COUNTDOWN_MINUTES_RANGE
+    try:
+        return min(max(int(load_settings().get(_KEY_UPDATE_COUNTDOWN_MINUTES, UPDATE_COUNTDOWN_MINUTES_DEFAULT)), low), high)
+    except (TypeError, ValueError):
+        return UPDATE_COUNTDOWN_MINUTES_DEFAULT
+
+
+def set_update_countdown_minutes(minutes: int) -> int:
+    """保存倒计时分钟数，返回实际保存（夹到合法范围后）的值。"""
+    low, high = UPDATE_COUNTDOWN_MINUTES_RANGE
+    try:
+        value = min(max(int(minutes), low), high)
+    except (TypeError, ValueError):
+        value = UPDATE_COUNTDOWN_MINUTES_DEFAULT
+    data = load_settings()
+    data[_KEY_UPDATE_COUNTDOWN_MINUTES] = value
+    save_settings(data)
+    return value
 
 
 def get_sound_limit_dismissed(cluster_key: str) -> int | None:

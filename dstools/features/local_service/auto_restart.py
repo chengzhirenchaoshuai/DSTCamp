@@ -26,6 +26,14 @@ TOKEN_HOLD_DURATION = 30 * 60     # 崩溃/冲突后令牌按"未释放"处理�
 TOKEN_WAIT_LIMIT = 2 * 60 * 60    # 从崩溃起最多等待 Klei 释放令牌的总时长
 TOKEN_BUSY_RECHECK = 5 * 60       # 令牌正被别的存档使用、暂时拉不起时，多久再查一次
 
+# 有更新时自动重启（计划重启）：一律正常关服（c_shutdown 会先存档）。历史日志统计：正常关服后 5 分钟内重开，
+# 119 次里 116 次直接注册成功，不像强杀那样要等约 25 分钟释放令牌
+UPDATE_MERGE_DELAY = 150          # 发现第一个更新后等一会儿，把同一时段的其它更新并进同一轮（专服约 120 秒报一次）
+UPDATE_RESTART_WINDOW = 60 * 60   # 统计计划重启次数的时间窗
+MAX_UPDATE_RESTARTS = 2           # 时间窗内最多计划重启几次，防止作者连发更新时反复重启
+UPDATE_RETRY_COOLDOWN = 30 * 60   # 下载更新失败或超出次数后，多久内不再尝试
+COUNTDOWN_MARKS = (300, 60, 30, 10)  # 倒计时中在游戏内再提醒一次的剩余秒数
+
 
 def is_restartable(category: str, world_ready: bool, auto_attempt: bool) -> bool:
     """这次失败是否触发自动重启：只重启"跑起来之后崩溃"的世界（从未就绪的多半是配置/Mod 问题）；
@@ -37,20 +45,30 @@ def is_restartable(category: str, world_ready: bool, auto_attempt: bool) -> bool
 
 @dataclass
 class CrashBudget:
-    """时间窗内的自动重启次数限制。"""
+    """时间窗内的自动重启次数限制（默认按崩溃重启的窗口与上限）。"""
 
     times: list[float] = field(default_factory=list)
+    window: float = CRASH_WINDOW
+    limit: int = MAX_CRASH_RESTARTS
 
     def allow(self, now: float) -> bool:
-        """记一次崩溃；超出次数上限返回 False（不再自动重启）。"""
-        self.times = [moment for moment in self.times if now - moment < CRASH_WINDOW]
-        if len(self.times) >= MAX_CRASH_RESTARTS:
+        """记一次；超出次数上限返回 False（不再自动重启）。"""
+        self.times = [moment for moment in self.times if now - moment < self.window]
+        if len(self.times) >= self.limit:
             return False
         self.times.append(now)
         return True
 
     def reset(self) -> None:
         self.times.clear()
+
+
+def countdown_marks(total_seconds: int) -> list[int]:
+    """倒计时 total_seconds 秒重启时，在游戏内提醒的各个剩余秒数（从大到小，含开始那一次）。"""
+    total = max(0, int(total_seconds))
+    if total <= 0:
+        return []
+    return [total] + [mark for mark in COUNTDOWN_MARKS if mark < total]
 
 
 def append_log(log_path: Path, cluster_name: str, message: str) -> None:
