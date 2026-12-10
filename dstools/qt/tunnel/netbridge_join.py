@@ -319,7 +319,7 @@ def path_lines(status: dict) -> list[str]:
 
 
 _DECODE_ERRORS = {"format": "netjoin.err_format", "checksum": "netjoin.err_checksum", "version": "netjoin.err_version",
-                  "old": "netjoin.err_old"}
+                  "old": "netjoin.err_old", "reply": "netjoin.err_reply"}
 
 
 def _label(muted: bool = False, wrap: bool = True) -> QLabel:

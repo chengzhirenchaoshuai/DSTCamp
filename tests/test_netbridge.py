@@ -131,6 +131,32 @@ def test_direct_room_code_and_tunnel_code_compat():
         raise AssertionError(bad)
 
 
+def test_reply_code_bound_to_room_and_not_confused_with_room_code():
+    """回码往返（夹带聊天格式也能认）；别的房间的回码、抄错的回码分别报出；
+    回码和房间码互相粘错框时说清楚是哪一种。"""
+    from dstools.features.netbridge import reply_code as rp
+    key = bytes(range(16))
+    text = rp.encode(key, 0xDEADBEEF, ["2408:8207:1:2:0:0:0:a%7"], 11012)
+    assert text.startswith(rp.PREFIX) and len(text) < 70
+    messy = " " + text.lower()[:15] + "\n" + text.lower()[15:] + " "
+    assert rp.decode(messy, key) == rp.ReplyCode(0xDEADBEEF, ("2408:8207:1:2::a",), 11012)
+
+    def reason(fn):
+        try:
+            fn()
+        except (rp.ReplyCodeError, rc.RoomCodeError) as e:
+            return e.reason
+        return None
+
+    assert reason(lambda: rp.decode(text, rc.new_key())) == "room"        # 别的房间（或房主重新生成过房间码）
+    pos = len(rp.PREFIX) + 8
+    typo = text[:pos] + ("B" if text[pos] != "B" else "C") + text[pos + 1:]
+    assert reason(lambda: rp.decode(typo, key)) == "checksum"
+    room = rc.encode(rc.direct(["240e:1::5"], 11010, key))
+    assert reason(lambda: rp.decode(room, key)) == "room_code"
+    assert reason(lambda: rc.decode(text)) == "reply"
+
+
 def test_roster_is_encrypted_and_capped():
     """房间名单加密传输、成员超过上限只报总人数、长名字截断后包仍在中继 UDP 包大小以内；截断的包解不出。"""
     members = [(f"{i:08x}", "测" * 40, "relay", 100 + i) for i in range(30)]

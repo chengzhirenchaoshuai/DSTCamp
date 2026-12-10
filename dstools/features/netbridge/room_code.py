@@ -37,11 +37,13 @@ MAX_DIRECT_ADDRS = 2         # 仅 IPv6 房间码最多带几个房主地址（�
 KEY_SIZE = 16
 _CHECK_SIZE = 2
 _HOST_NAME, _HOST_V4, _HOST_V6 = 0, 4, 6
+# 回码（reply_code.py）的前缀与第一个字节：玩家把回码粘贴到房间码框时说清楚
+_REPLY_PREFIX, _REPLY_MARK = "DSR-", 0x81
 
 
 class RoomCodeError(ValueError):
     """reason：format（不是房间码或已损坏）、checksum（抄错或复制不全）、version（版本不认识，需更新）、
-    old（测试版的旧格式房间码，要房主重新复制）。"""
+    old（测试版的旧格式房间码，要房主重新复制）、reply（粘贴的是回码，回码是发给房主的）。"""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -184,8 +186,10 @@ def _decode_direct(payload: bytes, pos: int) -> RoomCode:
 
 def decode(text: str) -> RoomCode:
     cleaned = re.sub(r"[\s\-]", "", text or "").upper()
-    if cleaned.startswith(PREFIX.rstrip("-")):
-        cleaned = cleaned[len(PREFIX) - 1:]
+    for prefix in (PREFIX, _REPLY_PREFIX):          # 回码的前缀也去掉，好认出"粘贴的是回码"
+        if cleaned.startswith(prefix.rstrip("-")):
+            cleaned = cleaned[len(prefix) - 1:]
+            break
     if not cleaned or not re.fullmatch(r"[A-Z2-7]+", cleaned):
         raise RoomCodeError("format")
     try:
@@ -198,6 +202,8 @@ def decode(text: str) -> RoomCode:
     if _check(payload) != check:
         raise RoomCodeError("checksum")
     version = payload[0]
+    if version == _REPLY_MARK:
+        raise RoomCodeError("reply")
     if version in _OLD_VERSIONS:
         raise RoomCodeError("old")
     if version not in (_TUNNEL_VERSION, VERSION):
