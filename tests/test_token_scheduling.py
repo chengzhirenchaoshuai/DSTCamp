@@ -422,6 +422,7 @@ def test_auto_restart_controller_flow() -> None:
             _select_master_console_tab=lambda _c: None,
             _unattended_mod_update=unattended_mod_update,
             _prepare_legacy_mods_quiet=lambda _c: "",
+            _unattended_game_update=lambda _log, done: (events.append(("game",)), done(True, "123456"))[1],
             window=lambda: None,
         )
         crash = SimpleNamespace(category="unknown", title="服务器启动失败")
@@ -605,6 +606,37 @@ def test_auto_restart_controller_flow() -> None:
                 assert ustate.phase == "failed" and "2" in ustate.reason, "1 小时内最多 2 次"
                 controller.on_mods_outdated(cluster, {"?Tips": "Tips"}, "chat")
                 assert controller.has_unmapped_outdated(cluster), "名字对不上工坊 ID 时让 Steam 核对全部已订阅的"
+
+                # 11. 游戏有新版本：整组关服后先更新开服程序再拉起；更新后 LuaJIT 副本过期就静默重新生成一次
+                ustate.budget.reset()
+                ustate.phase, ustate.cooldown_until = "idle", 0
+                events.clear()
+                upd.request(cluster, "game")
+                regenerated = []
+
+                def run_sync(work, done, error=None):
+                    """同步执行的 run_async：备份、重新生成 LuaJIT 副本都在当场完成。"""
+                    try:
+                        result = work()
+                    except Exception as exc:
+                        error(exc)
+                        return
+                    done(result)
+
+                def regenerate(_bin64, on_log=None):
+                    regenerated.append(1)
+                    return SimpleNamespace(ok=True)
+
+                with patch.object(controller_module.luajit_injector, "needs_regeneration",
+                                  side_effect=lambda _d: not regenerated), \
+                        patch.object(controller_module.luajit_injector, "regenerate", side_effect=regenerate), \
+                        patch("dstools.features.local_service.dedicated_server.find_bin64_dir", return_value=root), \
+                        patch.object(controller_module, "run_async", side_effect=run_sync):
+                    upd._run(key)
+                    answer_players({"Master": 0, "Caves": 0})
+                kinds = [e[0] for e in events]
+                assert kinds.index("stop") < kinds.index("game") < kinds.index("start"), events
+                assert regenerated == [1] and state.planned
 
 
 if __name__ == "__main__":

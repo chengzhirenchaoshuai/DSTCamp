@@ -1632,10 +1632,80 @@ class LocalServicePage(Page):
             self._steam_remote_build_checked_at = time.monotonic()
             self._steam_remote_build_fetching = False
             self._refresh_steam_update_button()
+            self._request_game_update_restarts()
             if app_id != self._runtime_app_id():
                 self._refresh_steam_remote_build_async()  # 查询期间切换了开服程序
 
         run_async(lambda: steam_client_updater.fetch_public_build_id(app_id), _done, lambda _exc: _done(None))
+
+    def _game_update_available(self) -> bool:
+        """开服程序有新版本（远程 Build 更高或 Steam 已在排队更新），且当前通道能更新它。"""
+        if self._runtime is None or update_blocker(get_backend(), self._runtime):
+            return False
+        mode = steam_client_updater.action_for_snapshot(self._runtime_snapshot(),
+                                                        remote_build_id=self._remote_build_for_runtime())
+        return mode == "update"
+
+    def _request_game_update_restarts(self) -> None:
+        """游戏有新版本时，已更新的玩家进不了旧版服务器：对运行中的存档发起更新重启（存档开了开关才会执行）。"""
+        running = {str(proc.cluster_path) for proc in self.manager.running()}
+        if not running or self._steam_update_running or not self._game_update_available():
+            return
+        for cluster in self.ctx.env.clusters:
+            if str(cluster.path) in running and cluster.platform == Platform.STEAM:
+                self._auto_restart.updates.request(cluster, "game")
+
+    def _unattended_game_update(self, log, done) -> None:
+        """无人值守流程用：服务器都停下后静默更新开服程序，不弹窗；done(ok, 说明) 在界面线程回调。
+        还有别的服务器在用这份程序、更新失败或超时都返回 False，由调用方按现有版本拉起。"""
+        title = t("local.steam_update_title")
+        blocker = update_blocker(get_backend(), self._runtime)
+        if self._runtime is None or blocker:
+            done(False, t(blocker) if blocker else title)
+            return
+        if self.manager.running():
+            done(False, t("local.game_update_other_running"))
+            return
+        if self._steam_update_running:
+            done(False, t("local.steamcmd_update_blocks_start"))
+            return
+        install_dir = self._runtime.install_dir
+        remote_build_id = self._remote_build_for_runtime()
+        steamcmd_channel = get_backend() is SteamBackend.STEAMCMD
+        if not steamcmd_channel and not steam_client_updater.is_steam_running():
+            done(False, t("local.steam_update_not_running"))
+            return
+        app_id = self._runtime_app_id()
+        cancel_event = self._steam_monitor_cancel
+        self._steam_update_running = True
+        self._update_runtime_btns_state(self.get_cluster())
+
+        def work():
+            if steamcmd_channel:
+                snapshot = steamcmd_updater.run_update(
+                    steamcmd_updater.find_steamcmd(), install_dir, on_line=log, cancel_event=cancel_event,
+                    account=get_steamcmd_account())
+                return snapshot.build_id or "-"
+            before = steam_client_updater.snapshot_app(app_id)
+            # 与手动更新相同：已安装的 App 发 validate 才会立即以最高优先级更新（真机 content_log 核实）
+            steam_client_updater.request_update(app_id, validate=True)
+            after = steam_client_updater.monitor_update(before, app_id=app_id, remote_build_id=remote_build_id,
+                                                        cancel_event=cancel_event)
+            return getattr(after, "build_id", None) or "-"
+
+        def finish(ok: bool, detail: str) -> None:
+            self._steam_update_running = False
+            self._update_runtime_btns_state(self.get_cluster())
+            self._detect_install_dir()
+            self._refresh_steam_update_button()
+            done(ok, detail)
+
+        def error(exc: Exception) -> None:
+            if isinstance(exc, InterruptedError):
+                return  # 程序正在退出
+            finish(False, f"{type(exc).__name__}: {exc}")
+
+        run_async(work, lambda build: finish(True, build), error)
 
     def _on_steam_update_clicked(self) -> None:
         title = t("local.steam_update_title")

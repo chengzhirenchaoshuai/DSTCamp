@@ -53,6 +53,8 @@ class _ClusterState:
     reason: str = ""             # gave_up 的原因
     timer: QTimer | None = None
     planned: bool = False        # 本轮是「有更新时自动更新并重启」发起的计划重启（不是崩溃）
+    kinds: set[str] = field(default_factory=set)  # 计划重启要更新的内容：mods / game
+    luajit_tried: bool = False   # 本轮已自动重新生成过 LuaJIT 副本，再过期就交给用户
 
 
 class AutoRestartController(QObject):
@@ -106,7 +108,7 @@ class AutoRestartController(QObject):
             return
         self.updates.cancel(cluster)  # 崩溃重启接手：拉起前它自己会先更新过期的 Mod
         state.crashed_at = now
-        state.planned = False
+        state.planned = state.luajit_tried = False
         state.full = False
         state.shards = {proc.shard_name}
         # 崩溃的进程已不算"运行中"，要单独补进去；没开过的世界（如用户只开了地上）不在范围内
@@ -186,6 +188,7 @@ class AutoRestartController(QObject):
         state = self._state(cluster)
         self._stop_timer(state)
         state.phase, state.planned, state.full = "starting", True, True
+        state.kinds, state.luajit_tried = set(kinds), False
         state.group, state.shards = set(running), set(running)
         state.crashed_at = time.time()
         state.attempts = state.conflicts = 0
@@ -208,8 +211,28 @@ class AutoRestartController(QObject):
             self._log(cluster, f"更新重启前备份失败（{type(exc).__name__}: {exc}），继续重启")
             backed_up(None)
 
-        from dstools.features.local_service.backup_manager import create_backup
-        run_async(lambda: create_backup(cluster.path), backed_up, failed)
+        def backup() -> None:
+            if state.phase != "starting":
+                return
+            from dstools.features.local_service.backup_manager import create_backup
+            run_async(lambda: create_backup(cluster.path), backed_up, failed)
+
+        if "game" not in state.kinds:
+            backup()
+            return
+
+        def game_updated(ok: bool, detail: str) -> None:
+            if ok:
+                self._log(cluster, f"开服程序已更新到 Build {detail}")
+            else:
+                self._log(cluster, f"开服程序更新失败（{detail}），按现有版本拉起")
+                self._notify(t("local.update_restart_tray_game_failed", cluster=cluster.name, reason=detail),
+                             title=t("local.unattended_tray_title"))
+            backup()
+
+        self._log(cluster, "服务器已停下，开始更新开服程序")
+        self._page._unattended_game_update(
+            lambda line: self._log(cluster, f"[开服程序更新] {line}"), game_updated)
 
     def poll(self) -> None:
         for key, state in list(self._states.items()):
@@ -342,7 +365,12 @@ class AutoRestartController(QObject):
             return
         storage_args = page._storage_args_for(cluster)
         if luajit_injector.needs_regeneration(page._install_dir):
-            self._give_up(cluster, state, t("local.auto_restart_reason_luajit"))
+            # 游戏更新后 LuaJIT 副本必然过期：静默重新生成一次（与手动启动时一样不必询问），再过期才交给用户
+            if state.luajit_tried:
+                self._give_up(cluster, state, t("local.auto_restart_reason_luajit"))
+                return
+            state.luajit_tried = True
+            self._regenerate_luajit(cluster, state, targets)
             return
         # 无人值守不弹框：存档写坏了照常拉起只会读档报错，或不报错地生成新世界，交给用户处理
         if save_integrity.find_save_problems([shard.path for shard in targets]):
@@ -373,6 +401,27 @@ class AutoRestartController(QObject):
             page._select_master_console_tab(cluster)
 
         page.ctx.ensure_lobby_accel(cluster, after_accel)
+
+    def _regenerate_luajit(self, cluster, state: _ClusterState, targets) -> None:
+        from dstools.features.local_service.dedicated_server import find_bin64_dir
+        bin64_dir = find_bin64_dir(self._page._install_dir)
+        self._log(cluster, "LuaJIT 补丁副本已过期（多半是游戏更新了），自动重新生成")
+
+        def done(result) -> None:
+            if state.phase != "starting":
+                return
+            if getattr(result, "ok", False):
+                self._log(cluster, "LuaJIT 补丁副本已重新生成")
+                self._start(cluster, state, targets)
+            else:
+                self._give_up(cluster, state, t("local.auto_restart_reason_luajit"))
+
+        def error(exc: Exception) -> None:
+            self._log(cluster, f"LuaJIT 补丁副本重新生成出错：{type(exc).__name__}: {exc}")
+            done(None)
+
+        run_async(lambda: luajit_injector.regenerate(
+            bin64_dir, on_log=lambda line: self._log(cluster, f"[LuaJIT] {line}")), done, error)
 
     def _switch_due_before_start(self, cluster, state: _ClusterState) -> bool:
         """拉起前是否该换令牌：开启换令牌、本轮没换过、已过设定分钟数，且原令牌仍在 Klei 释放等待期内。
