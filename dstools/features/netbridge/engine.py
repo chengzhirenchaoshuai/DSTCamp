@@ -5,6 +5,12 @@
 - 玩家（PlayerBridge）：只知道房间码里的中继地址。经中继 JOIN，拿到房主 IPv6 与世界端口后同时打洞；
   在 <监听地址>:<各世界端口>（与房主同号：下洞穴时客户端按进服 IP + 目标世界端口重连）收游戏的包。
 
+仅 IPv6（档 B，不建隧道，reference/ipv6直连实施方案.md 第十三节）：房主不传中继端口、玩家不传中继地址
+而传房间码里的房主地址，两端都没有中继套接字。玩家直接往房主发 JOIN 并持续 HELLO；房主收直连到达的
+JOIN（HMAC 认证），ACK、名单、KICK 都走直连。房主连入被防火墙拦住时，房主按玩家的回码调用 punch()
+主动往玩家地址发 HELLO，打开自己这边的防火墙。没有兜底：直连中断时两端继续 HELLO/PING，地址没变能自己恢复；
+房主 DIRECT_ONLY_DROP 秒收不到玩家的包才把它移出，玩家 DIRECT_ONLY_REJOIN 秒收不到房主的包就重新 JOIN。
+
 run() 阻塞运行直到 stop()，由调用方放进后台线程；日志与状态回调都在引擎线程里调用，界面要经
 post_to_ui 转到界面线程。日志用英文、IPv6 打码（日志包会被用户发到群里）。
 """
@@ -29,6 +35,9 @@ STATUS_INTERVAL = 1.0
 ROSTER_INTERVAL = 3.0           # 房间名单没变时多久补发一次（防丢包、更新延迟）
 KICK_BLOCK = 600.0              # 被移出的玩家 ID 多久内再 JOIN 也不收（对方断开重连会换新 ID，彻底拦住要重新生成房间码）
 DIRECT_PORT_TRIES = 20          # 直连端口被占用时往后试几个（端口经 JOIN/ACK 告诉对方，不必固定）
+DIRECT_ONLY_DROP = 60.0         # 仅 IPv6：房主多久收不到玩家的包才把它移出（短时中断等它自己恢复）
+DIRECT_ONLY_REJOIN = 15.0       # 仅 IPv6：玩家多久收不到房主的包就重新 JOIN（房主可能重启过、已不认识它）
+PUNCH_TIMEOUT = 600.0           # 仅 IPv6：房主按回码往玩家打洞，多久没连上就放弃
 _SELECT_TIMEOUT = 0.1
 
 
@@ -73,6 +82,7 @@ class _BridgeBase:
         self._retry = threading.Event()    # 界面线程请求手动重试直连，主循环下一轮处理
         self._stop = threading.Event()
         self._next_status = 0.0
+        self.direct_only = False           # 仅 IPv6（没有中继）：子类构造时设置
 
     # ---- 直连口 ----
     def _detect_addrs(self) -> list[str]:
@@ -192,6 +202,7 @@ class _BridgeBase:
             return round(v) if v is not None else None
         trying = link.trying_since
         return {"path": link.current, "switches": link.switches,
+                "direct_up": link.direct.round_trip_ok(time.monotonic()),   # 直连往返正常（仅 IPv6 时据此显示中断）
                 # 走中继时已尝试直连多少秒（None：在走直连，或对方没有 IPv6 不会尝试）；对方有没有报告 IPv6
                 "trying_s": round(time.monotonic() - trying) if trying is not None else None,
                 "peer_ipv6": bool(link.candidates),
@@ -208,7 +219,7 @@ class _BridgeBase:
         try:
             self._rebind(self._detect_addrs())
             if self.direct_sock is None:
-                self.log("no stable IPv6, relay only")
+                self.log("no stable IPv6, direct-only room cannot work" if self.direct_only else "no stable IPv6, relay only")
             else:
                 self.log(f"direct [{mask_ipv6(self.local_addrs[0])}]:{self.direct_port}")
             if self.bind != "none":
@@ -247,9 +258,10 @@ class _BridgeBase:
 
 
 class HostBridge(_BridgeBase):
-    """房主桥接：开服时随专服启动。中继口绑定失败（端口被占用）会在构造时抛 OSError。"""
+    """房主桥接：开服时随专服启动。中继口绑定失败（端口被占用）会在构造时抛 OSError。
+    relay_port 为 None：仅 IPv6 房间，没有中继口（房间码里的地址和端口看 status() 的 local_addrs、direct_port）。"""
 
-    def __init__(self, key: bytes, relay_port: int, world_ports, *, target_ip: str = "127.0.0.1",
+    def __init__(self, key: bytes, relay_port: int | None, world_ports, *, target_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
                  password: str = "", room: str = "", host_name: str = ""):
         super().__init__(key, direct_port, bind, log, on_status, detect)
@@ -268,7 +280,10 @@ class HostBridge(_BridgeBase):
         self._roster_sig = None                # 上次发出的名单（不含延迟），变了立即重发
         self._roster_at = 0.0
         self.target_ip = target_ip
-        self.relay_sock = _udp(socket.AF_INET, ("127.0.0.1", relay_port))
+        self.direct_only = relay_port is None
+        self.relay_sock = None if self.direct_only else _udp(socket.AF_INET, ("127.0.0.1", relay_port))
+        self._pending_punches: list[tuple] = []     # 界面线程按回码加的打洞目标（玩家ID, 地址, 端口）
+        self.punching: dict[int, list] = {}         # 玩家 ID -> [地址, 端口, 放弃时间, 上次发 HELLO]
         self.players: dict[int, ps.Link] = {}
         self.sessions: dict[tuple, list] = {}       # (玩家ID, 世界端口, 客户端端口) -> [套接字, 最后活动]
         self._session_key: dict[socket.socket, tuple] = {}
@@ -278,12 +293,54 @@ class HostBridge(_BridgeBase):
 
     def _new_link(self, pid: int) -> ps.Link:
         who = self._who(pid)
-        return ps.Link(lambda text: self.log(f"{who} {text}"))
+        return ps.Link(lambda text: self.log(f"{who} {text}"), has_relay=not self.direct_only)
+
+    @property
+    def _reply_sock(self):
+        """控制消息（ACK、名单、KICK、BYE）走的套接字：有中继走中继，仅 IPv6 走直连。"""
+        return self.direct_sock if self.direct_only else self.relay_sock
+
+    def _send_ctrl(self, link: ps.Link, ptype: int, pid: int, body: bytes = b"") -> None:
+        if self.direct_only:
+            self._send(link, link.direct, self.direct_sock, ptype, pid, body)
+        else:
+            self._send(link, link.relay, self.relay_sock, ptype, pid, body)
 
     def _send_ack(self, link: ps.Link, pid: int) -> None:
         body = p.encode_ack(self.key, self.local_addrs if self.direct_sock else [], self.direct_port,
                             self.world_ports, self.password, self.room, self.host_name)
-        self._send(link, link.relay, self.relay_sock, p.ACK, pid, body)
+        self._send_ctrl(link, p.ACK, pid, body)
+
+    def punch(self, player_id: int, addrs, port: int) -> None:
+        """（任意线程，仅 IPv6）按好友的回码往它的地址打洞：主循环持续发 HELLO，打开本机这边的防火墙，
+        直到它的 JOIN 到达或 PUNCH_TIMEOUT 秒后放弃。"""
+        norm = tuple(_norm_ip(a) for a in addrs)
+        self._pending_punches.append((int(player_id), norm, int(port)))
+
+    def _tick_punches(self, now: float) -> None:
+        while self._pending_punches:
+            pid, addrs, port = self._pending_punches.pop(0)
+            self.punching[pid] = [addrs, port, now + PUNCH_TIMEOUT, 0.0]
+            self.log(f"{self._who(pid)} punching to {[mask_ipv6(a) for a in addrs]}")
+        for pid, entry in list(self.punching.items()):
+            link = self.players.get(pid)
+            if link is not None and link.direct.usable(now):
+                del self.punching[pid]                 # 它的 JOIN 已经进来了
+                continue
+            addrs, port, until, last = entry
+            if now >= until:
+                del self.punching[pid]
+                self.log(f"{self._who(pid)} punching gave up")
+                continue
+            if self.direct_sock is None or now - last < ps.HELLO_INTERVAL:
+                continue
+            entry[3] = now
+            pkt = p.seal(self.key, p.HELLO, pid)
+            for a in addrs:
+                try:
+                    self.direct_sock.sendto(pkt, (a, port, 0, 0))
+                except OSError:
+                    pass
 
     def kick(self, player_id: str) -> None:
         """（任意线程）把玩家移出房间（player_id 是十六进制 ID）：主循环下一轮发 KICK、断开，KICK_BLOCK 秒内不再收它。"""
@@ -297,12 +354,19 @@ class HostBridge(_BridgeBase):
     def _send_kick(self, pid: int, link: ps.Link | None, reason: int, addr=None) -> None:
         body = p.encode_kick(reason)
         if link is not None:
-            self._send(link, link.relay, self.relay_sock, p.KICK, pid, body)
+            self._send_ctrl(link, p.KICK, pid, body)
         elif addr is not None:                     # 还没（或已不再）登记的玩家：直接回给来包的地址
-            try:
-                self.relay_sock.sendto(p.seal(self.key, p.KICK, pid, body), addr)
-            except OSError:
-                pass
+            self._raw_reply(p.KICK, pid, body, addr)
+
+    def _raw_reply(self, ptype: int, pid: int, body: bytes, addr) -> None:
+        """回给还没登记的玩家（来包地址），走收到包的那种套接字。"""
+        sock = self._reply_sock
+        if sock is None:
+            return
+        try:
+            sock.sendto(p.seal(self.key, ptype, pid, body), addr)
+        except OSError:
+            pass
 
     def set_world_ports(self, ports) -> None:
         """（任意线程）世界端口可能变了（改了端口、加了洞穴）：主循环下一轮更新，变了就给在线玩家补发 ACK，
@@ -333,7 +397,7 @@ class HostBridge(_BridgeBase):
         self._roster_sig, self._roster_at = sig, now
         body = p.encode_roster(self.key, self.server_state, members, password_fp=password_fp)
         for pid, link in self.players.items():
-            self._send(link, link.relay, self.relay_sock, p.ROSTER, pid, body)
+            self._send_ctrl(link, p.ROSTER, pid, body)
 
     def set_room_info(self, room: str, host_name: str) -> None:
         """（任意线程）房间名或房主名字可能变了：主循环下一轮更新，变了就给在线玩家补发 ACK。"""
@@ -341,6 +405,11 @@ class HostBridge(_BridgeBase):
 
     def _on_addr_changed(self) -> None:
         now = time.monotonic()
+        if self.direct_only:
+            # 没有中继告诉玩家新地址：玩家的防火墙只放行旧地址，房间码也写着旧地址，只能重新复制房间码。
+            # 不清直连状态（否则立即判掉线），等 DIRECT_ONLY_DROP 自然超时；本机地址只是临时没了又回来时还能接上
+            self.log("local IPv6 changed: direct-only room code is no longer valid, copy it again")
+            return
         for pid, link in self.players.items():     # 经中继补发 ACK，告诉玩家新地址
             link.reset_direct(now, "host address changed")
             self._send_ack(link, pid)
@@ -359,8 +428,38 @@ class HostBridge(_BridgeBase):
             sock.close()
 
     def _sockets(self) -> list:
-        socks = [self.relay_sock] + list(self._session_key)
+        socks = ([self.relay_sock] if self.relay_sock else []) + list(self._session_key)
         return socks + ([self.direct_sock] if self.direct_sock else [])
+
+    def _on_join(self, pkt: p.Packet, addr, now: float, size: int, via_direct: bool) -> None:
+        """JOIN：登记或更新玩家并回 ACK。经中继：直连信息按玩家报告的；仅 IPv6 经直连：以实际来包地址和端口为准
+        （报告的地址里没有来包地址时补上，直连只接受候选地址的包）。"""
+        ep = p.decode_join(pkt.body, self.key)
+        if ep is None:
+            return
+        pid = pkt.player_id
+        if self.blocked.get(pid, 0.0) > now:
+            self._send_kick(pid, None, p.KICK_REMOVED, addr)   # 被移出的：再告诉一次，不回 ACK
+            return
+        if self.names.get(pid) != ep.name:
+            self._roster_sig = None                # 新玩家或改了名：下一轮立即发名单
+        self.names[pid] = ep.name
+        link = self.players.get(pid)
+        if link is None:
+            link = self.players[pid] = self._new_link(pid)
+            how = " (direct)" if via_direct else ""
+            self.log(f"{self._who(pid)} join{how} v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
+        if via_direct:
+            ip, port = addr[0], addr[1]
+            addrs = tuple(ep.addrs) + (() if ip in ep.addrs else (ip,))
+            link.set_peer(addrs, port, now, "player address changed")
+            link.direct.addr = (ip, port, 0, 0)
+            link.on_rx(link.direct, now, size)
+        else:
+            link.set_peer(ep.addrs, ep.direct_port, now, "player address changed")
+            link.relay.addr = addr
+            link.on_rx(link.relay, now, size)
+        self._send_ack(link, pid)
 
     def _readable(self, s) -> None:
         if s is self.relay_sock:
@@ -382,22 +481,7 @@ class HostBridge(_BridgeBase):
             now = time.monotonic()
             link = self.players.get(pkt.player_id)
             if pkt.ptype == p.JOIN:
-                ep = p.decode_join(pkt.body, self.key)
-                if ep is None:
-                    continue
-                if self.blocked.get(pkt.player_id, 0.0) > now:
-                    self._send_kick(pkt.player_id, None, p.KICK_REMOVED, addr)   # 被移出的：再告诉一次，不回 ACK
-                    continue
-                if self.names.get(pkt.player_id) != ep.name:
-                    self._roster_sig = None            # 新玩家或改了名：下一轮立即发名单
-                self.names[pkt.player_id] = ep.name
-                if link is None:
-                    link = self.players[pkt.player_id] = self._new_link(pkt.player_id)
-                    self.log(f"{self._who(pkt.player_id)} join v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
-                link.set_peer(ep.addrs, ep.direct_port, now, "player address changed")
-                link.relay.addr = addr
-                link.on_rx(link.relay, now, len(data))
-                self._send_ack(link, pkt.player_id)
+                self._on_join(pkt, addr, now, len(data), via_direct=False)
                 continue
             if link is None:
                 # 认证通过但不认识（如房主刚重启）：回 BYE 让玩家立即重新 JOIN，不用等中继超时
@@ -426,9 +510,19 @@ class HostBridge(_BridgeBase):
                 ip = _norm_ip(addr[0])
             except ValueError:
                 continue
+            now = time.monotonic()
+            if self.direct_only:
+                if pkt.ptype == p.JOIN:            # 仅 IPv6：JOIN 直接从直连进来（已过 HMAC 认证）
+                    self._on_join(pkt, (ip, addr[1]), now, len(data), via_direct=True)
+                    continue
+                if link is None:
+                    # 认证通过但不认识（房主刚重启、已超时移出）：回 BYE 让它立即重新 JOIN；
+                    # 打洞阶段的 HELLO 不回（它本来就在 JOIN）
+                    if pkt.ptype in (p.DATA, p.PING):
+                        self._raw_reply(p.BYE, pkt.player_id, b"", (ip, addr[1], 0, 0))
+                    continue
             if link is None or ip not in link.candidates or addr[1] != link.peer_port:
                 continue                           # 直连只接受 JOIN 里报告过的地址
-            now = time.monotonic()
             link.direct.addr = (ip, addr[1], 0, 0)
             link.on_rx(link.direct, now, len(data))
             self._dispatch(link, link.direct, pkt, now, lambda t, b, l=link, i=pkt.player_id:
@@ -512,10 +606,16 @@ class HostBridge(_BridgeBase):
         if server is not None:
             self.server_state = server
         for pid, link in list(self.players.items()):
-            if not link.relay.usable(now) and not link.direct.usable(now):
+            if self.direct_only:
+                dead = now - link.direct.last_rx > DIRECT_ONLY_DROP
+            else:
+                dead = not link.relay.usable(now) and not link.direct.usable(now)
+            if dead:
                 self._drop(pid, "timeout")
                 continue
             self._keepalive(link, self.relay_sock, pid, now)
+        if self.punching or self._pending_punches:
+            self._tick_punches(now)
         if self.players:
             self._send_roster(now)
         for key, (sock, last) in list(self.sessions.items()):
@@ -533,6 +633,9 @@ class HostBridge(_BridgeBase):
         players = [dict(id=f"{pid:08x}", name=self.names.get(pid, ""), **self._path_status(link))
                    for pid, link in self.players.items()]
         return {"direct_ready": self.direct_sock is not None, "players": players, "server": self.server_state,
+                # 仅 IPv6 房间码要用的本机地址与实际直连端口（端口被占用时会往后顺延）；正在按回码打洞的玩家
+                "direct_only": self.direct_only, "local_addrs": list(self.local_addrs), "direct_port": self.direct_port,
+                "punching": [f"{pid:08x}" for pid in self.punching],
                 "direct": sum(1 for x in players if x["path"] == ps.DIRECT),
                 "relay": sum(1 for x in players if x["path"] == ps.RELAY)}
 
@@ -553,12 +656,17 @@ def _resolve_relay(host: str) -> str | None:
 
 class PlayerBridge(_BridgeBase):
     """玩家桥接：粘贴房间码后启动。本地端口被占用（本机开着专服）时状态里报 listen_errors，
-    界面提示改用 127.0.0.2。"""
+    界面提示改用 127.0.0.2。
+
+    仅 IPv6 房间码：传 host_addrs、host_port（房间码里的房主地址和直连端口），relay_host 留空、relay_port 为 0。
+    房主那边拦了连入时要回码：status() 里的 local_addrs、direct_port、me 就是回码的内容。"""
 
     def __init__(self, key: bytes, relay_host: str, relay_port: int, *, listen_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
-                 resolve=None, relay_ip: str = "", name: str = ""):
+                 resolve=None, relay_ip: str = "", name: str = "", host_addrs=(), host_port: int = 0):
         super().__init__(key, direct_port, bind, log, on_status, detect)
+        self.direct_only = bool(host_addrs)
+        self._last_host_rx = 0.0                   # 最后一次收到房主（认证通过）的包，仅 IPv6 时判断要不要重新 JOIN
         self.player_id = secrets.randbits(32)
         self.name = name                           # 报给房主的名字（房主的成员列表显示）
         self.room = self.host_name = ""            # 房主经 ACK 下发的房间名、房主名字
@@ -572,8 +680,10 @@ class PlayerBridge(_BridgeBase):
         self.password = ""                         # 房主经 ACK 下发的服务器密码（界面拼进服命令时读取）
         self.listen_ip = listen_ip
         self._resolve = resolve or _resolve_relay
-        self.link = ps.Link(lambda text: self.log(f"host {text}"))
-        self.relay_sock = _udp(socket.AF_INET, ("0.0.0.0", 0))
+        self.link = ps.Link(lambda text: self.log(f"host {text}"), has_relay=not self.direct_only)
+        if self.direct_only:                       # 房主地址来自房间码：一开始就往它打洞
+            self.link.set_peer(tuple(_norm_ip(a) for a in host_addrs), int(host_port), time.monotonic(), "")
+        self.relay_sock = None if self.direct_only else _udp(socket.AF_INET, ("0.0.0.0", 0))
         self.joined = False
         self._last_join = 0.0
         self.world_ports: tuple[int, ...] = ()
@@ -582,7 +692,10 @@ class PlayerBridge(_BridgeBase):
         self.client_ip: dict[tuple, str] = {}      # (世界端口, 客户端端口) -> 客户端地址，回包按实际来源发
 
     def _started(self) -> None:
-        self._resolve_now()
+        if self.direct_only:
+            self.log(f"direct-only room, host {[mask_ipv6(a) for a in self.link.candidates]}:{self.link.peer_port}")
+        else:
+            self._resolve_now()
 
     def _resolve_now(self) -> None:
         """先解析域名（节点换了 IP 也能连上），解析不了再用房间码里的兜底 IP。"""
@@ -634,7 +747,7 @@ class PlayerBridge(_BridgeBase):
                 del self.client_ip[key]
 
     def _sockets(self) -> list:
-        socks = [self.relay_sock] + list(self.listeners.values())
+        socks = ([self.relay_sock] if self.relay_sock else []) + list(self.listeners.values())
         return socks + ([self.direct_sock] if self.direct_sock else [])
 
     def _readable(self, s) -> None:
@@ -662,43 +775,53 @@ class PlayerBridge(_BridgeBase):
                 continue
             now = time.monotonic()
             self.link.on_rx(self.link.relay, now, len(data))
-            if pkt.ptype == p.ACK:
-                ep = p.decode_ack(pkt.body, self.key)
-                if ep is None:
-                    continue
-                self.password = ep.password
-                self.room, self.host_name = ep.room, ep.host
-                self._name_dirty = self._password_stale = False
-                if not self.joined:
-                    self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
-                    self.joined = True
-                self.link.set_peer(ep.addrs, ep.direct_port, now, "host address changed")
-                if self.world_ports and ep.world_ports != self.world_ports:
-                    self.log(f"world ports changed {list(self.world_ports)} -> {list(ep.world_ports)}")
-                    self._close_listeners(set(self.world_ports) - set(ep.world_ports))
-                self.world_ports = ep.world_ports
-                self._open_listeners(ep.world_ports)
-                continue
-            if pkt.ptype == p.KICK:
-                reason = p.decode_kick(pkt.body)
-                if reason is not None and self.kicked is None:
-                    self.log(f"kicked by host (reason {reason})")
-                    self.kicked = reason
-                    self.joined = False
-                    self.stop()                    # 主循环本轮结束后退出，退出时照常给房主发 BYE
-                continue
-            if pkt.ptype == p.ROSTER:
-                roster = p.decode_roster(pkt.body, self.key)
-                if roster is not None:
-                    self.roster = roster
-                    fp = roster.get("password_fp")
-                    if (self.joined and not self._password_stale and fp is not None
-                            and fp != p.password_fingerprint(self.key, self.password)):
-                        self.log("server password out of date, requesting ACK again")
-                        self._password_stale = True    # 收到房主回的 ACK 前按 JOIN 间隔重发
-                        self._last_join = 0.0
+            if self._on_control(pkt, now):
                 continue
             self._dispatch(self.link.relay, pkt, now, self._reply(self.link.relay, self.relay_sock))
+
+    def _on_control(self, pkt: p.Packet, now: float) -> bool:
+        """房主发来的控制消息（ACK、KICK、名单）：有中继时经中继到达，仅 IPv6 时经直连。返回是否已处理。"""
+        if pkt.ptype == p.ACK:
+            ep = p.decode_ack(pkt.body, self.key)
+            if ep is None:
+                return True
+            self.password = ep.password
+            self.room, self.host_name = ep.room, ep.host
+            self._name_dirty = self._password_stale = False
+            if not self.joined:
+                self.log(f"joined, host ipv6={[mask_ipv6(a) for a in ep.addrs]} worlds={list(ep.world_ports)}")
+                self.joined = True
+            if not self.direct_only:
+                self.link.set_peer(ep.addrs, ep.direct_port, now, "host address changed")
+            elif ep.addrs and not (set(ep.addrs) <= set(self.link.candidates) and ep.direct_port == self.link.peer_port):
+                # 仅 IPv6：房主报的地址就是房间码里的（房间码可能多带一个备用地址）时不动，免得刚连上就清直连状态
+                self.link.set_peer(ep.addrs, ep.direct_port, now, "host address changed")
+            if self.world_ports and ep.world_ports != self.world_ports:
+                self.log(f"world ports changed {list(self.world_ports)} -> {list(ep.world_ports)}")
+                self._close_listeners(set(self.world_ports) - set(ep.world_ports))
+            self.world_ports = ep.world_ports
+            self._open_listeners(ep.world_ports)
+            return True
+        if pkt.ptype == p.KICK:
+            reason = p.decode_kick(pkt.body)
+            if reason is not None and self.kicked is None:
+                self.log(f"kicked by host (reason {reason})")
+                self.kicked = reason
+                self.joined = False
+                self.stop()                        # 主循环本轮结束后退出，退出时照常给房主发 BYE
+            return True
+        if pkt.ptype == p.ROSTER:
+            roster = p.decode_roster(pkt.body, self.key)
+            if roster is not None:
+                self.roster = roster
+                fp = roster.get("password_fp")
+                if (self.joined and not self._password_stale and fp is not None
+                        and fp != p.password_fingerprint(self.key, self.password)):
+                    self.log("server password out of date, requesting ACK again")
+                    self._password_stale = True    # 收到房主回的 ACK 前按 JOIN 间隔重发
+                    self._last_join = 0.0
+            return True
+        return False
 
     def _on_direct(self) -> None:
         while True:
@@ -718,6 +841,10 @@ class PlayerBridge(_BridgeBase):
             now = time.monotonic()
             self.link.direct.addr = (ip, addr[1], 0, 0)
             self.link.on_rx(self.link.direct, now, len(data))
+            if self.direct_only:
+                self._last_host_rx = now
+                if self._on_control(pkt, now):
+                    continue
             self._dispatch(self.link.direct, pkt, now, self._reply(self.link.direct, self.direct_sock))
 
     def _dispatch(self, path: ps.Path, pkt: p.Packet, now: float, reply) -> None:
@@ -750,6 +877,9 @@ class PlayerBridge(_BridgeBase):
             self._send_data(self.link, self.relay_sock, self.player_id, gp, addr[1], payload)
 
     def _tick(self, now: float) -> None:
+        if self.direct_only:
+            self._tick_direct_only(now)
+            return
         if self.joined and not self.link.relay.usable(now):
             self.log("relay lost, rejoining")
             self.joined = False
@@ -763,6 +893,21 @@ class PlayerBridge(_BridgeBase):
         # 没收到 ACK 前中继不 PING；直连照常（候选地址来自上一次 ACK）
         self._keepalive(self.link, self.relay_sock, self.player_id, now, relay_ping=self.joined)
 
+    def _tick_direct_only(self, now: float) -> None:
+        """仅 IPv6：JOIN 直接发往房间码里的房主地址（各地址都发），HELLO 由保活照常发，房主那边放行后就能连上；
+        连上后 DIRECT_ONLY_REJOIN 秒收不到房主的包就重新 JOIN（房主可能重启过或已把它超时移出）。"""
+        if self.joined and now - self._last_host_rx > DIRECT_ONLY_REJOIN:
+            self.log(f"nothing from host for {DIRECT_ONLY_REJOIN:.0f}s, rejoining")
+            self.joined = False
+        if ((not self.joined or self._name_dirty or self._password_stale) and self.direct_sock is not None
+                and now - self._last_join >= JOIN_INTERVAL):
+            self._last_join = now
+            body = p.encode_join(self.key, self.local_addrs, self.direct_port, self.name)
+            for a in self.link.candidates:
+                self._send(self.link, self.link.direct, self.direct_sock, p.JOIN, self.player_id, body,
+                           (a, self.link.peer_port, 0, 0))
+        self._keepalive(self.link, None, self.player_id, now, relay_ping=False)
+
     def _shutdown(self) -> None:
         self._send(self.link, self.link.relay, self.relay_sock, p.BYE, self.player_id)
         self._send(self.link, self.link.direct, self.direct_sock, p.BYE, self.player_id)
@@ -772,4 +917,6 @@ class PlayerBridge(_BridgeBase):
                     room=self.room, host_name=self.host_name, roster=self.roster, me=f"{self.player_id:08x}",
                     listening=sorted(self.listeners), listen_errors=dict(self.listen_errors),
                     relay_resolved=self.link.relay.addr is not None,
-                    direct_ready=self.direct_sock is not None, **self._path_status(self.link))
+                    direct_ready=self.direct_sock is not None, direct_only=self.direct_only,
+                    # 仅 IPv6 回码的内容：本机地址与实际直连端口（加上 me）
+                    local_addrs=list(self.local_addrs), direct_port=self.direct_port, **self._path_status(self.link))

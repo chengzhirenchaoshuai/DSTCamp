@@ -305,7 +305,7 @@ def test_follow_peer_switch_and_ignore_late_relay_packets():
 
 
 def _free_udp_port(ip="127.0.0.1"):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind((ip, 0))
         return s.getsockname()[1]
 
@@ -313,7 +313,7 @@ def _free_udp_port(ip="127.0.0.1"):
 class _Loopback:
     """本机回环：回显服务假扮专服（127.0.0.1），玩家监听 127.0.0.2 同号端口，双方直连口都用 ::1。"""
 
-    def __init__(self, player_addrs, resolve=None):
+    def __init__(self, player_addrs, resolve=None, direct_only=False):
         self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY
         eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY = 0.2, 0.5, 0.3
         self.world = _free_udp_port()
@@ -322,12 +322,15 @@ class _Loopback:
         self.echo.settimeout(0.2)
         self.stop = False
         threading.Thread(target=self._echo_loop, daemon=True).start()
-        key, relay_port = bytes(16), _free_udp_port()
-        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=_free_udp_port(), bind="::1",
+        key, relay_port = bytes(16), None if direct_only else _free_udp_port()
+        host_port = _free_udp_port("::1") if direct_only else _free_udp_port()
+        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=host_port, bind="::1",
                                    password="pw1", room="世界", host_name="房主")
-        self.player = eng.PlayerBridge(key, "127.0.0.1", relay_port, listen_ip="127.0.0.2",
+        # 仅 IPv6：玩家只知道房间码里的房主地址和直连端口（不经中继）
+        extra = dict(host_addrs=["::1"], host_port=host_port) if direct_only else {}
+        self.player = eng.PlayerBridge(key, "" if direct_only else "127.0.0.1", relay_port or 0, listen_ip="127.0.0.2",
                                        direct_port=_free_udp_port(), detect=lambda: list(player_addrs), name="小明",
-                                       resolve=resolve)
+                                       resolve=resolve, **extra)
         self.threads = [threading.Thread(target=b.run, daemon=True) for b in (self.host, self.player)]
         for t in self.threads:
             t.start()
@@ -402,6 +405,37 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
         lb.player.stop()
         lb.threads[1].join(3)
         assert lb.wait(lambda: not lb.host.players, 3)
+    finally:
+        lb.close()
+
+
+def test_engine_direct_only_room_without_relay():
+    """仅 IPv6（不建隧道）：玩家凭房间码里的房主地址直接 JOIN，ACK、名单、游戏包都走直连；
+    房主按回码往玩家地址打洞（发 HELLO）；移出玩家的 KICK 也经直连送达。"""
+    lb = _Loopback(["::1"], direct_only=True)
+    try:
+        assert lb.host.relay_sock is None and lb.player.relay_sock is None
+        assert lb.wait(lambda: lb.player.joined, 5)
+        assert lb.player.password == "pw1" and lb.player.world_ports == (lb.world,)
+        lb.host.set_server_state(p.SERVER_READY)
+        assert lb.wait(lambda: (lb.player.roster or {}).get("server") == p.SERVER_READY, 3)
+        assert all(lb.echo_ok(f"x{i}".encode()) for i in range(5))
+        st = lb.host.status()
+        assert st["direct_only"] and st["local_addrs"] == ["::1"] and st["players"][0]["direct_up"]
+        assert lb.player.link.current == ps.DIRECT and lb.player.link.switches == 0
+
+        target = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)   # 假扮回码里的另一个好友
+        target.bind(("::1", 0))
+        target.settimeout(2)
+        try:
+            lb.host.punch(0x12345678, ["::1"], target.getsockname()[1])
+            pkt = p.open_packet(bytes(16), target.recvfrom(2048)[0])
+            assert pkt and (pkt.ptype, pkt.player_id) == (p.HELLO, 0x12345678)
+        finally:
+            target.close()
+
+        lb.host.kick(f"{lb.player.player_id:08x}")
+        assert lb.wait(lambda: lb.player.kicked == p.KICK_REMOVED, 3)
     finally:
         lb.close()
 

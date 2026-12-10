@@ -14,6 +14,8 @@
   对方改走直连后 1.5 秒内中继上迟到的包不算。
 - 任一方地址变了：清空直连状态（保留退避记录），先走中继，重新打洞。
 - 走中继期间一直在打洞（HELLO 每 0.5 秒），打通并稳定后自动切回；手动重试（retry_direct）额外清掉退避记录。
+- 没有中继（仅 IPv6，has_relay=False）：首选路径始终是直连、不切换，没有退避；直连断了只是暂时收发不通，
+  两端继续 HELLO/PING，地址没变就能自己恢复。直连通不通看 direct.usable / round_trip_ok。
 """
 
 from collections import deque
@@ -110,13 +112,14 @@ class Link:
     log(text) 收到英文事件描述（日志要能经 SSH 等不支持中文的环境查看）。
     """
 
-    def __init__(self, log=None):
+    def __init__(self, log=None, has_relay: bool = True):
         self.log = log or (lambda _text: None)
+        self.has_relay = has_relay    # False：仅 IPv6，没有中继可退
         self.direct = Path(DIRECT_TIMEOUT)
         self.relay = Path(RELAY_TIMEOUT)
         self.candidates = ()          # 对端报告的 IPv6（直连只接受来自这些地址的包）
         self.peer_port = 0
-        self.current = RELAY
+        self.current = RELAY if has_relay else DIRECT
         self.switched_at = 0.0
         self.switches = 0
         self.last_relay_data = 0.0    # 对方最近一次经中继发来游戏包
@@ -179,6 +182,8 @@ class Link:
         return want_probe
 
     def choose(self, now: float) -> None:
+        if not self.has_relay:
+            return
         d = self.direct
         keep = self.current == DIRECT and d.round_trip_ok(now)
         want = DIRECT if keep or d.stable(now) or (d.round_trip_ok(now) and not self.relay.usable(now)) else RELAY
