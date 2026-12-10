@@ -53,7 +53,7 @@ class _ClusterState:
     reason: str = ""             # gave_up 的原因
     timer: QTimer | None = None
     planned: bool = False        # 本轮是「有更新时自动更新并重启」发起的计划重启（不是崩溃）
-    kinds: set[str] = field(default_factory=set)  # 计划重启要更新的内容：mods / game
+    kinds: set[str] = field(default_factory=set)  # 计划重启要更新的内容：mods / game；开机恢复开服为 resume
     luajit_tried: bool = False   # 本轮已自动重新生成过 LuaJIT 副本，再过期就交给用户
 
 
@@ -197,6 +197,24 @@ class AutoRestartController(QObject):
         self._log(cluster, f"开始更新重启：正常关闭 {'、'.join(s.name for s in targets)}")
         self._notify(t("local.update_restart_tray_started", cluster=cluster.name), title=t("local.unattended_tray_title"))
         self._page._stop_shards_and_then(cluster, targets, lambda: self._after_planned_stop(cluster, state, targets))
+
+    def start_resume(self, cluster, shard_names) -> None:
+        """开机自动启动后恢复开服：按无人值守方式拉起上次在运行的世界（不弹窗；令牌冲突、存档损坏、
+        LuaJIT 副本过期等沿用崩溃重启的处理），拉起前先更新过期的 Mod。"""
+        names = {name for name in shard_names}
+        targets = [s for s in ordered_shards(cluster) if s.name in names and not self._running(cluster, s.name)]
+        if not targets or self.busy(cluster):
+            return
+        state = self._state(cluster)
+        self._stop_timer(state)
+        state.phase, state.planned, state.full = "starting", True, True
+        state.kinds, state.luajit_tried = {"resume"}, False
+        state.group, state.shards = {s.name for s in targets}, {s.name for s in targets}
+        state.crashed_at = time.time()
+        state.attempts = state.conflicts = 0
+        state.registered = state.switched = state.switch_pending = False
+        self._log(cluster, f"开机自动恢复开服：{'、'.join(s.name for s in targets)}")
+        self._update_mods_then(cluster, state, lambda: self._start(cluster, state, self._target_shards(cluster, state)))
 
     def _after_planned_stop(self, cluster, state: _ClusterState, targets) -> None:
         if state.phase != "starting":
@@ -493,6 +511,10 @@ class AutoRestartController(QObject):
         state.phase = "idle"
         if state.planned:
             state.planned = False
+            if "resume" in state.kinds:
+                self._log(cluster, f"开机恢复开服完成，用时 {self._elapsed(state)}")
+                self._notify(t("local.resume_tray_done", cluster=cluster.name), title=t("local.unattended_tray_title"))
+                return
             self._log(cluster, f"更新重启完成，用时 {self._elapsed(state)}")
             self._notify(t("local.update_restart_tray_done", cluster=cluster.name), title=t("local.unattended_tray_title"))
             return

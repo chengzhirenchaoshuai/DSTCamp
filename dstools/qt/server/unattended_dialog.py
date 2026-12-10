@@ -67,10 +67,41 @@ class UnattendedSettingsDialog(Dialog):
         hang.addWidget(self.text_label(t("unattended.hang_hint"), muted=True, size_key="FONT_SIZE_SM"))
         self.body.addWidget(hang_card)
 
+        boot_card, boot = section_card(t("unattended.boot_section"))
+        boot.setSpacing(8)
+        self._keep_awake = self._switch_row(boot, t("unattended.keep_awake_label"),
+                                            app_settings.get_keep_awake_enabled(),
+                                            app_settings.set_keep_awake_enabled)
+        boot.addWidget(self.text_label(t("unattended.keep_awake_hint"), muted=True, size_key="FONT_SIZE_SM"))
+        self._autostart = self._switch_row(boot, t("unattended.autostart_label"),
+                                           app_settings.get_autostart_enabled(), self._on_autostart_toggled)
+        boot.addWidget(self.text_label(t("unattended.autostart_hint"), muted=True, size_key="FONT_SIZE_SM"))
+        self.body.addWidget(boot_card)
+        self.body.addStretch(1)  # 窗口比内容高时多出的空间放在底部，卡片不被拉高
+
         close = style_button(QPushButton(t("dlg.close_btn")), "secondary")
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
         self.add_footer([], [close])
+
+    def _switch_row(self, layout, text: str, checked: bool, on_toggled) -> ToggleSwitch:
+        row = QHBoxLayout()
+        row.addWidget(self.text_label(text, size_key="FONT_SIZE_BASE", wrap=False))
+        row.addStretch()
+        switch = ToggleSwitch(checked)
+        switch.toggled.connect(on_toggled)
+        row.addWidget(switch)
+        layout.addLayout(row)
+        return switch
+
+    def _on_autostart_toggled(self, enabled: bool) -> None:
+        from dstools.features.local_service.autostart import set_registered
+        if set_registered(enabled):
+            app_settings.set_autostart_enabled(enabled)
+            return
+        self._autostart.setChecked(not enabled)  # 注册表写不进去：开关退回，说明原因
+        from dstools.qt import dialogs
+        dialogs.show_warning(self, t("unattended.autostart_label"), t("unattended.autostart_failed"))
 
     def _on_countdown_edited(self) -> None:
         # 校验器允许中途输入越界的数字，保存时夹到合法范围并回显实际值

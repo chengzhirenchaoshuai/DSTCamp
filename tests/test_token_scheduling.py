@@ -653,5 +653,19 @@ def test_auto_restart_controller_flow() -> None:
                 assert regenerated == [1] and state.planned
 
 
+            # 12. 开机恢复开服：只拉起记下的、还没在运行的世界，完成后结束本轮
+            for proc in procs.values():
+                proc.world_ready, proc.status = True, ServerStatus.RUNNING
+            controller.on_registered(procs["Master"])
+            procs.pop("Master")
+            events.clear()
+            controller.start_resume(cluster, ["Master", "Caves"])
+            assert [e for e in events if e[0] == "start"] == [("start", "Master")], "洞穴已在运行，不重复拉起"
+            procs["Master"].world_ready = True
+            controller.on_registered(procs["Master"])
+            assert state.phase == "idle" and "开机恢复开服完成" in (root / "logs" / "auto_restart.log").read_text(
+                encoding="utf-8")
+
+
 if __name__ == "__main__":
     run(globals())

@@ -82,6 +82,9 @@ _KEY_UPDATE_RESTART_CLUSTERS = "update_restart_clusters"
 _KEY_UPDATE_COUNTDOWN_MINUTES = "update_restart_countdown_minutes"
 _KEY_UPDATE_WAIT_EMPTY = "update_restart_wait_empty"
 _KEY_HANG_RESTART = "hang_restart_enabled"
+_KEY_KEEP_AWAKE = "keep_awake_while_serving"
+_KEY_AUTOSTART = "autostart_resume_enabled"
+_KEY_RESUME_SHARDS = "resume_shards"  # {存档路径: [世界名]}：开机恢复开服的范围
 _KEY_UPDATE_WAIT_EMPTY_MINUTES = "update_restart_wait_empty_minutes"
 _KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
@@ -1360,4 +1363,54 @@ def get_hang_restart_enabled() -> bool:
 def set_hang_restart_enabled(enabled: bool) -> None:
     data = load_settings()
     data[_KEY_HANG_RESTART] = bool(enabled)
+    save_settings(data)
+
+
+def get_keep_awake_enabled() -> bool:
+    """专服运行期间是否阻止电脑自动睡眠（默认开启）。"""
+    return load_settings().get(_KEY_KEEP_AWAKE, True) is not False
+
+
+def set_keep_awake_enabled(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_KEEP_AWAKE] = bool(enabled)
+    save_settings(data)
+
+
+def get_autostart_enabled() -> bool:
+    """是否开机自动启动 DSTCamp 并恢复开服（默认关闭）。"""
+    return load_settings().get(_KEY_AUTOSTART, False) is True
+
+
+def set_autostart_enabled(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_AUTOSTART] = bool(enabled)
+    save_settings(data)
+
+
+def get_resume_shards() -> dict[str, list[str]]:
+    """开机恢复开服的范围：最近启动过、且没被用户手动停止的世界（存档路径 -> 世界名）。"""
+    raw = load_settings().get(_KEY_RESUME_SHARDS)
+    if not isinstance(raw, dict):
+        return {}
+    return {key: [name for name in names if isinstance(name, str)]
+            for key, names in raw.items() if isinstance(key, str) and isinstance(names, list)}
+
+
+def set_resume_shard(cluster_key: str, shard_name: str, running: bool) -> None:
+    """世界启动时记下、被用户手动停止时去掉；内容没变不写文件（每次开服都会调用）。"""
+    current = get_resume_shards()
+    names = current.get(cluster_key, [])
+    if (shard_name in names) == running:
+        return
+    names = [name for name in names if name != shard_name] + ([shard_name] if running else [])
+    if names:
+        current[cluster_key] = names
+    else:
+        current.pop(cluster_key, None)
+    data = load_settings()
+    if current:
+        data[_KEY_RESUME_SHARDS] = current
+    else:
+        data.pop(_KEY_RESUME_SHARDS, None)
     save_settings(data)

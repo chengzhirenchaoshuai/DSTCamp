@@ -34,6 +34,7 @@ from dstools.features.cluster_config.config_manager import (
 )
 from dstools.features.local_service import luajit_injector, luajit_runtime, steam_client_updater, steamcmd_updater
 from dstools.features.local_service import network_check, save_integrity
+from dstools.features.local_service.keep_awake import set_keep_awake
 from dstools.features.local_service.backup_manager import (
     backup_dir, changed_since_last_backup, create_backup, list_backups,
 )
@@ -82,7 +83,8 @@ from dstools.qt.server.hang_monitor import HangMonitor
 from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
-    blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
+    blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled,
+    get_autostart_enabled, get_keep_awake_enabled, get_resume_shards, set_resume_shard, get_backup_auto_enabled, get_backup_interval_minutes,
     get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_netbridge_host, get_public_connect_host,
     get_sakura_token,
     get_show_public_connect,
@@ -3362,6 +3364,7 @@ class LocalServicePage(Page):
                                 t("local.start_failed", shard=shard.name, detail=f"{type(exc).__name__}: {exc}"))
             return
         self.ctx.maybe_start_frpc(cluster, shard)
+        set_resume_shard(str(cluster.path), shard.name, True)  # 开机恢复开服的范围
         key = (str(cluster.path), shard.name)
         existing = self._console_panes.get(key)
         if existing is not None:
@@ -3397,6 +3400,7 @@ class LocalServicePage(Page):
         if proc and proc.status in (ServerStatus.STARTING, ServerStatus.RUNNING, ServerStatus.STOPPING):
             if not dialogs.ask_yes_no(self.window(), t("local.console_close_btn"), t("local.console_close_confirm", shard=shard.name)):
                 return
+            set_resume_shard(str(cluster.path), shard.name, False)
             self._stop_and_then(cluster, shard, lambda: self._on_pane_close_stopped(key, cluster))
         else:
             self._remove_console_pane(key)
@@ -3426,6 +3430,7 @@ class LocalServicePage(Page):
         if not cluster or (str(cluster.path), shard.name) in self._restarting_keys:
             return
         self._auto_restart.cancel(cluster)
+        set_resume_shard(str(cluster.path), shard.name, False)  # 用户手动停的，开机不再恢复
         self._stop_and_then(cluster, shard, lambda: self._on_stop_done(cluster))
 
     def restart_shard(self, cluster, shard) -> None:
@@ -4382,6 +4387,19 @@ class LocalServicePage(Page):
         self._maybe_periodic_backup()
         self._update_watch.poll()
         self._hang_monitor.poll()
+        # 有专服在运行时阻止电脑自动睡眠（状态没变时不调用系统）
+        set_keep_awake(get_keep_awake_enabled() and bool(self.manager.running()))
+
+    def resume_after_boot(self) -> None:
+        """开机自动启动（命令行带 --autostart）后恢复上次在运行、且没被用户手动停止的服务器，全程不弹窗。"""
+        if not get_autostart_enabled():
+            return
+        resume = get_resume_shards()
+        for cluster in self.ctx.env.clusters:
+            names = resume.get(str(cluster.path))
+            # 本地存档手动启动前要同步存档，不适合无人值守，只恢复服务器存档
+            if names and cluster.platform == Platform.STEAM and cluster.source == SaveSource.SERVER:
+                self._auto_restart.start_resume(cluster, names)
 
     def retranslate(self) -> None:
         self.on_cluster_changed(self.get_cluster())
