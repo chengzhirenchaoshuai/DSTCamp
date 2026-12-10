@@ -20,6 +20,7 @@ from dstools.shared import app_settings
 from dstools.features.cluster_config.config_manager import get_shard_option, load_shard_config
 from dstools.features.mod.manager import load_mod_overrides
 from dstools.features.local_service.console_log import ConsoleOnlyLog
+from dstools.features.local_service.hang_watch import HEART_MARK
 from dstools.features.local_service.mod_outdated_watch import parse_mod_loading_name
 from dstools.features.local_service.server_diagnostics import (
     ModErrorCollector, analyze_mod_loading, mod_name_from_infoname,
@@ -353,6 +354,8 @@ class ServerProcess:
         # 开服时工坊清单里各 Mod 的更新时间（工坊 ID -> 时间戳），即这次专服加载的版本；
         # 工坊上的更新时间比它新就说明 Mod 已过期（空服暂停时专服自己不报，靠这个兜底）
         self.loaded_mod_times: dict[int, int] = {}
+        # 最近一次心跳回音的时刻（time.monotonic()，由读取线程记录，界面线程卡住时也不误判）
+        self.last_heartbeat_at = 0.0
         self._mod_context: str | None = None
         self.missing_mods: list[str] | None = None
         # 世界就绪前日志里各 Mod 的加载错误原文（mod_id -> 文本），控制台加载失败列表用
@@ -446,6 +449,8 @@ class ServerProcess:
                 console_log = getattr(self, "_console_log", None)
                 if console_log is not None:
                     console_log.line(line)
+                if HEART_MARK in line:
+                    self.last_heartbeat_at = time.monotonic()
                 if not self.world_ready:
                     self._mod_error_collector.feed(line)
                     m = _MOD_ENABLING_RE.search(line)

@@ -81,6 +81,7 @@ _KEY_AUTO_RESTART_CLUSTERS = "auto_restart_clusters"
 _KEY_UPDATE_RESTART_CLUSTERS = "update_restart_clusters"
 _KEY_UPDATE_COUNTDOWN_MINUTES = "update_restart_countdown_minutes"
 _KEY_UPDATE_WAIT_EMPTY = "update_restart_wait_empty"
+_KEY_HANG_RESTART = "hang_restart_enabled"
 _KEY_UPDATE_WAIT_EMPTY_MINUTES = "update_restart_wait_empty_minutes"
 _KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
@@ -1349,3 +1350,14 @@ def set_update_wait_empty_minutes(minutes: int) -> int:
     data[_KEY_UPDATE_WAIT_EMPTY_MINUTES] = value
     save_settings(data)
     return value
+
+
+def get_hang_restart_enabled() -> bool:
+    """世界卡死（长时间不响应控制台命令）时是否强制结束、按崩溃自动重启（默认开启；存档还要开着崩溃自动重启）。"""
+    return load_settings().get(_KEY_HANG_RESTART, True) is not False
+
+
+def set_hang_restart_enabled(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_HANG_RESTART] = bool(enabled)
+    save_settings(data)

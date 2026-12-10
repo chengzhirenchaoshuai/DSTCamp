@@ -64,5 +64,34 @@ def test_loaded_version_prefers_newer_files() -> None:
         assert times == {111: 2000, 222: 1000}, times
 
 
+def test_hang_detector() -> None:
+    """连续 3 次心跳没回音且超过 5 分钟才判卡死；有回音就清零；检查间隔过长（睡眠唤醒）重新计时。"""
+    from dstools.features.local_service.hang_watch import HangDetector, heartbeat_command, parse_heartbeat
+    from dstools.features.local_service.player_commands import is_query_output
+
+    assert parse_heartbeat("[00:01:02]: DSTCampH:7") == 7
+    assert parse_heartbeat('RemoteCommandInput: "' + heartbeat_command(7) + '"') is None, "命令回显不算回音"
+    assert is_query_output("[00:01:02]: DSTCampH:7"), "心跳结果不在控制台显示"
+
+    det = HangDetector(0.0)
+    now = 0.0
+    hung = False
+    while now <= 600 and not hung:
+        send, hung = det.check(now)
+        if send:
+            det.sent(now)
+        if now == 120:
+            det.replied(119.5)  # 第 2 次心跳有回音
+        if not hung:
+            now += 10
+    assert hung and 119.5 + 300 <= now <= 119.5 + 300 + 70, now
+
+    det = HangDetector(0.0)
+    for moment in (0.0, 60.0, 120.0):
+        det.check(moment)
+        det.sent(moment)
+    assert not det.check(1000.0)[1], "两次检查隔了很久（电脑睡眠唤醒）不算无响应"
+
+
 if __name__ == "__main__":
     run(globals())

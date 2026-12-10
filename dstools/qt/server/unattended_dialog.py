@@ -55,6 +55,18 @@ class UnattendedSettingsDialog(Dialog):
                                          muted=True, size_key="FONT_SIZE_SM"))
         self.body.addWidget(card)
 
+        hang_card, hang = section_card(t("unattended.hang_section"))
+        hang.setSpacing(8)
+        hang_row = QHBoxLayout()
+        hang_row.addWidget(self.text_label(t("unattended.hang_label"), size_key="FONT_SIZE_BASE", wrap=False))
+        hang_row.addStretch()
+        self._hang = ToggleSwitch(app_settings.get_hang_restart_enabled())
+        self._hang.toggled.connect(app_settings.set_hang_restart_enabled)
+        hang_row.addWidget(self._hang)
+        hang.addLayout(hang_row)
+        hang.addWidget(self.text_label(t("unattended.hang_hint"), muted=True, size_key="FONT_SIZE_SM"))
+        self.body.addWidget(hang_card)
+
         close = style_button(QPushButton(t("dlg.close_btn")), "secondary")
         close.setAutoDefault(False)
         close.clicked.connect(self.reject)
