@@ -104,6 +104,33 @@ def test_room_code_from_newer_version_reports_version():
         assert _reason(text) == reason, version
 
 
+def test_direct_room_code_and_tunnel_code_compat():
+    """仅 IPv6 房间码往返；房主换地址重新复制仍是同一个房间，与同密钥的隧道房间码不混；
+    隧道房间码仍写 v2（没更新的玩家照样能解析），v3 模式 0 也认，不认识的模式提示更新。"""
+    key = bytes(range(16))
+    code = rc.direct(["2408:8207:1:2::a%12", "2408:8207:1:2:0:0:0:a"], 11010, key)
+    assert code.direct_addrs == ("2408:8207:1:2::a",) and code.is_direct     # 去掉网卡号、去重
+    text = rc.encode(code)
+    assert rc.decode(text) == code and len(text) < 80
+    moved = rc.decode(rc.encode(rc.direct(["240e:1::5", "240e:1::6"], 11011, key)))
+    assert moved.same_room(code) and len(moved.direct_addrs) == 2
+    tunnel = rc.RoomCode("frp-use.com", 22351, key)
+    assert not tunnel.same_room(code) and not code.same_room(tunnel)
+    body = rc.encode(tunnel)[len(rc.PREFIX):]
+    raw = rc.base64.b32decode(body + "=" * (-len(body) % 8))
+    assert raw[0] == 2
+    for mode, expect in ((0, tunnel), (9, "version")):
+        payload = bytes([rc.VERSION, mode]) + raw[1:-2]
+        v3 = rc.PREFIX + rc.base64.b32encode(payload + rc._check(payload)).decode().rstrip("=")
+        assert (rc.decode(v3) if expect != "version" else _reason(v3)) == expect, mode
+    for bad in ([], ["1.2.3.4"], ["::1", "::2", "::3"]):
+        try:
+            rc.direct(bad, 11010, key)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_roster_is_encrypted_and_capped():
     """房间名单加密传输、成员超过上限只报总人数、长名字截断后包仍在中继 UDP 包大小以内；截断的包解不出。"""
     members = [(f"{i:08x}", "测" * 40, "relay", 100 + i) for i in range(30)]

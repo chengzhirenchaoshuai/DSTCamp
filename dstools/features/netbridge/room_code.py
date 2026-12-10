@@ -1,13 +1,19 @@
 """房间码：房主一键复制、玩家粘贴即可加入的连接凭证。
 
-v2 内容为 ``版本 | 中继主机 | 兜底 IPv4（可选）| 中继端口 | 房间密钥``，末尾 2 字节校验，
-Base32 编码后加 ``DST-`` 前缀。为了让房间码尽量不变，只放连上房主必需的东西：
+末尾 2 字节校验，Base32 编码后加 ``DST-`` 前缀。有两种：
 
-- 不含房主 IPv6：握手时经中继再获取，房主前缀变了房间码依然有效。
-- 不含世界端口和服务器密码：玩家连上后由房主经中继下发（ACK，密码用房间密钥加密），房主改密码、
-  改世界端口后旧房间码照用。
-- 中继主机存域名，另带复制时解析出的 IPv4 兜底：玩家先解析域名（节点换 IP 也不失效），
-  解析不了再用兜底 IP（很多玩家电脑解析不了节点域名）。
+- 隧道牵线（档 A）：v2，``版本 2 | 中继主机 | 兜底 IPv4（可选）| 中继端口 | 房间密钥``。
+  为了让房间码尽量不变，只放连上房主必需的东西：
+  - 不含房主 IPv6：握手时经中继再获取，房主前缀变了房间码依然有效。
+  - 不含世界端口和服务器密码：玩家连上后由房主经中继下发（ACK，密码用房间密钥加密），房主改密码、
+    改世界端口后旧房间码照用。
+  - 中继主机存域名，另带复制时解析出的 IPv4 兜底：玩家先解析域名（节点换 IP 也不失效），
+    解析不了再用兜底 IP（很多玩家电脑解析不了节点域名）。
+  隧道牵线照旧写 v2，已发出的房间码和没更新的玩家都不受影响。
+- 仅 IPv6（档 B，不建隧道）：v3，``版本 3 | 模式 1 | 地址数 | 房主 IPv6（各 16 字节）| 直连端口 | 房间密钥``。
+  没有中继，房主地址只能写进房间码，所以房主 IPv6 前缀一变房间码就失效，要重新复制。
+  v3 的模式 0 是隧道牵线（其后与 v2 相同），解析时认，复制时不写；不认识的模式按版本不认识处理。
+  设计见 reference/ipv6直连实施方案.md 第十三节。
 
 v1（还带世界端口和密码、只存 IP）只在测试版出现过，解析时报 ``old``，提示让房主重新复制。
 房间码等同于"能连进房间的凭证"（凭它就能拿到服务器密码），界面要提示不要公开发。
@@ -23,8 +29,11 @@ import struct
 from dataclasses import dataclass
 
 PREFIX = "DST-"
-VERSION = 2
+VERSION = 3                  # 能解析的最高版本
+_TUNNEL_VERSION = 2          # 隧道牵线房间码写的版本
 _OLD_VERSIONS = (1,)
+_MODE_TUNNEL, _MODE_DIRECT = 0, 1
+MAX_DIRECT_ADDRS = 2         # 仅 IPv6 房间码最多带几个房主地址（一般只有 1 个稳定地址）
 KEY_SIZE = 16
 _CHECK_SIZE = 2
 _HOST_NAME, _HOST_V4, _HOST_V6 = 0, 4, 6
@@ -41,14 +50,38 @@ class RoomCodeError(ValueError):
 
 @dataclass(frozen=True)
 class RoomCode:
-    relay_host: str          # 中继节点域名（或本来就是 IP）
-    relay_port: int
+    relay_host: str          # 中继节点域名（或本来就是 IP）；仅 IPv6 房间码为空
+    relay_port: int          # 仅 IPv6 房间码为 0
     key: bytes
     relay_ip: str = ""       # 复制时解析出的 IPv4，域名解析不了时兜底；relay_host 本身是 IP 时为空
+    direct_addrs: tuple[str, ...] = ()   # 仅 IPv6：房主的稳定 IPv6（压缩写法）
+    direct_port: int = 0                 # 仅 IPv6：房主直连端口
+
+    @property
+    def is_direct(self) -> bool:
+        """是不是仅 IPv6（不建隧道）的房间码。"""
+        return bool(self.direct_addrs)
 
     def same_room(self, other: "RoomCode") -> bool:
-        """是不是同一个房间（好友手里的旧房间码还能不能用）：兜底 IP 不同不算，玩家会先解析域名。"""
+        """是不是同一个房间（好友手里的旧房间码还能不能用）：兜底 IP 不同不算，玩家会先解析域名。
+        仅 IPv6 房间码只比房间密钥：房主地址变了重新复制的仍是同一个房间（最近房间里只更新房间码）。"""
+        if self.is_direct or other.is_direct:
+            return self.is_direct == other.is_direct and self.key == other.key
         return (self.relay_host, self.relay_port, self.key) == (other.relay_host, other.relay_port, other.key)
+
+
+def direct(addrs, port: int, key: bytes) -> RoomCode:
+    """构造仅 IPv6 房间码：地址统一成压缩写法并去重（保持顺序）。地址或端口不合法时抛 ValueError。"""
+    norm = []
+    for addr in addrs:
+        text = str(ipaddress.IPv6Address(str(addr).split("%")[0]))
+        if text not in norm:
+            norm.append(text)
+    if not 1 <= len(norm) <= MAX_DIRECT_ADDRS:
+        raise ValueError(f"direct room code needs 1..{MAX_DIRECT_ADDRS} IPv6 addresses: {addrs!r}")
+    if not 0 < int(port) < 65536:
+        raise ValueError(f"invalid direct port: {port!r}")
+    return RoomCode("", 0, key, direct_addrs=tuple(norm), direct_port=int(port))
 
 
 def new_key() -> bytes:
@@ -94,13 +127,59 @@ def _pack_fallback(ip: str) -> bytes:
     return bytes([_HOST_V4]) + addr.packed
 
 
+def _read_key(payload: bytes, pos: int) -> bytes:
+    """读末尾的房间密钥，长度不对或后面还有多余字节都算损坏。"""
+    key = payload[pos:pos + KEY_SIZE]
+    if len(key) != KEY_SIZE or pos + KEY_SIZE != len(payload):
+        raise ValueError
+    return key
+
+
 def encode(code: RoomCode) -> str:
     if len(code.key) != KEY_SIZE:
         raise ValueError("room key must be 16 bytes")
-    payload = (bytes([VERSION]) + _pack_host(code.relay_host) + _pack_fallback(code.relay_ip)
-               + struct.pack("!H", code.relay_port) + code.key)
+    if code.is_direct:
+        code = direct(code.direct_addrs, code.direct_port, code.key)     # 统一校验与规范化
+        payload = (bytes([VERSION, _MODE_DIRECT, len(code.direct_addrs)])
+                   + b"".join(ipaddress.IPv6Address(a).packed for a in code.direct_addrs)
+                   + struct.pack("!H", code.direct_port) + code.key)
+    else:
+        payload = (bytes([_TUNNEL_VERSION]) + _pack_host(code.relay_host) + _pack_fallback(code.relay_ip)
+                   + struct.pack("!H", code.relay_port) + code.key)
     text = base64.b32encode(payload + _check(payload)).decode("ascii").rstrip("=")
     return PREFIX + text
+
+
+def _decode_tunnel(payload: bytes, pos: int) -> RoomCode:
+    host, pos = _unpack_host(payload, pos)
+    fallback = ""
+    if payload[pos] == _HOST_V4:
+        fallback = str(ipaddress.IPv4Address(payload[pos + 1:pos + 5]))
+        pos += 5
+    elif payload[pos] == 0:
+        pos += 1
+    else:
+        raise ValueError
+    port = struct.unpack_from("!H", payload, pos)[0]
+    return RoomCode(host, port, _read_key(payload, pos + 2), fallback)
+
+
+def _decode_direct(payload: bytes, pos: int) -> RoomCode:
+    count = payload[pos]
+    pos += 1
+    if not 1 <= count <= MAX_DIRECT_ADDRS:
+        raise ValueError
+    addrs = []
+    for _ in range(count):
+        packed = payload[pos:pos + 16]
+        if len(packed) != 16:
+            raise IndexError
+        addrs.append(str(ipaddress.IPv6Address(packed)))
+        pos += 16
+    port = struct.unpack_from("!H", payload, pos)[0]
+    if port == 0:
+        raise ValueError
+    return RoomCode("", 0, _read_key(payload, pos + 2), direct_addrs=tuple(addrs), direct_port=port)
 
 
 def decode(text: str) -> RoomCode:
@@ -118,25 +197,18 @@ def decode(text: str) -> RoomCode:
     payload, check = raw[:-_CHECK_SIZE], raw[-_CHECK_SIZE:]
     if _check(payload) != check:
         raise RoomCodeError("checksum")
-    if payload[0] in _OLD_VERSIONS:
+    version = payload[0]
+    if version in _OLD_VERSIONS:
         raise RoomCodeError("old")
-    if payload[0] != VERSION:
+    if version not in (_TUNNEL_VERSION, VERSION):
         raise RoomCodeError("version")
+    if version == VERSION and len(payload) > 1 and payload[1] not in (_MODE_TUNNEL, _MODE_DIRECT):
+        raise RoomCodeError("version")             # 以后新增的模式：让玩家更新
     try:
-        host, pos = _unpack_host(payload, 1)
-        fallback = ""
-        if payload[pos] == _HOST_V4:
-            fallback = str(ipaddress.IPv4Address(payload[pos + 1:pos + 5]))
-            pos += 5
-        elif payload[pos] == 0:
-            pos += 1
-        else:
-            raise ValueError
-        port = struct.unpack_from("!H", payload, pos)[0]
-        pos += 2
-        key = payload[pos:pos + KEY_SIZE]
-        if len(key) != KEY_SIZE or pos + KEY_SIZE != len(payload):
-            raise ValueError
+        if version == _TUNNEL_VERSION:
+            return _decode_tunnel(payload, 1)
+        if payload[1] == _MODE_DIRECT:
+            return _decode_direct(payload, 2)
+        return _decode_tunnel(payload, 2)
     except (IndexError, ValueError, struct.error, UnicodeError):
         raise RoomCodeError("format") from None
-    return RoomCode(host, port, key, fallback)

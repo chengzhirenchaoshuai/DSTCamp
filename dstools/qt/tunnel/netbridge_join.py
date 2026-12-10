@@ -524,6 +524,10 @@ class JoinRoomPanel(QWidget):
         except room_code.RoomCodeError as e:
             self._show_error(t(_DECODE_ERRORS.get(e.reason, "netjoin.err_format")))
             return
+        if code.is_direct:
+            # 仅 IPv6 房间码（档 B）：玩家端还没实现，先按版本不认识提示，不拿空的中继地址去连
+            self._show_error(t("netjoin.err_version"))
+            return
         # 新粘贴的房间码已在最近房间里：直接当那个房间（备注填了就用新的）
         if room is None and (index := recent_rooms.find(self._rooms, code)) >= 0:
             room = self._rooms[index]
@@ -852,6 +856,8 @@ class JoinRoomPanel(QWidget):
         try:
             code = room_code.decode(text)
         except room_code.RoomCodeError:
+            return False
+        if code.is_direct:                      # 仅 IPv6 房间码：玩家端还没实现，不自动填
             return False
         self._clipboard_filled = text
         self._show_error("")
