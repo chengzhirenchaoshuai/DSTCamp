@@ -20,6 +20,7 @@ from dstools.shared import app_settings
 from dstools.features.cluster_config.config_manager import get_shard_option, load_shard_config
 from dstools.features.mod.manager import load_mod_overrides
 from dstools.features.local_service.console_log import ConsoleOnlyLog
+from dstools.features.local_service.mod_outdated_watch import parse_mod_loading_name
 from dstools.features.local_service.server_diagnostics import (
     ModErrorCollector, analyze_mod_loading, mod_name_from_infoname,
 )
@@ -347,6 +348,11 @@ class ServerProcess:
         self.mods_enabled: set[str] = set()
         self.mods_loaded: set[str] = set()
         self.mods_failed: set[str] = set()
+        # 开服日志里 Mod 名字 -> 工坊 ID：专服的 [Mod Warning] 只报名字，靠它对回工坊 ID
+        self.mod_names: dict[str, str] = {}
+        # 开服时工坊清单里各 Mod 的更新时间（工坊 ID -> 时间戳），即这次专服加载的版本；
+        # 工坊上的更新时间比它新就说明 Mod 已过期（空服暂停时专服自己不报，靠这个兜底）
+        self.loaded_mod_times: dict[int, int] = {}
         self._mod_context: str | None = None
         self.missing_mods: list[str] | None = None
         # 世界就绪前日志里各 Mod 的加载错误原文（mod_id -> 文本），控制台加载失败列表用
@@ -379,6 +385,10 @@ class ServerProcess:
             # 日志读取和服务器启动不能因为诊断预读失败而被阻断；后续仍
             # 可使用服务器实际打印的 modoverrides enabling 行继续判断。
             pass
+        if self.ugc_directory:
+            # 遍历 Mod 文件夹取文件时间较慢，放后台；运行中查工坊的第一次在世界就绪 1 分钟后，届时早已算完
+            threading.Thread(target=self._snapshot_loaded_mod_times, args=(set(self.mods_enabled),),
+                             daemon=True).start()
         if self.is_master:
             from dstools.features.mod.sound_registry import launch_fingerprint
             self.sound_fingerprint = launch_fingerprint(self.cluster_path, self.ugc_directory, self.install_dir)
@@ -407,12 +417,23 @@ class ServerProcess:
         self.status = ServerStatus.RUNNING
         threading.Thread(target=self._read_loop, daemon=True).start()
 
+    def _snapshot_loaded_mod_times(self, enabled) -> None:
+        from dstools.features.local_service.mod_outdated_watch import loaded_version_times
+        from dstools.features.mod.workshop_acf import read_acf_time_updated
+        content_root = Path(self.ugc_directory) / "content" / "322330"
+        try:
+            self.loaded_mod_times = loaded_version_times(content_root, enabled, read_acf_time_updated(content_root))
+        except OSError:
+            pass
+
     def _read_loop(self) -> None:
         real_start_seen = False
         if not hasattr(self, "mods_failed"):
             self.mods_failed = set()
         if not hasattr(self, "_mod_context"):
             self._mod_context = None
+        if not hasattr(self, "mod_names"):
+            self.mod_names = {}
         if not hasattr(self, "_mod_error_collector"):
             self._mod_error_collector = ModErrorCollector(self.mods_enabled)
         try:
@@ -434,6 +455,9 @@ class ServerProcess:
                         m = _MOD_LOADING_RE.search(line)
                         if m:
                             self.mods_loaded.add(mod_name_from_infoname(m.group(1), self.mods_enabled))
+                            named = parse_mod_loading_name(line)
+                            if named:
+                                self.mod_names[named[0]] = named[1]
                         else:
                             m = _MOD_REGISTER_RE.search(line)
                             if m:

@@ -60,6 +60,8 @@ class AutoRestartController(QObject):
         self._states: dict[str, _ClusterState] = {}
         # 已知过期的工坊 Mod（存档路径 -> 工坊 ID）：专服报出 [Mod Warning] 时记下，拉起前让 Steam 先下载
         self._outdated: dict[str, set[str]] = {}
+        # 运行中发现过的过期 Mod（存档路径 -> {工坊 ID: 名字}，横幅提示用）；存档的世界全部停下后清掉，重新开服仍过期会再报
+        self._outdated_notice: dict[str, dict[str, str]] = {}
         self._log_path = data_dir("auto_restart") / "auto_restart.log"
 
     # ── 页面回调 ────────────────────────────────────────────────────────
@@ -126,10 +128,33 @@ class AutoRestartController(QObject):
     def outdated_ids(self, cluster) -> set[str]:
         return set(self._outdated.get(str(cluster.path), ()))
 
+    def on_mods_outdated(self, cluster, mods: dict[str, str], source: str) -> None:
+        """运行中的专服 Mod 已过期（新玩家进不来）。mods 为 {工坊 ID: 名字}，对不上工坊 ID 的键为 "?名字"；
+        source 为 chat（专服 [Mod Warning]）或 web（工坊比开服时加载的版本新）。
+
+        记下待更新的工坊 ID（拉起前先更新），第一次报到某个 Mod 时写日志并提醒。"""
+        key = str(cluster.path)
+        self.note_outdated(cluster, [wid for wid in mods if wid.isdigit()])
+        reported = self._outdated_notice.setdefault(key, {})
+        new = {wid: name for wid, name in mods.items() if wid not in reported}
+        reported.update(mods)
+        if not new:
+            return
+        origin = "专服报告" if source == "chat" else "工坊上有新版本"
+        self._log(cluster, f"{origin}，Mod 已过期、新玩家进不来："
+                           f"{'、'.join(f'{name}（{wid}）' for wid, name in sorted(new.items()))}")
+        self._notify(t("local.mod_outdated_tray", cluster=cluster.name,
+                       mods="、".join(sorted(set(reported.values())))),
+                     title=t("local.unattended_tray_title"))
+
     def poll(self) -> None:
         for key, state in list(self._states.items()):
             if state.phase == "starting":
                 self._finish_if_ready(key, state)
+        if self._outdated_notice:
+            running = {str(proc.cluster_path) for proc in self._page.manager.running()}
+            for key in [key for key in self._outdated_notice if key not in running]:
+                del self._outdated_notice[key]
 
     def cancel(self, cluster) -> None:
         """用户手动启停/重启或关闭开关：取消排队中的自动重启，清掉放弃提示。"""
@@ -142,6 +167,16 @@ class AutoRestartController(QObject):
         state.phase = "idle"
 
     def banner_text(self, cluster) -> str:
+        text = self._phase_text(cluster)
+        if text or cluster is None:
+            return text
+        reported = self._outdated_notice.get(str(cluster.path))
+        if reported:
+            names = sorted(set(reported.values()))
+            return t("local.mod_outdated_banner", count=len(names), mods="、".join(names))
+        return ""
+
+    def _phase_text(self, cluster) -> str:
         state = self._states.get(str(cluster.path)) if cluster else None
         if state is None:
             return ""
@@ -384,7 +419,7 @@ class AutoRestartController(QObject):
     def _log(self, cluster, message: str) -> None:
         append_log(self._log_path, cluster.name, message)
 
-    def _notify(self, message: str) -> None:
+    def _notify(self, message: str, title: str = "") -> None:
         tray = getattr(self._page.window(), "tray", None)
         if tray is not None and tray.isVisible():
-            tray.showMessage(t("local.auto_restart_tray_title"), message)
+            tray.showMessage(title or t("local.auto_restart_tray_title"), message)

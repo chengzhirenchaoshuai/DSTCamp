@@ -78,6 +78,7 @@ from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
 from dstools.qt.server.auto_restart import AutoRestartController
+from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_backup_auto_enabled, get_backup_interval_minutes,
@@ -854,6 +855,7 @@ class LocalServicePage(Page):
         self._logs_busy = False
         self._token_reservations: dict[str, str] = {}
         self._auto_restart = AutoRestartController(self)
+        self._update_watch = ModOutdatedWatcher(self, self._auto_restart)
         # 开服程序只从 server_runtime.resolve_runtime() 取；_install_dir 保留给自动重启等旧调用方。
         self._runtime_resolution = None
         self._runtime = None
@@ -4268,6 +4270,7 @@ class LocalServicePage(Page):
         self._update_luajit_row(cluster)
         self.ctx.poll_lobby_accel()
         self._maybe_periodic_backup()
+        self._update_watch.poll()
 
     def retranslate(self) -> None:
         self.on_cluster_changed(self.get_cluster())
