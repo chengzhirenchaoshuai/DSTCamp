@@ -603,6 +603,19 @@ def test_auto_restart_controller_flow() -> None:
                 assert ustate.phase == "failed" and not events, "下载失败不重启"
                 assert upd.banner_text(cluster)
                 ustate.cooldown_until = 0
+                # Steam 说已是最新、本地版本却没比运行中加载的新：重启了还是旧版，不重启
+                for proc in procs.values():
+                    proc.ugc_directory, proc.loaded_mod_times = str(root), {123: 1000}
+                ustate.cooldown_until = 0
+                controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
+                mod_update["outcome"] = ModUpdateOutcome()
+                with patch.object(update_module, "restart_loads_newer", return_value=False),                         patch.object(update_module, "run_async", side_effect=lambda work, done, error=None: done(work())):
+                    upd._run(key)
+                assert ustate.phase == "failed" and not ustate.queries and not events, "本地没变新不重启"
+                assert "还没下载到本地" in ustate.reason, ustate.reason
+                for proc in procs.values():
+                    del proc.ugc_directory, proc.loaded_mod_times
+                ustate.cooldown_until = 0
                 controller.on_mods_outdated(cluster, {"123": "Tips"}, "chat")
                 mod_update["outcome"] = ModUpdateOutcome()
                 with patch.object(update_module, "get_update_wait_empty", return_value=True):

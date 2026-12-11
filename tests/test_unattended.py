@@ -63,6 +63,12 @@ def test_loaded_version_prefers_newer_files() -> None:
         times = loaded_version_times(root, ["workshop-111", "222", "333", "abc"], {111: 1000, 222: 1000})
         assert times == {111: 2000, 222: 1000}, times
 
+        # 更新重启前：本地文件比开服时加载的新才值得重启；都没变新就不重启；有没记下版本的交给原流程
+        from dstools.features.local_service.mod_outdated_watch import restart_loads_newer
+        assert restart_loads_newer(root, {111: 2000, 222: 1000}, ["111", "222"], {111: 1000, 222: 1000}) is False
+        assert restart_loads_newer(root, {111: 1500, 222: 1000}, ["111", "222"], {111: 1000, 222: 1000}) is True
+        assert restart_loads_newer(root, {111: 2000}, ["111", "222"], {}) is None
+
 
 def test_hang_detector() -> None:
     """连续 3 次心跳没回音且超过 5 分钟才判卡死；有回音就清零；检查间隔过长（睡眠唤醒）重新计时。"""

@@ -5,7 +5,8 @@ features/local_service/auto_restart.py。
 1. pending：发现第一个更新后等 UPDATE_MERGE_DELAY 秒，把同一时段的其它更新并进来；
 2. preparing：服务器照常运行，先确认重启真能解决问题再动手（重启了还是旧版，只会白踢玩家）：
    游戏更新先查开服程序现在能不能更新（别的存档还在用、Steam 没开等），不能就去掉这一项，只剩它时不重启；
-   新版 Mod 先下载好，下载失败不重启。不重启时 UPDATE_RETRY_COOLDOWN 内不再尝试；
+   新版 Mod 先下载好，下载失败不重启；没下载到东西时再看本地版本有没有比运行中加载的新，没变新也不重启。
+   不重启时 UPDATE_RETRY_COOLDOWN 内不再尝试；
 3. 先问各世界有几个玩家在线（控制台查询，结果行由页面转交 feed_lines）：没人就立即重启；有人时按设置
    先等玩家都离开（waiting_empty，每分钟再问一次，最多等设定的分钟数），或直接
    countdown：在游戏内公告倒计时（主世界的 c_announce 会转发到洞穴，历史日志核对），到点后交给
@@ -19,6 +20,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
 
@@ -27,8 +29,10 @@ from dstools.features.local_service.auto_restart import (
     countdown_marks,
 )
 from dstools.features.local_service import player_commands
+from dstools.features.local_service.mod_outdated_watch import restart_loads_newer
 from dstools.features.local_service.shard_helpers import RUNNING_LIKE
 from dstools.i18n import t
+from dstools.qt.threads import run_async
 from dstools.shared.app_settings import (
     get_update_countdown_minutes, get_update_restart_enabled, get_update_wait_empty, get_update_wait_empty_minutes,
 )
@@ -182,10 +186,48 @@ class UpdateRestartController(QObject):
                 return
             if outcome.updated:
                 self._auto._log(cluster, f"已下载 {len(outcome.updated)} 个 Mod 的新版本：{'、'.join(outcome.updated)}")
-            self._after_prepared(cluster, state)
+                self._after_prepared(cluster, state)
+                return
+            self._check_local_newer(cluster, state)
 
         self._page._unattended_mod_update(cluster, sorted(self._auto.outdated_ids(cluster)), log, done,
                                           check_all=self._auto.has_unmapped_outdated(cluster))
+
+    def _check_local_newer(self, cluster, state: _UpdateState) -> None:
+        """这次没下载到东西（Steam 说已是最新，或 SteamCMD 查到本地已是新版）：本地版本比运行中的专服开服时
+        加载的新才重启——它可能早被 Steam 在后台下好了；没变新说明 Steam 还没拉到这次工坊变更，重启了还是旧版。
+        比较不了（名字对不上工坊 ID、开服时没记下版本）时照常重启。"""
+        ids = sorted(self._auto.outdated_ids(cluster))
+        procs = [proc for shard in cluster.shards
+                 if (proc := self._page.manager.get(cluster.path, shard.name)) is not None
+                 and proc.status in RUNNING_LIKE]
+        ugc = next((getattr(proc, "ugc_directory", None) for proc in procs if getattr(proc, "ugc_directory", None)),
+                   None)
+        loaded: dict[int, int] = {}
+        for proc in procs:
+            for wid, stamp in getattr(proc, "loaded_mod_times", {}).items():
+                loaded[wid] = min(stamp, loaded.get(wid, stamp))
+        if not ids or ugc is None or not loaded or self._auto.has_unmapped_outdated(cluster):
+            self._after_prepared(cluster, state)
+            return
+
+        def work():
+            from dstools.features.mod.workshop_acf import read_acf_time_updated
+            content_root = Path(ugc) / "content" / "322330"
+            return restart_loads_newer(content_root, loaded, ids, read_acf_time_updated(content_root))
+
+        def done(newer) -> None:
+            if state.phase != "preparing":
+                return
+            if newer is False:
+                if "game" not in state.kinds:
+                    self._fail(cluster, state, t("local.update_restart_reason_not_downloaded"))
+                    return
+                state.kinds.discard("mods")
+                self._auto._log(cluster, "Mod 的新版本还没下载到本地，本轮只更新开服程序")
+            self._after_prepared(cluster, state)
+
+        run_async(work, done, lambda _exc: done(None))
 
     def _after_prepared(self, cluster, state: _UpdateState) -> None:
         """更新已下载好：先看有没有玩家在线再决定立即重启、等玩家离开还是倒计时。"""

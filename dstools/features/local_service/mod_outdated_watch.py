@@ -140,3 +140,17 @@ def loaded_version_times(content_root: Path, workshop_ids, acf_times: dict[int, 
         if stamp:
             result[number] = stamp
     return result
+
+
+def restart_loads_newer(content_root: Path, loaded_times: dict[int, int], workshop_ids,
+                        acf_times: dict[int, int]) -> bool | None:
+    """更新重启前判断重启能不能换上新版本：本地现有版本（算法同 loaded_version_times）比运行中的专服
+    开服时加载的新，重启才有用。
+
+    任一 Mod 本地变新返回 True；全部能比较且都没变新返回 False（Steam 说已是最新、其实还没拉到这次
+    工坊变更，重启了还是同一版本，只会白踢玩家）；有比较不了的（开服时没记下版本、不是工坊 Mod）返回 None。"""
+    ids = [int(text) for text in (str(w).removeprefix("workshop-") for w in workshop_ids) if text.isdigit()]
+    if not ids or any(wid not in loaded_times for wid in ids):
+        return None
+    local = loaded_version_times(content_root, ids, acf_times)
+    return any(local.get(wid, 0) > loaded_times[wid] for wid in ids)
