@@ -1,6 +1,7 @@
 """自定义背景图下直接压在背景上的文字：只改文字本身，背景一点不动。
 
-所有主题都是浅底深字，偏暗的图会吃掉深色文字。按整窗实际显示的平均背景明暗统一二选一（不按局部，免得同页深浅混杂）：
+浅色模式是浅底深字，偏暗的图会吃掉深色文字；深色模式反过来，是深底浅字，偏亮的图会吃掉浅色文字。
+按整窗实际显示的平均背景明暗统一二选一（不按局部，免得同页深浅混杂），下文以浅色模式为例，深色模式明暗对调：
 - 背景偏暗：正文、次要文字这类低饱和深色字换成明度翻转的浅色字（主次层级不变），下面垫一层很淡的深色柔影；
 - 背景偏亮或是状态色文字：保持原色，深色字快看不清时外沿才渐显一圈很淡的底色描边（字够清楚时不画，免得像发光）。
 标签、透明底按钮等用 QGraphicsEffect 实现（控件背景透明，源图只有字形，可整体换色或错开叠成描边）；
@@ -20,9 +21,9 @@ from dstools.qt.theme import theme
 _RADIUS = 1.0  # 描边宽度（逻辑像素），再宽中文笔画会糊在一起
 _STEPS = 12  # 一圈错开的方向数，越多描边越圆
 _LAYERS = 2  # 柔化后光晕变淡，叠几层补足浓度
-_SHADOW_ALPHA = 110  # 浅色字下面深色柔影的浓度（0~255，再叠 _LAYERS 层）
-# 深色字外沿的底色描边按需渐显：正文对比度不低于 _HALO_FROM 时不画（字本身够清楚，描边在偏暗背景上
-# 反而像发光），降到 _HALO_FULL 时画满；再暗就整体换浅色字（_wants_light 的切换点在对比度 3 左右）
+_SHADOW_ALPHA = 110  # 翻转后的文字下面柔影的浓度（0~255，再叠 _LAYERS 层）
+# 正文外沿的底色描边按需渐显：正文对比度不低于 _HALO_FROM 时不画（字本身够清楚，描边在偏暗背景上
+# 反而像发光），降到 _HALO_FULL 时画满；再暗就整体翻转文字明度（_wants_flip 的切换点在对比度 3 左右）
 _HALO_FROM = 4.5
 _HALO_FULL = 3.0
 
@@ -38,21 +39,31 @@ def _contrast(a: QColor, b: QColor) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
-def _is_neutral_dark(color: QColor) -> bool:
-    """主题正文、次要文字这类低饱和深色字；橙色"未就绪"、绿色成功等状态色不算，保留原色。"""
-    return _luminance(color) < 0.3 and color.hslSaturationF() < 0.5
+def _is_neutral_text(color: QColor) -> bool:
+    """主题正文、次要文字这类低饱和文字（浅色模式下是深色字，深色模式下是浅色字）；
+    橙色"未就绪"、绿色成功等状态色不算，保留原色。"""
+    if color.hslSaturationF() >= 0.5:
+        return False
+    return _luminance(color) > 0.3 if theme.dark else _luminance(color) < 0.3
 
 
 def halo_strength(fg: QColor, backdrop: QColor) -> float:
-    """深色字底色描边的浓度（0~1）：按 fg 在整窗平均背景上的对比度，从 _HALO_FROM 到 _HALO_FULL 线性渐显。"""
+    """正文外沿底色描边的浓度（0~1）：按 fg 在整窗平均背景上的对比度，从 _HALO_FROM 到 _HALO_FULL 线性渐显。"""
     ratio = _contrast(fg, backdrop)
     return min(1.0, max(0.0, (_HALO_FROM - ratio) / (_HALO_FROM - _HALO_FULL)))
 
 
-def _light_variant(color: QColor) -> QColor:
-    """深色字对应的浅色字：明度翻转，正文更亮、次要文字稍暗，主次层级不变。"""
+def _flipped_variant(color: QColor) -> QColor:
+    """明度翻转后的文字色，主次层级不变。浅色模式：深色字换浅色字，正文更亮、次要文字稍暗；
+    深色模式：浅色字换深色字，正文更深、次要文字稍浅。"""
     h, s, l, _ = color.getHslF()
-    return QColor.fromHslF(max(h, 0.0), s * 0.4, 1 - l * 0.55)
+    lightness = 0.05 + (1 - l) * 0.6 if theme.dark else 1 - l * 0.55
+    return QColor.fromHslF(max(h, 0.0), s * 0.4, lightness)
+
+
+def _flip_shadow(alpha: int) -> QColor:
+    """翻转后文字下面的柔影：换成浅色字时垫深色影，换成深色字时垫白色光。"""
+    return QColor(255, 255, 255, alpha) if theme.dark else QColor(0, 0, 0, alpha)
 
 
 def _tinted(source: QPixmap, color: QColor) -> QPixmap:
@@ -67,25 +78,26 @@ def _tinted(source: QPixmap, color: QColor) -> QPixmap:
 _manager_ref = None  # 当前的 TextHaloManager（弱引用），供自绘文字的控件查询
 
 
-def light_text_for(widget: QWidget, fg: QColor) -> QColor | None:
-    """背景图整体偏暗时，widget 的深色字 fg 返回对应浅色；否则（含无背景图、状态色）返回 None。
+def flipped_text_for(widget: QWidget, fg: QColor) -> QColor | None:
+    """背景图整体明暗与主题相反（浅色模式遇暗图、深色模式遇亮图）时，widget 的正文类文字 fg 返回
+    明度翻转后的颜色；否则（含无背景图、状态色）返回 None。
     整窗统一判断（按正文色在整窗平均背景上的对比度），不按局部区域，免得同一页一半深字一半浅字。"""
     manager = _manager_ref() if _manager_ref else None
     if (manager is None or not manager.enabled or widget.window() not in manager.windows
-            or not manager.light_mode or not _is_neutral_dark(fg)):
+            or not manager.flip_mode or not _is_neutral_text(fg)):
         return None
-    return _light_variant(fg)
+    return _flipped_variant(fg)
 
 
 def draw_adaptive_text(painter: QPainter, widget: QWidget, rect: QRectF, flags, text: str, fg: QColor) -> None:
-    """自绘控件画直接压在背景上的文字：背景图下按底下明暗换浅色字加淡阴影，或保持深色字加淡描边。"""
+    """自绘控件画直接压在背景上的文字：背景图下按底下明暗翻转文字明度加淡柔影，或保持原色加淡描边。"""
     manager = _manager_ref() if _manager_ref else None
     if manager is None or not manager.enabled or widget.window() not in manager.windows:
         painter.setPen(fg)
         painter.drawText(rect, flags, text)
         return
-    light = light_text_for(widget, fg)
-    halo = (QColor(0, 0, 0, _SHADOW_ALPHA // 3) if light is not None
+    light = flipped_text_for(widget, fg)
+    halo = (_flip_shadow(_SHADOW_ALPHA // 3) if light is not None
             else _alpha(theme.color("BG_SOFT"), round(90 * manager.halo_strength)))
     if halo.alpha() > 0:
         painter.setPen(halo)
@@ -122,10 +134,10 @@ class TextHaloEffect(QGraphicsEffect):
         # 源图里只有文字时才能整体换色：纯文字标签、未悬停未按下的透明底按钮（复选框源图里还有指示器）
         tintable = isinstance(widget, QLabel) or (
             isinstance(widget, QPushButton) and not widget.underMouse() and not widget.isDown())
-        light = light_text_for(widget, widget.palette().color(widget.foregroundRole())) if tintable else None
+        light = flipped_text_for(widget, widget.palette().color(widget.foregroundRole())) if tintable else None
         if light is not None:
             glyphs = _tinted(source, light)
-            painter.drawPixmap(offset, self._make_halo(glyphs, QColor(0, 0, 0, _SHADOW_ALPHA)))
+            painter.drawPixmap(offset, self._make_halo(glyphs, _flip_shadow(_SHADOW_ALPHA)))
             painter.drawPixmap(offset, glyphs)
             return
         manager = _manager_ref() if _manager_ref else None
@@ -185,8 +197,8 @@ class TextHaloManager(QObject):
         self.background = background
         self.windows: weakref.WeakSet[QWidget] = weakref.WeakSet()
         self.enabled = False
-        self.light_mode = False  # 整窗背景偏暗、深色字统一换浅色
-        self.halo_strength = 0.0  # 深色字底色描边的浓度，随整窗背景明暗渐显
+        self.flip_mode = False  # 整窗背景明暗与主题相反，正文类文字统一翻转明度
+        self.halo_strength = 0.0  # 正文底色描边的浓度，随整窗背景明暗渐显
         self._pending: list[weakref.ref] = []
         QApplication.instance().installEventFilter(self)
         theme.changed.connect(self.refresh)  # 底色变了，整窗深浅也要重判
@@ -200,7 +212,7 @@ class TextHaloManager(QObject):
     def refresh(self) -> None:
         """背景图、不透明度或主题变化后调用：重新判断整窗深浅字；开关状态变了才遍历控件。"""
         enabled = self.background.active
-        self.light_mode = enabled and self._wants_light()
+        self.flip_mode = enabled and self._wants_flip()
         self.halo_strength = halo_strength(theme.color("TEXT"), self.background.backdrop_color()) if enabled else 0.0
         if enabled == self.enabled:
             return
@@ -208,12 +220,12 @@ class TextHaloManager(QObject):
         for window in list(self.windows):
             self._apply(window, enabled)
 
-    def _wants_light(self) -> bool:
-        """正文色的浅色版在整窗平均背景上比原色更清楚；带一点回差，拖不透明度时不在临界点来回闪。"""
+    def _wants_flip(self) -> bool:
+        """正文色翻转明度后在整窗平均背景上比原色更清楚；带一点回差，拖不透明度时不在临界点来回闪。"""
         backdrop = self.background.backdrop_color()
         fg = theme.color("TEXT")
-        ratio = _contrast(_light_variant(fg), backdrop) / _contrast(fg, backdrop)
-        return ratio > (0.9 if self.light_mode else 1.1)
+        ratio = _contrast(_flipped_variant(fg), backdrop) / _contrast(fg, backdrop)
+        return ratio > (0.9 if self.flip_mode else 1.1)
 
     def _apply(self, window: QWidget, enabled: bool) -> None:
         for widget in window.findChildren(QWidget):

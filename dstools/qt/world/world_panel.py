@@ -46,7 +46,7 @@ _VALUE_COLORS = {
 
 def value_color(raw_value: str) -> QColor:
     entry = _VALUE_COLORS.get(raw_value, "TEXT")
-    return theme.color(entry)
+    return theme.readable(theme.color(entry))  # 深色下主色当文字偏暗，调亮到可读
 
 
 def wrap_text(text: str, metrics: QFontMetricsF, max_width: float) -> list[str]:
@@ -275,7 +275,8 @@ class WorldPanel(QAbstractScrollArea):
         for key, name, items, box_top, items_top, box_bottom in self._layout:
             if box_bottom < offset or box_top > offset + view_h:
                 continue
-            color = QColor(CATEGORY_COLORS.get(key, theme.hex("TEXT_MUTED")))
+            # 分类色是固定色，深色模式下按标题条底色调亮（同时用作外框）
+            color = theme.readable(QColor(CATEGORY_COLORS.get(key, theme.hex("TEXT_MUTED"))), "CARD_BG_ALT")
             self._paint_header(painter, m, header_font, box_top, f"{name} ({len(items)})", color, width)
             for idx, override in enumerate(items):
                 geo = self._row_geometry(m, half_w, idx, items_top)

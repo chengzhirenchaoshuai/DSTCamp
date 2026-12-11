@@ -104,6 +104,18 @@ def _set_pixel_point_size(font: QFont, point_size: float, crisp: bool) -> None:
     font.setPointSizeF(point_size)
 
 
+def _relative_luminance(color: QColor) -> float:
+    def linear(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF())
+
+
+def _contrast_ratio(a: QColor, b: QColor) -> float:
+    """WCAG 对比度（1~21）。"""
+    la, lb = sorted((_relative_luminance(a), _relative_luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
 def _rgba(hex_color: str, alpha: int) -> str:
     color = QColor(hex_color)
     return f"rgba({color.red()},{color.green()},{color.blue()},{alpha})"
@@ -416,6 +428,19 @@ class Theme(QObject):
 
     def hex(self, key: str) -> str:
         return self.palette[key]
+
+    def readable(self, color: QColor, background_key: str = "CARD_BG", min_ratio: float = 4.5) -> QColor:
+        """深色模式下把不随主题变的固定色（世界设置分类色等）调亮到在 background_key 上可读；
+        浅色模式原样返回。只提高明度、保留色相，调不到时返回能达到的最亮色。"""
+        if not self._dark:
+            return color
+        background = self.color(background_key)
+        h, s, l, a = color.getHslF()
+        out = QColor(color)
+        while _contrast_ratio(out, background) < min_ratio and l < 0.95:
+            l = min(0.95, l + 0.03)
+            out = QColor.fromHslF(max(h, 0.0), s, l, a)
+        return out
 
     def _pixel_crisp(self) -> bool:
         """当前档位下像素字体是否整档锐利渲染（见文件顶部说明）。"""

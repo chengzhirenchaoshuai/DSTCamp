@@ -72,13 +72,6 @@ def _draw_soft_shadow(painter: QPainter, rect: QRectF, radius: float, offset_y: 
                                 radius + spread, radius + spread)
 
 
-def _with_alpha(color: QColor, alpha: int) -> QColor:
-    """返回设好透明度的颜色副本。"""
-    out = QColor(color)
-    out.setAlpha(alpha)
-    return out
-
-
 def _draw_pill(painter: QPainter, rect: QRectF, fill: QColor, text_color: QColor, font: QFont, text: str) -> None:
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
@@ -103,9 +96,9 @@ def _draw_banner(painter: QPainter, rect: QRectF, title: str, chips: list[str]) 
     painter.setClipPath(path)
     painter.fillPath(path, gradient)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(_with_alpha(theme.color("OVERLAY"), 70))
+    painter.setBrush(_alpha("OVERLAY", 70))
     painter.drawEllipse(QRectF(rect.right() - 150, rect.top() - 70, 220, 220))
-    painter.setBrush(_with_alpha(theme.color("OVERLAY"), 50))
+    painter.setBrush(_alpha("OVERLAY", 50))
     painter.drawEllipse(QRectF(rect.right() - 260, rect.bottom() - 46, 120, 120))
     painter.restore()
 
@@ -128,8 +121,8 @@ def _draw_banner(painter: QPainter, rect: QRectF, title: str, chips: list[str]) 
             break
         text = chip_fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w - 24))
         chip_w = chip_fm.horizontalAdvance(text) + 24
-        _draw_pill(painter, QRectF(x, chip_y, chip_w, chip_h), _with_alpha(theme.color("OVERLAY"), 190),
-                   theme.color("PRIMARY_DARK"), chip_font, text)
+        _draw_pill(painter, QRectF(x, chip_y, chip_w, chip_h), _alpha("OVERLAY", 190),
+                   theme.readable(theme.color("PRIMARY_DARK"), "OVERLAY"), chip_font, text)
         x += chip_w + 8
 
 
@@ -158,7 +151,7 @@ def _draw_card(painter: QPainter, rect: QRectF, entry: ExportModEntry, icon, fon
                         badge_font, str(number))
     painter.strokePath(number_path, QPen(theme.color("CARD_BG"), 4, Qt.PenStyle.SolidLine,
                                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    painter.fillPath(number_path, theme.color("PRIMARY_DARK"))
+    painter.fillPath(number_path, theme.readable(theme.color("PRIMARY_DARK")))
 
     name_font, tag_font, meta_font = fonts["name"], fonts["tag"], fonts["meta"]
     name_fm, tag_fm, meta_fm = QFontMetrics(name_font), QFontMetrics(tag_font), QFontMetrics(meta_font)
@@ -186,7 +179,7 @@ def _draw_card(painter: QPainter, rect: QRectF, entry: ExportModEntry, icon, fon
     tag_y = name_y + (name_fm.height() - tag_h) / 2
     if tag_text:
         _draw_pill(painter, QRectF(tag_x, tag_y, tag_w, tag_h), theme.color("PRIMARY_LIGHT"),
-                   theme.color("PRIMARY_DARK"), tag_font, tag_text)
+                   theme.readable(theme.color("PRIMARY_DARK"), "PRIMARY_LIGHT"), tag_font, tag_text)
         tag_x += tag_w + 8
     if entry.mod_format:
         background, color = mod_format_tag_colors(entry.mod_format)
