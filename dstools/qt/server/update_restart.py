@@ -3,8 +3,9 @@ features/local_service/auto_restart.py。
 
 一轮的流程（全程不弹窗，原因写横幅、托盘和自动重启日志）：
 1. pending：发现第一个更新后等 UPDATE_MERGE_DELAY 秒，把同一时段的其它更新并进来；
-2. preparing：服务器照常运行，先把新版 Mod 下载好；下载失败就不重启（重启了还是旧版，只会白踢玩家），
-   UPDATE_RETRY_COOLDOWN 内不再尝试；
+2. preparing：服务器照常运行，先确认重启真能解决问题再动手（重启了还是旧版，只会白踢玩家）：
+   游戏更新先查开服程序现在能不能更新（别的存档还在用、Steam 没开等），不能就去掉这一项，只剩它时不重启；
+   新版 Mod 先下载好，下载失败不重启。不重启时 UPDATE_RETRY_COOLDOWN 内不再尝试；
 3. 先问各世界有几个玩家在线（控制台查询，结果行由页面转交 feed_lines）：没人就立即重启；有人时按设置
    先等玩家都离开（waiting_empty，每分钟再问一次，最多等设定的分钟数），或直接
    countdown：在游戏内公告倒计时（主世界的 c_announce 会转发到洞穴，历史日志核对），到点后交给
@@ -50,6 +51,7 @@ class _UpdateState:
     budget: CrashBudget = field(default_factory=_restart_budget)
     cooldown_until: float = 0.0  # 失败或超出次数后，到这个时刻前不再发起
     reason: str = ""             # failed 的原因
+    notified: str = ""           # 上次托盘提醒过的失败原因：同一原因（如别的存档一直在运行）冷却后反复失败时不再弹
     timer: QTimer | None = None
     wait_until: float = 0.0      # 等玩家离开最多等到的时刻
     queries: dict = field(default_factory=dict)  # 在线人数查询：进程对象 -> 标记（等结果中）
@@ -156,6 +158,14 @@ class UpdateRestartController(QObject):
                        until=min(m for m in state.budget.times if now - m < UPDATE_RESTART_WINDOW) + UPDATE_RESTART_WINDOW)
             return
         state.phase = "preparing"
+        if "game" in state.kinds:
+            blocker = self._page._game_update_blocker(cluster)
+            if blocker:
+                state.kinds.discard("game")
+                if not state.kinds:
+                    self._fail(cluster, state, t("local.update_restart_reason_game_blocked", detail=blocker))
+                    return
+                self._auto._log(cluster, f"开服程序现在更新不了（{blocker}），本轮只更新 Mod")
         if "mods" not in state.kinds:
             self._after_prepared(cluster, state)
             return
@@ -239,7 +249,7 @@ class UpdateRestartController(QObject):
 
     def _restart(self, cluster, state: _UpdateState) -> None:
         self._stop_timer(state)
-        state.phase = "idle"
+        state.phase, state.notified = "idle", ""
         state.budget.allow(time.time())  # 记一次
         self._auto.start_planned(cluster, set(state.kinds))
 
@@ -283,8 +293,10 @@ class UpdateRestartController(QObject):
         state.phase, state.reason = "failed", reason
         state.cooldown_until = until if until is not None else time.time() + UPDATE_RETRY_COOLDOWN
         self._auto._log(cluster, f"暂不更新重启：{reason}")
-        self._auto._notify(t("local.update_restart_tray_failed", cluster=cluster.name, reason=reason),
-                           title=t("local.unattended_tray_title"))
+        if reason != state.notified:
+            state.notified = reason
+            self._auto._notify(t("local.update_restart_tray_failed", cluster=cluster.name, reason=reason),
+                               title=t("local.unattended_tray_title"))
 
     # ── 工具 ────────────────────────────────────────────────────────────
     @staticmethod

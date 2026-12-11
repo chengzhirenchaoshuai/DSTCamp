@@ -430,6 +430,7 @@ def test_auto_restart_controller_flow() -> None:
             _unattended_mod_update=unattended_mod_update,
             _prepare_legacy_mods_quiet=lambda _c: "",
             _unattended_game_update=lambda _log, done: (events.append(("game",)), done(True, "123456"))[1],
+            _game_update_blocker=lambda _c: opts.get("game_blocker", ""),
             window=lambda: None,
         )
         crash = SimpleNamespace(category="unknown", title="服务器启动失败")
@@ -621,8 +622,18 @@ def test_auto_restart_controller_flow() -> None:
                 controller.on_mods_outdated(cluster, {"?Tips": "Tips"}, "chat")
                 assert controller.has_unmapped_outdated(cluster), "名字对不上工坊 ID 时让 Steam 核对全部已订阅的"
 
-                # 11. 游戏有新版本：整组关服后先更新开服程序再拉起；更新后 LuaJIT 副本过期就静默重新生成一次
+                # 11a. 游戏有新版本但开服程序现在更新不了（如别的存档还在用）：不关服、不踢人，冷却后再试
                 ustate.budget.reset()
+                ustate.phase, ustate.cooldown_until = "idle", 0
+                events.clear()
+                opts["game_blocker"] = "还有别的存档的服务器在运行"
+                upd.request(cluster, "game")
+                upd._run(key)
+                assert ustate.phase == "failed" and not ustate.queries and not events, "更新不了就不查人数、不关服"
+                assert not ustate.budget.times, "没重启不占次数"
+                opts["game_blocker"] = ""
+
+                # 11. 游戏有新版本：整组关服后先更新开服程序再拉起；更新后 LuaJIT 副本过期就静默重新生成一次
                 ustate.phase, ustate.cooldown_until = "idle", 0
                 events.clear()
                 upd.request(cluster, "game")

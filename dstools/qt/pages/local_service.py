@@ -1659,26 +1659,32 @@ class LocalServicePage(Page):
             if str(cluster.path) in running and cluster.platform == Platform.STEAM:
                 self._auto_restart.updates.request(cluster, "game")
 
+    def _game_update_blocker(self, cluster=None) -> str:
+        """现在能不能无人值守地更新开服程序：不能时返回简短原因，能则返回空串。
+        cluster 给出时不把这个存档自己的服务器算作占用（更新重启会先把它们关掉）。
+        更新重启关服前先查一遍，更新不了就不关服——否则只是白白踢掉玩家、按旧版本拉起。"""
+        blocker = update_blocker(get_backend(), self._runtime)
+        if self._runtime is None or blocker:
+            return (t(blocker) if blocker else t("local.game_update_no_runtime")).rstrip("。.")
+        own = str(cluster.path) if cluster is not None else None
+        if any(str(proc.cluster_path) != own for proc in self.manager.running()):
+            return t("local.game_update_other_running")
+        if self._steam_update_running:
+            return t("local.game_update_busy")
+        if get_backend() is not SteamBackend.STEAMCMD and not steam_client_updater.is_steam_running():
+            return t("local.game_update_steam_not_running")
+        return ""
+
     def _unattended_game_update(self, log, done) -> None:
         """无人值守流程用：服务器都停下后静默更新开服程序，不弹窗；done(ok, 说明) 在界面线程回调。
         还有别的服务器在用这份程序、更新失败或超时都返回 False，由调用方按现有版本拉起。"""
-        title = t("local.steam_update_title")
-        blocker = update_blocker(get_backend(), self._runtime)
-        if self._runtime is None or blocker:
-            done(False, t(blocker) if blocker else title)
-            return
-        if self.manager.running():
-            done(False, t("local.game_update_other_running"))
-            return
-        if self._steam_update_running:
-            done(False, t("local.steamcmd_update_blocks_start"))
+        blocker = self._game_update_blocker()
+        if blocker:
+            done(False, blocker)
             return
         install_dir = self._runtime.install_dir
         remote_build_id = self._remote_build_for_runtime()
         steamcmd_channel = get_backend() is SteamBackend.STEAMCMD
-        if not steamcmd_channel and not steam_client_updater.is_steam_running():
-            done(False, t("local.steam_update_not_running"))
-            return
         app_id = self._runtime_app_id()
         cancel_event = self._steam_monitor_cancel
         self._steam_update_running = True
