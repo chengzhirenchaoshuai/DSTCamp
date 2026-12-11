@@ -12,6 +12,12 @@ features/local_service/auto_restart.py。
    countdown：在游戏内公告倒计时（主世界的 c_announce 会转发到洞穴，历史日志核对），到点后交给
    AutoRestartController.start_planned：整组正常关服 → 备份 → 拉起并等注册成功；查询没有回音时按有人处理；
 4. 每个存档 UPDATE_RESTART_WINDOW 内最多 MAX_UPDATE_RESTARTS 次，超出只提示。
+
+游戏更新要等用这份开服程序的服务器全部停下才能做，同一台电脑上有几个存档同时在跑时要协调：
+发现游戏新版本时各存档各自走上面的流程，到点后不立即关服，先进入 ready 等其它带游戏更新的存档也到点，
+全部 ready 后一起交给 AutoRestartController.start_planned_group：同时正常关服，全部停下后只更新一次开服程序，
+再各自备份、核对 Mod、拉起。参与的存档中途失败或被取消就退出这一组；还有不参与的存档在运行时这一轮
+不做游戏更新（只剩游戏更新的不重启），见 _game_update_blocker。
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from dstools.shared.app_settings import (
 )
 
 _PLAYER_QUERY_TIMEOUT_MS = 15_000  # 世界正在存档等原因没回音时，按有人在线处理
+_ACTIVE = ("pending", "preparing", "querying", "waiting_empty", "countdown", "ready")  # 一轮进行中的阶段
 _WAIT_EMPTY_RECHECK = 60.0         # 等玩家离开期间多久再问一次
 
 
@@ -47,7 +54,7 @@ def _restart_budget() -> CrashBudget:
 
 @dataclass
 class _UpdateState:
-    phase: str = "idle"          # idle / pending / preparing / querying / waiting_empty / countdown / failed
+    phase: str = "idle"          # idle / pending / preparing / querying / waiting_empty / countdown / ready / failed
     kinds: set[str] = field(default_factory=set)  # mods / game
     due: float = 0.0             # 下一次动作的时刻（time.time()）
     end: float = 0.0             # 倒计时结束（重启）的时刻
@@ -68,6 +75,7 @@ class UpdateRestartController(QObject):
         super().__init__(auto)
         self._auto = auto
         self._states: dict[str, _UpdateState] = {}
+        self._grouping = False  # 正在凑齐游戏更新的一组：其间失败的存档不再回头触发凑组
 
     @property
     def _page(self):
@@ -84,7 +92,7 @@ class UpdateRestartController(QObject):
         if state.phase == "pending":
             state.kinds.add(kind)
             return
-        if state.phase in ("preparing", "querying", "waiting_empty", "countdown") or now < state.cooldown_until:
+        if state.phase in _ACTIVE or now < state.cooldown_until:
             return
         if self._auto.busy(cluster):
             return  # 崩溃重启正在进行，拉起前它自己会更新 Mod
@@ -104,6 +112,7 @@ class UpdateRestartController(QObject):
         state.phase = "idle"
         state.queries.clear()
         state.query_done = None
+        self._try_group_restart()  # 别的存档可能正等它一起更新开服程序
 
     def feed_lines(self, proc, lines) -> None:
         """控制台新到的输出行：取出在线人数查询的结果。"""
@@ -129,6 +138,8 @@ class UpdateRestartController(QObject):
             return t("local.update_restart_preparing", what=what)
         if state.phase == "countdown":
             return t("local.update_restart_countdown", what=what, seconds=max(0, int(state.end - time.time())))
+        if state.phase == "ready":
+            return t("local.update_restart_waiting_group", what=what, names="、".join(self._unready_names()))
         if state.phase in ("querying", "waiting_empty") and state.wait_until:
             return t("local.update_restart_waiting_empty", what=what,
                      time=datetime.fromtimestamp(state.wait_until).strftime("%H:%M"))
@@ -146,6 +157,7 @@ class UpdateRestartController(QObject):
         if cluster is None or not get_update_restart_enabled(key) or \
                 not any(self._running(cluster, shard.name) for shard in cluster.shards):
             state.phase = "idle"  # 开关关了，或服务器已被停掉
+            self._try_group_restart()
             return
         if state.phase == "pending":
             self._prepare(cluster, state)
@@ -163,7 +175,7 @@ class UpdateRestartController(QObject):
             return
         state.phase = "preparing"
         if "game" in state.kinds:
-            blocker = self._page._game_update_blocker(cluster)
+            blocker = self._page._game_update_blocker(self._game_members() | {str(cluster.path)})
             if blocker:
                 state.kinds.discard("game")
                 if not state.kinds:
@@ -291,9 +303,64 @@ class UpdateRestartController(QObject):
 
     def _restart(self, cluster, state: _UpdateState) -> None:
         self._stop_timer(state)
+        if "game" in state.kinds:
+            # 游戏更新：等其它参与的存档也到点，一起关服、只更新一次开服程序
+            state.phase = "ready"
+            unready = self._unready_names()
+            if unready:
+                self._auto._log(cluster, f"已准备好，等存档 {'、'.join(unready)} 也准备好后一起关服更新开服程序")
+                self._announce_text(cluster, t("local.update_restart_announce_waiting"))
+            self._try_group_restart()
+            return
         state.phase, state.notified = "idle", ""
         state.budget.allow(time.time())  # 记一次
         self._auto.start_planned(cluster, set(state.kinds))
+
+    def _game_members(self) -> set[str]:
+        """正在进行、带游戏更新的各存档路径（一起关服更新开服程序的一组）。"""
+        return {key for key, state in self._states.items() if "game" in state.kinds and state.phase in _ACTIVE}
+
+    def _unready_names(self) -> list[str]:
+        names = []
+        for key in sorted(self._game_members()):
+            if self._states[key].phase != "ready":
+                cluster = self._cluster(key)
+                names.append(cluster.name if cluster is not None else key)
+        return names
+
+    def _try_group_restart(self) -> None:
+        """一组里全部 ready 时一起重启；还有不参与的存档在运行就这轮不做游戏更新。"""
+        if self._grouping:
+            return
+        members = sorted(self._game_members())
+        if not members or any(self._states[key].phase != "ready" for key in members):
+            return
+        self._grouping = True
+        try:
+            blocker = self._page._game_update_blocker(set(members))
+            items = []
+            for key in members:
+                state, cluster = self._states[key], self._cluster(key)
+                if cluster is None:
+                    state.phase = "idle"
+                    continue
+                kinds = set(state.kinds)
+                if blocker:
+                    kinds.discard("game")
+                    if not kinds:
+                        self._fail(cluster, state, t("local.update_restart_reason_game_blocked", detail=blocker))
+                        continue
+                    self._auto._log(cluster, f"开服程序现在更新不了（{blocker}），本轮只更新 Mod")
+                state.phase, state.notified = "idle", ""
+                state.budget.allow(time.time())  # 记一次
+                items.append((cluster, kinds))
+            if len(items) > 1:
+                for cluster, _kinds in items:
+                    self._auto._log(cluster, f"与存档 {'、'.join(c.name for c, _k in items if c is not cluster)} "
+                                             "一起关服更新开服程序")
+            self._auto.start_planned_group(items)
+        finally:
+            self._grouping = False
 
     def _begin_countdown(self, cluster, state: _UpdateState) -> None:
         total = get_update_countdown_minutes() * 60
@@ -317,17 +384,20 @@ class UpdateRestartController(QObject):
         self._schedule(cluster, state, "countdown", next_at)
 
     def _announce(self, cluster, seconds: int) -> None:
+        if seconds >= 60:
+            when = t("local.update_restart_minutes", minutes=seconds // 60)
+        else:
+            when = t("local.update_restart_seconds", seconds=seconds)
+        self._announce_text(cluster, t("local.update_restart_announce", time=when))
+
+    def _announce_text(self, cluster, text: str) -> None:
         """在游戏内公告：只发给主世界，主世界的公告会转发到洞穴（历史日志核对：只在主世界执行的 c_announce
         洞穴聊天日志里也有）。"""
         master = self._page._master_shard(cluster)
         proc = self._page.manager.get(cluster.path, master.name) if master is not None else None
         if proc is None or proc.status not in RUNNING_LIKE:
             return
-        if seconds >= 60:
-            when = t("local.update_restart_minutes", minutes=seconds // 60)
-        else:
-            when = t("local.update_restart_seconds", seconds=seconds)
-        text = t("local.update_restart_announce", time=when).replace("\\", "").replace('"', "'")
+        text = text.replace("\\", "").replace('"', "'")
         proc.send_command(f'c_announce("{text}")')
 
     def _fail(self, cluster, state: _UpdateState, reason: str, until: float | None = None) -> None:
@@ -339,6 +409,7 @@ class UpdateRestartController(QObject):
             state.notified = reason
             self._auto._notify(t("local.update_restart_tray_failed", cluster=cluster.name, reason=reason),
                                title=t("local.unattended_tray_title"))
+        self._try_group_restart()  # 别的存档可能正等它一起更新开服程序
 
     # ── 工具 ────────────────────────────────────────────────────────────
     @staticmethod
@@ -348,6 +419,9 @@ class UpdateRestartController(QObject):
         if kinds == {"mods"}:
             return t("local.update_kind_mods")
         return t("local.update_kind_both")
+
+    def _cluster(self, key: str):
+        return next((c for c in self._page.ctx.env.clusters if str(c.path) == key), None)
 
     def _running(self, cluster, shard_name: str) -> bool:
         proc = self._page.manager.get(cluster.path, shard_name)

@@ -430,7 +430,7 @@ def test_auto_restart_controller_flow() -> None:
             _unattended_mod_update=unattended_mod_update,
             _prepare_legacy_mods_quiet=lambda _c: "",
             _unattended_game_update=lambda _log, done: (events.append(("game",)), done(True, "123456"))[1],
-            _game_update_blocker=lambda _c: opts.get("game_blocker", ""),
+            _game_update_blocker=lambda _allowed=(): opts.get("game_blocker", ""),
             window=lambda: None,
         )
         crash = SimpleNamespace(category="unknown", title="服务器启动失败")
@@ -448,6 +448,7 @@ def test_auto_restart_controller_flow() -> None:
             controller_module.QObject.__init__(controller)
             controller._page, controller._states, controller._outdated = page, {}, {}
             controller._outdated_notice = {}
+            controller._game_group, controller._game_waiters = set(), {}
             from dstools.qt.server import update_restart as update_module
             controller.updates = update_module.UpdateRestartController(controller)
             controller._log_path = root / "logs" / "auto_restart.log"
@@ -697,6 +698,133 @@ def test_auto_restart_controller_flow() -> None:
                 controller.start_planned(cluster, {"mods"})
             assert ("stop", ("Caves",)) in events, events
             assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")], events
+
+
+def test_game_update_group_restart() -> None:
+    """同一台电脑上两个存档都在跑、游戏出了新版本：先到点的等另一个，全部到点后同时关服，
+    全部停下后只更新一次开服程序再各自拉起；另一个退出这一轮时，还在运行的它挡住游戏更新，不关服。"""
+    from PySide6.QtCore import QCoreApplication
+
+    from dstools.features.local_service.dedicated_server import ServerStatus
+    from dstools.features.local_service.unattended_mods import ModUpdateOutcome
+    from dstools.qt.server import auto_restart as controller_module
+    from dstools.qt.server import update_restart as update_module
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    assert app is not None
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        clusters = {}
+        for name in ("Cluster_A", "Cluster_B"):
+            path = root / name
+            path.mkdir()
+            clusters[name] = SimpleNamespace(name=name, path=path, token_path=None,
+                                             shards=[SimpleNamespace(name="Master", path=path / "Master")])
+        procs = {}
+        events = []
+        deferred = []
+
+        class FakeProc(SimpleNamespace):
+            __hash__ = object.__hash__
+
+            def send_command(self, _text):
+                return True
+
+        def make_proc(cluster):
+            procs[str(cluster.path)] = FakeProc(cluster_name=cluster.name, cluster_path=cluster.path,
+                                                shard_name="Master", world_ready=True, status=ServerStatus.RUNNING)
+
+        def stop_then(cluster, shards, on_done):
+            def finish():
+                procs.pop(str(cluster.path), None)
+                events.append(("stop", cluster.name))
+                on_done()
+            deferred.append(finish) if shards else on_done()
+
+        def blocker(allowed=()):
+            others = sorted(p.cluster_name for key, p in procs.items() if key not in {str(a) for a in allowed})
+            return f"存档「{'、'.join(others)}」还在运行" if others else ""
+
+        page = SimpleNamespace(
+            ctx=SimpleNamespace(env=SimpleNamespace(clusters=list(clusters.values())),
+                                ensure_lobby_accel=lambda _c, callback: callback(True, "")),
+            manager=SimpleNamespace(get=lambda path, _name: procs.get(str(path)), running=lambda: list(procs.values())),
+            _cluster_for_running_process=lambda proc, _current: clusters[proc.cluster_name],
+            _master_shard=lambda c: c.shards[0],
+            _stop_shards_and_then=stop_then,
+            _choose_start_token=lambda _c, allow_switch=True, retry_current=False: True,
+            _current_token_hold=lambda _c: None,
+            _install_dir=root, _detect_install_dir=lambda: None, _launching_keys=set(),
+            _steamcmd_update_running=lambda: False, _storage_args_for=lambda _c: [],
+            _release_token_reservation_if_stopped=lambda _path: None,
+            _continue_start_shard=lambda c, _shard, _arg, on_error=None: (events.append(("start", c.name)),
+                                                                        make_proc(c)),
+            _select_master_console_tab=lambda _c: None,
+            _unattended_mod_update=lambda _c, _known, _log, done, check_all=False: done(ModUpdateOutcome()),
+            _prepare_legacy_mods_quiet=lambda _c: "",
+            _unattended_game_update=lambda _log, done: (events.append(("game", len(procs))), done(True, "1"))[1],
+            _game_update_blocker=blocker,
+            window=lambda: None,
+        )
+
+        def answer(controller, cluster):
+            ustate = controller.updates._states[str(cluster.path)]
+            for proc, nonce in list(ustate.queries.items()):
+                controller.feed_lines(proc, [f"[00:01:00]: DSTCampA:{nonce}\t0\t0"])
+
+        with patch.object(controller_module, "data_dir", return_value=root / "logs"), \
+                patch.object(controller_module, "get_auto_restart_enabled", return_value=False), \
+                patch.object(controller_module, "get_token_switch_on_timeout", return_value=False), \
+                patch.object(controller_module, "get_token_switch_after_minutes", return_value=0), \
+                patch.object(controller_module, "load_cluster_config", return_value=SimpleNamespace(network={})), \
+                patch.object(controller_module.luajit_injector, "needs_regeneration", return_value=False), \
+                patch.object(controller_module.save_integrity, "find_save_problems", return_value=[]), \
+                patch.object(controller_module, "run_async", side_effect=lambda work, done, error=None: done(None)), \
+                patch.object(update_module, "get_update_restart_enabled", return_value=True), \
+                patch.object(update_module, "get_update_countdown_minutes", return_value=0):
+            controller = controller_module.AutoRestartController.__new__(controller_module.AutoRestartController)
+            controller_module.QObject.__init__(controller)
+            controller._page, controller._states, controller._outdated, controller._outdated_notice = page, {}, {}, {}
+            controller._game_group, controller._game_waiters = set(), {}
+            controller._log_path = root / "logs" / "auto_restart.log"
+            controller.updates = update_module.UpdateRestartController(controller)
+            a, b = clusters["Cluster_A"], clusters["Cluster_B"]
+            key_a, key_b = str(a.path), str(b.path)
+
+            # 1. 两个存档都开了开关：A 先到点只等着，B 到点后两边同时关服，都停下才更新一次开服程序
+            make_proc(a)
+            make_proc(b)
+            controller.updates.request(a, "game")
+            controller.updates.request(b, "game")
+            controller.updates._run(key_a)
+            answer(controller, a)
+            assert controller.updates._states[key_a].phase == "ready" and not deferred, "先到点的不关服，等另一个"
+            assert "Cluster_B" in controller.updates.banner_text(a)
+            controller.updates._run(key_b)
+            answer(controller, b)
+            assert len(deferred) == 2, "全部到点后同时关服"
+            deferred.pop(0)()
+            assert not [e for e in events if e[0] == "game"], "还有存档没停下，不能更新开服程序"
+            deferred.pop(0)()
+            assert [e for e in events if e[0] == "game"] == [("game", 0)], "全部停下后只更新一次"
+            assert sorted(e[1] for e in events if e[0] == "start") == ["Cluster_A", "Cluster_B"]
+
+            for proc in list(procs.values()):
+                controller.on_registered(proc)
+            assert controller._states[key_a].phase == controller._states[key_b].phase == "idle"
+
+            # 2. 等的时候另一个存档退出这一轮（用户手动操作）：它还在运行，开服程序更新不了，不关服
+            events.clear()
+            for state in controller.updates._states.values():
+                state.budget.reset()
+            controller.updates.request(a, "game")
+            controller.updates.request(b, "game")
+            controller.updates._run(key_a)
+            answer(controller, a)
+            assert controller.updates._states[key_a].phase == "ready"
+            controller.cancel(b)
+            ustate = controller.updates._states[key_a]
+            assert ustate.phase == "failed" and "Cluster_B" in ustate.reason and not deferred and not events
 
 
 if __name__ == "__main__":

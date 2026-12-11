@@ -67,6 +67,9 @@ class AutoRestartController(QObject):
         # 运行中发现过的过期 Mod（存档路径 -> {工坊 ID: 名字}，横幅提示用）；存档的世界全部停下后清掉，重新开服仍过期会再报
         self._outdated_notice: dict[str, dict[str, str]] = {}
         self._log_path = data_dir("auto_restart") / "auto_restart.log"
+        # 一起更新开服程序的一组存档：各自关服后在这里等，全部停下才更新一次（存档路径 -> 更新完后的回调）
+        self._game_group: set[str] = set()
+        self._game_waiters: dict[str, object] = {}
         from dstools.qt.server.update_restart import UpdateRestartController
         self.updates = UpdateRestartController(self)
 
@@ -119,6 +122,7 @@ class AutoRestartController(QObject):
         self._log(cluster, f"{proc.shard_name} 崩溃（{report.title}），{int(CRASH_RESTART_DELAY)} 秒后自动重启，"
                            f"30 分钟内第 {len(state.budget.times)} 次")
         self._notify(t("local.auto_restart_tray_crashed", cluster=cluster.name, shard=proc.shard_name))
+        self._maybe_update_game()  # 计划重启关服中崩溃、改由崩溃重启接手时，其它存档不再等它
 
     def on_registered(self, proc) -> None:
         state = self._states.get(str(proc.cluster_path))
@@ -175,7 +179,16 @@ class AutoRestartController(QObject):
         state = self._states.get(str(cluster.path))
         return state is not None and state.phase in ("scheduled", "waiting_token", "starting", "waiting_release")
 
-    def start_planned(self, cluster, kinds: set[str]) -> None:
+    def start_planned_group(self, items) -> None:
+        """一组存档同时计划重启（items 为 [(存档, kinds)]）：要更新开服程序的同时关服，全部停下后只更新一次，
+        再各自备份、核对 Mod、拉起。"""
+        started = [(cluster, kinds) for cluster, kinds in items if self.start_planned(cluster, kinds, defer=True)]
+        self._game_group = {str(cluster.path) for cluster, kinds in started if "game" in kinds}
+        self._game_waiters.clear()
+        for cluster, _kinds in started:
+            self._begin_planned_stop(cluster)
+
+    def start_planned(self, cluster, kinds: set[str], defer: bool = False) -> bool:
         """计划重启（更新已下载好、倒计时结束）：整组正常关服（c_shutdown 先存档）→ 备份 → 拉起前再核对一次 Mod
         → 拉起并等注册成功。之后令牌冲突、拉起失败等沿用崩溃重启的处理。
 
@@ -184,7 +197,7 @@ class AutoRestartController(QObject):
         running = {s.name for s in cluster.shards if self._running(cluster, s.name)}
         if not running:
             self._log(cluster, "更新重启时服务器已经停了，本轮取消")
-            return
+            return False
         group = set(running)
         master = self._page._master_shard(cluster)
         if master is not None and master.name not in running:
@@ -198,8 +211,17 @@ class AutoRestartController(QObject):
         state.crashed_at = time.time()
         state.attempts = state.conflicts = 0
         state.registered = state.switched = state.switch_pending = False
+        if "game" in kinds and not defer:
+            self._game_group = {str(cluster.path)}
+            self._game_waiters.clear()
+        if not defer:
+            self._begin_planned_stop(cluster)
+        return True
+
+    def _begin_planned_stop(self, cluster) -> None:
+        state = self._state(cluster)
         targets = self._target_shards(cluster, state)
-        stopping = [s for s in targets if s.name in running]
+        stopping = [s for s in targets if self._running(cluster, s.name)]
         self._log(cluster, f"开始更新重启：正常关闭 {'、'.join(s.name for s in stopping)}")
         self._notify(t("local.update_restart_tray_started", cluster=cluster.name), title=t("local.unattended_tray_title"))
         self._page._stop_shards_and_then(cluster, stopping, lambda: self._after_planned_stop(cluster, state, targets))
@@ -256,9 +278,34 @@ class AutoRestartController(QObject):
                              title=t("local.unattended_tray_title"))
             backup()
 
-        self._log(cluster, "服务器已停下，开始更新开服程序")
-        self._page._unattended_game_update(
-            lambda line: self._log(cluster, f"[开服程序更新] {line}"), game_updated)
+        self._game_waiters[str(cluster.path)] = game_updated
+        self._maybe_update_game()
+
+    def _maybe_update_game(self) -> None:
+        """一组里要更新开服程序的存档全部停下后，只更新一次，再通知各存档继续。中途被取消、放弃的不再等它。"""
+        for key in list(self._game_group):
+            state = self._states.get(key)
+            if state is None or state.phase != "starting" or not state.planned:
+                self._game_group.discard(key)
+                self._game_waiters.pop(key, None)
+        if not self._game_waiters or self._game_group - set(self._game_waiters):
+            return
+        waiters = dict(self._game_waiters)
+        self._game_group.clear()
+        self._game_waiters.clear()
+        clusters = [c for c in self._page.ctx.env.clusters if str(c.path) in waiters]
+        for cluster in clusters:
+            self._log(cluster, "服务器已停下，开始更新开服程序")
+
+        def log(line: str) -> None:
+            for cluster in clusters:
+                self._log(cluster, f"[开服程序更新] {line}")  # 后台线程调用：只追加日志文件
+
+        def done(ok: bool, detail: str) -> None:
+            for callback in waiters.values():
+                callback(ok, detail)
+
+        self._page._unattended_game_update(log, done)
 
     def poll(self) -> None:
         for key, state in list(self._states.items()):
@@ -280,6 +327,7 @@ class AutoRestartController(QObject):
         self._stop_timer(state)
         state.phase = "idle"
         state.planned = False
+        self._maybe_update_game()  # 一起更新开服程序的其它存档不再等它
 
     def banner_text(self, cluster) -> str:
         text = self._phase_text(cluster) or self.updates.banner_text(cluster)
@@ -572,6 +620,7 @@ class AutoRestartController(QObject):
         self._page._release_token_reservation_if_stopped(cluster.path)
         self._log(cluster, f"放弃自动重启：{reason}")
         self._notify(t("local.auto_restart_tray_gave_up", cluster=cluster.name, reason=reason))
+        self._maybe_update_game()  # 一起更新开服程序的其它存档不再等它
 
     @staticmethod
     def _elapsed(state: _ClusterState) -> str:
