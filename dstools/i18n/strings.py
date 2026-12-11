@@ -73,6 +73,9 @@ STRINGS = {
         "theme.twilight": "星夜蓝",
         "theme.campfire": "篝火橙",
         "theme.sakura": "樱花粉",
+        "theme.scheme_light": "浅色",
+        "theme.scheme_dark": "深色",
+        "theme.scheme_system": "跟随系统",
         # 设置菜单
         "settings.language_label": "语言",
         "settings.minimize_on_close_label": "关闭时最小化到托盘",
@@ -2636,6 +2639,9 @@ STRINGS = {
         "theme.twilight": "Starry Night",
         "theme.campfire": "Campfire",
         "theme.sakura": "Sakura",
+        "theme.scheme_light": "Light",
+        "theme.scheme_dark": "Dark",
+        "theme.scheme_system": "Use System Setting",
         # 设置菜单
         "settings.language_label": "Language",
         "settings.minimize_on_close_label": "Minimize to tray on close",

@@ -23,9 +23,6 @@ THEME_NAMES = palettes.THEME_NAMES
 _DOWN_ARROW_PATH = (bundled_resource_dir() / "icons" / "ui" / "combo_arrow.png").as_posix()
 _DOWN_ARROW_LIGHT_PATH = (bundled_resource_dir() / "icons" / "ui" / "combo_arrow_light.png").as_posix()
 
-# 临时的深色模式开关（第 3 步接入设置与菜单前用于自测）：环境变量 DSTCAMP_COLOR_SCHEME=dark
-_COLOR_SCHEME_ENV = "DSTCAMP_COLOR_SCHEME"
-
 # 缝合像素字体按 12px 网格设计（只用 12px 版本，8/10px 字形风格不同）：
 # - _PIXEL_CRISP_LEVELS 中的档位：字号吸附到 12 的整数倍物理像素并关抗锯齿，整档锐利；
 # - 其他档位：与普通字体同一套字号公式，全部灰度抗锯齿，不吸附。
@@ -373,7 +370,11 @@ class Theme(QObject):
         level = app_settings.get_font_size_level()
         self._font_size_level = level if level in _FONT_SIZE_LEVEL_KEYS else "normal"
         self._registered_font_styles: set[str] = set()
-        self._dark = os.environ.get(_COLOR_SCHEME_ENV, "").strip().lower() == "dark"
+        # 深浅色模式：light/dark/system。"跟随系统"要等 QApplication 建好后在 apply_to_app() 里才能确定
+        self._scheme = app_settings.get_color_scheme()
+        self._dark = self._scheme == "dark"
+        self._scheme_hint = None  # 已设给 Qt 的 colorScheme，避免重复设置
+        self._scheme_signal_connected = False
 
     # ── 状态 ────────────────────────────────────────────────────────────
     @property
@@ -383,6 +384,11 @@ class Theme(QObject):
     @property
     def font_style(self) -> str:
         return self._font_style
+
+    @property
+    def color_scheme(self) -> str:
+        """用户选的深浅色模式：light（浅色）、dark（深色）、system（跟随系统）。"""
+        return self._scheme
 
     @property
     def dark(self) -> bool:
@@ -517,14 +523,50 @@ class Theme(QObject):
         self._refresh_explicit_fonts(self._font_size_level)
         self.changed.emit()
 
-    def set_dark(self, dark: bool) -> None:
-        """切换深浅色模式，刷新方式与切颜色主题相同。暂不保存设置（第 3 步接入设置与菜单）。"""
+    def set_color_scheme(self, scheme: str) -> None:
+        """切换深浅色模式并保存；实际明暗没变（如系统本来就是浅色时选"跟随系统"）就不重设样式。"""
+        if scheme == self._scheme or scheme not in app_settings.COLOR_SCHEMES:
+            return
+        self._scheme = scheme
+        app_settings.set_color_scheme(scheme)
+        self._switch_dark(self._sync_scheme_hint())
+
+    def _switch_dark(self, dark: bool) -> None:
+        """实际明暗变化时整套刷新，方式与切颜色主题相同。"""
         if dark == self._dark:
             return
         self._dark = dark
         self.apply_to_app()
         self._refresh_explicit_fonts(self._font_size_level)
         self.changed.emit()
+
+    def _sync_scheme_hint(self) -> bool:
+        """把用户的选择告诉 Qt（styleHints.colorScheme），返回应当用深色还是浅色。
+
+        浅色/深色时固定 Qt 的明暗，Win11 的原生样式和原生弹窗就不会随系统设置变色；
+        跟随系统时还给系统（Unknown），再读系统当前的明暗。系统明暗变化时 Qt 发 colorSchemeChanged。"""
+        app = QApplication.instance()
+        if app is None:
+            return self._scheme == "dark"
+        hints = app.styleHints()
+        if not hasattr(hints, "setColorScheme"):  # Qt 6.8 起才有；没有时"跟随系统"按浅色处理
+            return self._scheme == "dark"
+        if not self._scheme_signal_connected:
+            self._scheme_signal_connected = True
+            # 排队连接：setColorScheme() 本身也会同步发这个信号，避免在设样式的中途重入
+            hints.colorSchemeChanged.connect(self._on_color_scheme_changed, Qt.ConnectionType.QueuedConnection)
+        target = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(self._scheme, Qt.ColorScheme.Unknown)
+        if self._scheme_hint != target:
+            self._scheme_hint = target
+            hints.setColorScheme(target)
+        if self._scheme == "system":
+            return hints.colorScheme() == Qt.ColorScheme.Dark
+        return self._scheme == "dark"
+
+    def _on_color_scheme_changed(self, _scheme) -> None:
+        """系统切换了深浅色：只有选了"跟随系统"时才跟着变。"""
+        if self._scheme == "system":
+            self._switch_dark(self._sync_scheme_hint())
 
     def set_font_style(self, choice: str) -> None:
         if choice == self._font_style or choice not in FONT_STYLE_NAMES:
@@ -607,6 +649,7 @@ class Theme(QObject):
         if app is not None:
             # 应用默认字号用 FONT_SIZE_SM，与显式设字号的表单字段一致；样式表之前先设一次
             _remember_native_style(app)  # 必须在第一次设样式表之前：之后 app.style() 是样式表样式，取不到原生名
+            self._dark = self._sync_scheme_hint()  # 首次调用时确定"跟随系统"的明暗；之后结果不变
             app_font = self.font("FONT_SIZE_SM")
             app.setFont(app_font)
             app.setStyleSheet(self.qss())
@@ -784,17 +827,13 @@ def _apply_app_style(app: QApplication, dark: bool) -> None:
     浅色：包住系统原生样式（与以前完全相同），不设应用调色板。
     深色：底层换成 Fusion 并设深色调色板。原生 windowsvista 的复选框、进度条等由系统主题绘制，
     不认调色板，深色界面里会是一块块白色；Fusion 完全按调色板绘制。
-    同时把 Qt 的明暗（styleHints.colorScheme）固定为深色，切回浅色时恢复跟随系统。
     注意：setStyle 会把应用调色板重置成样式的默认值，调色板必须在它之后设。"""
     global _STYLE_IS_DARK
-    from PySide6.QtGui import QGuiApplication, QPalette
+    from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QStyleFactory, QToolTip
 
     _remember_native_style(app)
     if _STYLE_IS_DARK != dark:
-        hints = QGuiApplication.styleHints()
-        if hasattr(hints, "setColorScheme"):  # Qt 6.8 起才有
-            hints.setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Unknown)
         if dark:
             base = QStyleFactory.create("Fusion")
         elif _STYLE_IS_DARK is None:

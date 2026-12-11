@@ -43,7 +43,7 @@ from dstools.qt.self_update import SelfUpdater, is_update_available
 from dstools.qt.widgets import (
     CheckMenuItem, FrostedMenu, PillTabBar, ThemeMenuItem, TitleButton, resize_border_result,
 )
-from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
+from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, COLOR_SCHEMES, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
     get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_hide_local_saves, get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
@@ -211,6 +211,7 @@ class MenuStrip(QWidget):
         self._layout.setSpacing(10)
         self._buttons: dict[str, QPushButton] = {}
         self._theme_actions: dict[str, ThemeMenuItem] = {}
+        self._scheme_actions: dict[str, CheckMenuItem] = {}
         for key, builder in (("menu.file", self._file_menu), ("menu.theme", self._theme_menu),
                              ("menu.settings", self._settings_menu)):
             button = QPushButton()
@@ -263,6 +264,8 @@ class MenuStrip(QWidget):
         self._vcredist_action.setToolTip(t("app.install_vcredist_hint"))
         for name, action in self._theme_actions.items():
             action.setText(t(f"theme.{name}"))
+        for scheme, action in self._scheme_actions.items():
+            action.setText(t(f"theme.scheme_{scheme}"))
         self._ornaments_action.setText(t("theme.ornaments"))
         self._bg_settings_action.setText(t("theme.custom_bg_settings"))
         self._font_settings_action.setText(t("theme.font_settings"))
@@ -331,6 +334,13 @@ class MenuStrip(QWidget):
         # 当前主题打勾加粗，直接现查 theme.name，不需要 QActionGroup 维护选中态。
         for name in THEME_NAMES:
             self._theme_actions[name] = add_item(ThemeMenuItem(menu, name, t(f"theme.{name}"), theme.set_theme))
+        menu.addSeparator()
+        # 深浅色与颜色主题正交，单独一组，当前选择打勾
+        for scheme in COLOR_SCHEMES:
+            self._scheme_actions[scheme] = add_item(CheckMenuItem(
+                menu, t(f"theme.scheme_{scheme}"),
+                lambda s=scheme: theme.set_color_scheme(s),
+                lambda s=scheme: theme.color_scheme == s))
         menu.addSeparator()
         # 下面几项也用同款自绘项：原生 QAction 有勾选列，文字起点跟主题项对不齐。
         # 点缀图案随主题，这里是总开关

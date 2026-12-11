@@ -699,6 +699,9 @@ class ThemeMenuItem(CheckMenuItem):
     def _text_color(self) -> QColor:
         from dstools.shared import palettes
 
+        # 深色菜单上用该主题深色版里最亮的主题色（点缀描边最浓处），浅色菜单上用浅色版的深主色
+        if theme.dark:
+            return QColor(palettes.DARK_THEMES[self._name]["ORNAMENT_ACCENT"])
         return QColor(palettes.THEMES[self._name]["PRIMARY_DARK"])
 
 

@@ -20,6 +20,9 @@ _KEY_STEAMCMD_ACCOUNT = "steamcmd_account"
 _KEY_USAGE_SCENARIO_MIGRATED = "usage_scenario_migrated"
 _KEY_THEME_NAME = "theme_name"
 _DEFAULT_THEME_NAME = "gray"
+_KEY_COLOR_SCHEME = "color_scheme"
+COLOR_SCHEMES = ("light", "dark", "system")  # 浅色 / 深色 / 跟随系统
+_DEFAULT_COLOR_SCHEME = "light"
 _KEY_FONT_STYLE_CHOICE = "font_style_choice"
 _DEFAULT_FONT_STYLE_CHOICE = "default"
 _KEY_FONT_SIZE_LEVEL = "font_size_level"
@@ -373,6 +376,18 @@ def set_theme_name(name: str) -> None:
     """记住用户选定的界面主题名——下次启动时 gui/theme.py 据此初始化调色板。"""
     data = load_settings()
     data[_KEY_THEME_NAME] = name
+    save_settings(data)
+
+
+def get_color_scheme() -> str:
+    """返回深浅色模式（light/dark/system），不合法时为默认的浅色。"""
+    value = load_settings().get(_KEY_COLOR_SCHEME, _DEFAULT_COLOR_SCHEME)
+    return value if value in COLOR_SCHEMES else _DEFAULT_COLOR_SCHEME
+
+
+def set_color_scheme(scheme: str) -> None:
+    data = load_settings()
+    data[_KEY_COLOR_SCHEME] = scheme
     save_settings(data)
 
 
