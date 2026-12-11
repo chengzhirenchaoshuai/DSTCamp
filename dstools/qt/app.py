@@ -103,13 +103,18 @@ def main() -> int:
         QTimer.singleShot(0, lambda: dialogs.show_error(
             window, t("update.title"), t("update.apply_failed", error=update_failure)))
     window.start_update_check()
+    # 程序自更新或重启前停掉的服务器：不论模式都取出清掉（切到客户端模式时作废，免得切回来时意外开服）
+    from dstools.shared.app_settings import take_restart_resume
+    restart_resume = take_restart_resume()
     if not window.client_mode:
-        # 开机自动启动：按当前程序路径同步注册表；带 --autostart 启动时，等启动检查过后恢复开服
+        # 开机自动启动：按当前程序路径同步注册表；带 --autostart 启动时，稍等界面和启动检查起来后恢复开服
         from dstools.features.local_service.autostart import AUTOSTART_FLAG, sync_registered
         from dstools.shared.app_settings import get_autostart_enabled
         sync_registered(get_autostart_enabled())
         if AUTOSTART_FLAG in sys.argv[1:]:
             QTimer.singleShot(5000, window.pages["local"].resume_after_boot)
+        elif restart_resume:
+            QTimer.singleShot(5000, lambda: window.pages["local"].resume_after_restart(restart_resume))
     # 延迟到主窗口渲染稳定后再弹开服场景选择、缓存目录警告，避免弹窗抢在窗口还没显示完整前出现
     QTimer.singleShot(500, window.run_startup_checks)
     if window.client_mode:

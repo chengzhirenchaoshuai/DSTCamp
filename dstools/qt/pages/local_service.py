@@ -4398,14 +4398,19 @@ class LocalServicePage(Page):
 
     def resume_after_boot(self) -> None:
         """开机自动启动（命令行带 --autostart）后恢复上次在运行、且没被用户手动停止的服务器，全程不弹窗。"""
-        if not get_autostart_enabled():
-            return
-        resume = get_resume_shards()
+        if get_autostart_enabled():
+            self._resume_shards(get_resume_shards(), after_restart=False)
+
+    def resume_after_restart(self, resume: dict[str, list[str]]) -> None:
+        """程序自更新或重启后，拉回重启前为此停掉的服务器（app_settings.take_restart_resume），全程不弹窗。"""
+        self._resume_shards(resume, after_restart=True)
+
+    def _resume_shards(self, resume: dict[str, list[str]], *, after_restart: bool) -> None:
         for cluster in self.ctx.env.clusters:
             names = resume.get(str(cluster.path))
             # 本地存档手动启动前要同步存档，不适合无人值守，只恢复服务器存档
             if names and cluster.platform == Platform.STEAM and cluster.source == SaveSource.SERVER:
-                self._auto_restart.start_resume(cluster, names)
+                self._auto_restart.start_resume(cluster, names, after_restart=after_restart)
 
     def retranslate(self) -> None:
         self.on_cluster_changed(self.get_cluster())

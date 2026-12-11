@@ -270,6 +270,9 @@ class SelfUpdater:
                 if not dialogs.ask_yes_no(window, t("local.confirm_close_title"), t("update.close_servers")):
                     cancel()
                     return
+                # 只为安装更新才停的服务器：新版启动后拉回来
+                from dstools.shared.app_settings import set_restart_resume
+                set_restart_resume([(str(proc.cluster_path), proc.shard_name) for proc in manager.running()])
                 manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self._install(path)))
                 return
             self._install(path)

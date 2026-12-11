@@ -88,6 +88,8 @@ _KEY_HANG_RESTART = "hang_restart_enabled"
 _KEY_KEEP_AWAKE = "keep_awake_while_serving"
 _KEY_AUTOSTART = "autostart_resume_enabled"
 _KEY_RESUME_SHARDS = "resume_shards"  # {存档路径: [世界名]}：开机恢复开服的范围
+_KEY_RESTART_RESUME = "restart_resume"  # {"at": 时间戳, "shards": {存档路径: [世界名]}}：程序重启前停掉、重启后拉回的世界
+RESTART_RESUME_MAX_AGE = 10 * 60        # 重启后多久内还拉回（更新失败、隔很久才手动打开时不再自作主张开服）
 _KEY_UPDATE_WAIT_EMPTY_MINUTES = "update_restart_wait_empty_minutes"
 _KEY_SOUND_LIMIT_DISMISSED = "sound_limit_dismissed"  # {存档路径: 选「不再提醒」时的音效文件数上界}
 _KEY_TOKEN_SWITCH_ON_TIMEOUT = "token_switch_on_timeout"
@@ -1423,9 +1425,59 @@ def set_resume_shard(cluster_key: str, shard_name: str, running: bool) -> None:
         current[cluster_key] = names
     else:
         current.pop(cluster_key, None)
+    _save_resume_shards(current)
+
+
+def forget_resume_shards(pairs) -> None:
+    """用户退出程序时确认停掉的世界（(存档路径, 世界名) 列表）：和手动停止一样，开机不再恢复。"""
+    current = get_resume_shards()
+    changed = False
+    for cluster_key, shard_name in pairs:
+        names = current.get(cluster_key, [])
+        if shard_name in names:
+            names = [name for name in names if name != shard_name]
+            changed = True
+            if names:
+                current[cluster_key] = names
+            else:
+                current.pop(cluster_key, None)
+    if changed:
+        _save_resume_shards(current)
+
+
+def _save_resume_shards(current: dict[str, list[str]]) -> None:
     data = load_settings()
     if current:
         data[_KEY_RESUME_SHARDS] = current
     else:
         data.pop(_KEY_RESUME_SHARDS, None)
     save_settings(data)
+
+
+def set_restart_resume(pairs) -> None:
+    """程序自更新、重启前要停掉这些世界（(存档路径, 世界名) 列表）：记下来，重启后拉回。"""
+    shards: dict[str, list[str]] = {}
+    for cluster_key, shard_name in pairs:
+        shards.setdefault(cluster_key, []).append(shard_name)
+    data = load_settings()
+    if shards:
+        data[_KEY_RESTART_RESUME] = {"at": time.time(), "shards": shards}
+    else:
+        data.pop(_KEY_RESTART_RESUME, None)
+    save_settings(data)
+
+
+def take_restart_resume() -> dict[str, list[str]]:
+    """取出并清除重启前记下的世界；超过 RESTART_RESUME_MAX_AGE 的作废。"""
+    data = load_settings()
+    raw = data.pop(_KEY_RESTART_RESUME, None)
+    if raw is None:
+        return {}
+    save_settings(data)
+    if not isinstance(raw, dict) or not isinstance(raw.get("at"), (int, float))             or not 0 <= time.time() - raw["at"] <= RESTART_RESUME_MAX_AGE:
+        return {}
+    shards = raw.get("shards")
+    if not isinstance(shards, dict):
+        return {}
+    return {key: [name for name in names if isinstance(name, str)]
+            for key, names in shards.items() if isinstance(key, str) and isinstance(names, list)}

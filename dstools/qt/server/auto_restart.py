@@ -53,7 +53,7 @@ class _ClusterState:
     reason: str = ""             # gave_up 的原因
     timer: QTimer | None = None
     planned: bool = False        # 本轮是「有更新时自动更新并重启」发起的计划重启（不是崩溃）
-    kinds: set[str] = field(default_factory=set)  # 计划重启要更新的内容：mods / game；开机恢复开服为 resume
+    kinds: set[str] = field(default_factory=set)  # 计划重启要更新的内容：mods / game；开机恢复开服为 resume，程序重启后恢复为 resume_restart
     luajit_tried: bool = False   # 本轮已自动重新生成过 LuaJIT 副本，再过期就交给用户
 
 
@@ -198,9 +198,10 @@ class AutoRestartController(QObject):
         self._notify(t("local.update_restart_tray_started", cluster=cluster.name), title=t("local.unattended_tray_title"))
         self._page._stop_shards_and_then(cluster, targets, lambda: self._after_planned_stop(cluster, state, targets))
 
-    def start_resume(self, cluster, shard_names) -> None:
+    def start_resume(self, cluster, shard_names, after_restart: bool = False) -> None:
         """开机自动启动后恢复开服：按无人值守方式拉起上次在运行的世界（不弹窗；令牌冲突、存档损坏、
-        LuaJIT 副本过期等沿用崩溃重启的处理），拉起前先更新过期的 Mod。"""
+        LuaJIT 副本过期等沿用崩溃重启的处理），拉起前先更新过期的 Mod。after_restart：程序自更新或重启后
+        拉回重启前停掉的世界（流程相同，日志和提醒措辞不同）。"""
         names = {name for name in shard_names}
         targets = [s for s in ordered_shards(cluster) if s.name in names and not self._running(cluster, s.name)]
         if not targets or self.busy(cluster):
@@ -208,12 +209,13 @@ class AutoRestartController(QObject):
         state = self._state(cluster)
         self._stop_timer(state)
         state.phase, state.planned, state.full = "starting", True, True
-        state.kinds, state.luajit_tried = {"resume"}, False
+        state.kinds, state.luajit_tried = {"resume_restart" if after_restart else "resume"}, False
         state.group, state.shards = {s.name for s in targets}, {s.name for s in targets}
         state.crashed_at = time.time()
         state.attempts = state.conflicts = 0
         state.registered = state.switched = state.switch_pending = False
-        self._log(cluster, f"开机自动恢复开服：{'、'.join(s.name for s in targets)}")
+        what = "程序重启后恢复开服" if after_restart else "开机自动恢复开服"
+        self._log(cluster, f"{what}：{'、'.join(s.name for s in targets)}")
         self._update_mods_then(cluster, state, lambda: self._start(cluster, state, self._target_shards(cluster, state)))
 
     def _after_planned_stop(self, cluster, state: _ClusterState, targets) -> None:
@@ -514,6 +516,11 @@ class AutoRestartController(QObject):
             if "resume" in state.kinds:
                 self._log(cluster, f"开机恢复开服完成，用时 {self._elapsed(state)}")
                 self._notify(t("local.resume_tray_done", cluster=cluster.name), title=t("local.unattended_tray_title"))
+                return
+            if "resume_restart" in state.kinds:
+                self._log(cluster, f"程序重启后恢复开服完成，用时 {self._elapsed(state)}")
+                self._notify(t("local.resume_restart_tray_done", cluster=cluster.name),
+                             title=t("local.unattended_tray_title"))
                 return
             self._log(cluster, f"更新重启完成，用时 {self._elapsed(state)}")
             self._notify(t("local.update_restart_tray_done", cluster=cluster.name), title=t("local.unattended_tray_title"))

@@ -1462,6 +1462,9 @@ class MainWindow(QWidget):
         if not dialogs.ask_yes_no(self, t("local.confirm_close_title"),
                                    t("local.confirm_close_msg", cluster_count=cluster_count, world_count=world_count)):
             return
+        # 用户确认退出时停掉的服务器等同手动停止：开机自动启动时不再恢复它们
+        from dstools.shared.app_settings import forget_resume_shards
+        forget_resume_shards([(str(proc.cluster_path), proc.shard_name) for proc in running])
         self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self.quit_app()))
 
     def switch_app_mode(self) -> None:
@@ -1491,6 +1494,9 @@ class MainWindow(QWidget):
                 return
             if on_confirmed is not None:
                 on_confirmed()
+            # 只为重启才停的服务器：重启后拉回来
+            from dstools.shared.app_settings import set_restart_resume
+            set_restart_resume([(str(proc.cluster_path), proc.shard_name) for proc in running])
             self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self._spawn_restart_and_quit(on_failed)))
             return
         if on_confirmed is not None:
