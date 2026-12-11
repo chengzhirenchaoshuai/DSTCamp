@@ -343,14 +343,16 @@ def _extend_popup_bg_pixmap(partial, offset, size):
 
 
 def _faded_popup_bg_pixmap(pixmap):
-    """在背景截图上叠一层半透明白色压淡（QLabel 无贴图透明度属性，只能烧进像素）。"""
+    """在背景截图上叠一层半透明压淡色（OVERLAY）（QLabel 无贴图透明度属性，只能烧进像素）。"""
     from PySide6.QtGui import QPainter
 
     faded = pixmap.copy()
     painter = QPainter(faded)
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-    # alpha 217/255 ≈ 85% 不透明白色叠加，背景大概还剩 15% 能看出来。
-    painter.fillRect(faded.rect(), QColor(255, 255, 255, 217))
+    # alpha 217/255 ≈ 85% 不透明叠加，背景大概还剩 15% 能看出来。
+    overlay = theme.color("OVERLAY")
+    overlay.setAlpha(217)
+    painter.fillRect(faded.rect(), overlay)
     painter.end()
     return faded
 
@@ -610,7 +612,7 @@ class Theme(QObject):
             QLabel[muted="true"] {{ color: {c['TEXT_MUTED']}; }}
             QLabel[accent="true"] {{ color: {c['ACCENT']}; }}
             QLabel[heading="true"] {{ color: {c['HEADING']}; font-weight: {fw_bold}; }}
-            QPushButton {{ background: {c['PRIMARY']}; color: white; border: none; border-radius: 0px;
+            QPushButton {{ background: {c['PRIMARY']}; color: {c['ON_PRIMARY']}; border: none; border-radius: 0px;
                 padding: 6px 16px; font-weight: {fw_bold}; }}
             QPushButton:hover {{ background: {c['PRIMARY_DARK']}; }}
             QPushButton:pressed {{ background: {c['PRIMARY_DARK']}; }}
@@ -618,7 +620,7 @@ class Theme(QObject):
             QPushButton[variant="secondary"] {{ background: transparent; color: {c['TEXT']};
                 border: 1px solid {c['CARD_BORDER']}; padding: 5px 15px; font-weight: normal; }}
             QPushButton[variant="secondary"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
-            QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: white; }}
+            QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
             QPushButton[variant="secondary"]:disabled, QPushButton[variant="danger"]:disabled {{
@@ -627,7 +629,7 @@ class Theme(QObject):
                 border-radius: 5px; padding: 2px 8px; }}
             QPushButton[flat="true"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
             QPushButton[flat="true"]::menu-indicator {{ width: 0px; image: none; }}
-            QComboBox {{ background: rgba(255,255,255,200); border: 1px solid {c['CARD_BORDER']};
+            QComboBox {{ background: {_rgba(c['INPUT_BG'], 200)}; border: 1px solid {c['CARD_BORDER']};
                 border-radius: 8px; padding: 4px 10px; color: {c['TEXT']}; min-height: 22px; }}
             QComboBox:hover {{ border-color: {c['ACCENT']}; }}
             QComboBox::drop-down {{ border: none; width: 22px; }}
@@ -637,7 +639,7 @@ class Theme(QObject):
                 selection-color: {c['TEXT']}; outline: none; }}
             QComboBox QAbstractItemView::item {{ padding: 2px 6px; }}
             QComboBox#opaquePopup QAbstractItemView {{ background: {_rgba(c['CARD_BG'], 230)}; }}
-            QLineEdit {{ background: rgba(255,255,255,200); border: 1px solid {c['CARD_BORDER']};
+            QLineEdit {{ background: {_rgba(c['INPUT_BG'], 200)}; border: 1px solid {c['CARD_BORDER']};
                 border-radius: 8px; padding: 5px 10px; color: {c['TEXT']}; }}
             QLineEdit:focus {{ border-color: {c['ACCENT']}; }}
             QMenu {{ background: {c['CARD_BG']}; color: {c['TEXT']}; border: 1px solid {c['CARD_BORDER']};
@@ -661,7 +663,7 @@ class Theme(QObject):
                与下方面板的间距由 pane 的 top 让出。世界控制台页签另见下方 #consoleTabs。 */
             QTabBar::tab {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; border: none;
                 padding: 4px 18px; margin: 6px 8px 0 0; min-width: 48px; border-radius: 10px; }}
-            QTabBar::tab:selected {{ background: {c['PRIMARY']}; color: #FFFFFF; font-weight: {fw_bold}; }}
+            QTabBar::tab:selected {{ background: {c['PRIMARY']}; color: {c['ON_PRIMARY']}; font-weight: {fw_bold}; }}
             QTabBar::tab:hover:!selected {{ background: {_rgba(c['PRIMARY'], 90)}; color: {c['TEXT']}; }}
             /* 世界控制台页签贴住下方日志框：面板不再下让，页签条右移避开面板圆角；页签上方小圆角、
                下方直角，间隔收窄，margin 与 local_console.TAB_MARGIN_TOP/RIGHT 一致。 */
@@ -670,11 +672,12 @@ class Theme(QObject):
             QTabWidget#consoleTabs QTabBar::tab {{ margin: 6px 2px 0 0; border-radius: 0;
                 border-top-left-radius: 4px; border-top-right-radius: 4px; }}
             QDialog {{ background: {c['BG_SOFT']}; }}
-            QListWidget, QPlainTextEdit, QTextEdit {{ background: rgba(255,255,255,200); color: {c['TEXT']};
+            QListWidget, QPlainTextEdit, QTextEdit {{ background: {_rgba(c['INPUT_BG'], 200)}; color: {c['TEXT']};
                 border: 1px solid {c['CARD_BORDER']}; border-radius: 8px; padding: 4px; }}
             QListWidget::item {{ padding: 4px 6px; border-radius: 4px; }}
             QListWidget::item:selected {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT']}; }}
-            QToolTip {{ background: #ffffe0; color: #2e3438; border: 1px solid #b0b0a0; padding: 3px; }}
+            QToolTip {{ background: {c['TOOLTIP_BG']}; color: {c['TOOLTIP_TEXT']}; border: 1px solid {c['TOOLTIP_BORDER']};
+                padding: 3px; }}
             QScrollBar:vertical {{ width: 10px; background: transparent; margin: 2px; }}
             QScrollBar::handle:vertical {{ background: {c['PRIMARY']}; border-radius: 4px; min-height: 36px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
@@ -696,15 +699,15 @@ def _apply_tooltip_style(app: QApplication) -> None:
     """统一 QToolTip 背景与弹出延迟。
 
     坑：Windows 上 QToolTip 走原生渲染，深色系统主题下变黑且 QSS/palette 不生效，所以用
-    QProxyStyle 覆盖 PE_PanelTipLabel 自绘浅黄背景；延迟从 700ms 缩短到 100ms。
+    QProxyStyle 覆盖 PE_PanelTipLabel 自绘背景（TOOLTIP_BG）；延迟从 700ms 缩短到 100ms。
     """
     global _TOOLTIP_STYLE_APPLIED
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QProxyStyle, QStyle, QToolTip
 
     pal = QToolTip.palette()
-    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#ffffe0"))
-    pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#2e3438"))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, theme.color("TOOLTIP_BG"))
+    pal.setColor(QPalette.ColorRole.ToolTipText, theme.color("TOOLTIP_TEXT"))
     QToolTip.setPalette(pal)
 
     if not _TOOLTIP_STYLE_APPLIED:

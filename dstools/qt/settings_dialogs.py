@@ -5,7 +5,7 @@ import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
@@ -202,7 +202,7 @@ class _FontChoiceCard(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(theme.color("PRIMARY"))
             painter.drawEllipse(badge)
-            pen = QPen(QColor("white"), 2)
+            pen = QPen(theme.color("ON_PRIMARY"), 2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.drawPolyline([QPointF(badge.left() + 4, badge.center().y()),

@@ -44,13 +44,12 @@ _ADMIN_QUERY_DELAY_MS = 1500  # 玩家进出后稍等再查管理员（进服时
 _SEARCH_HIGHLIGHT = "#ffd54f"
 _SEARCH_HIGHLIGHT_CURRENT = "#ff9800"
 _SEARCH_HIGHLIGHT_FG = "#000000"
-_SERVER_COLOR = "#2e7d32"
 
 
 def status_color(status) -> str:
     return {
         ServerStatus.STARTING: theme.hex("ACCENT"),
-        ServerStatus.RUNNING: _SERVER_COLOR,
+        ServerStatus.RUNNING: theme.hex("SUCCESS"),
         ServerStatus.STOPPING: theme.hex("ERROR"),
         ServerStatus.STOPPED: theme.hex("TEXT_MUTED"),
         ServerStatus.CRASHED: theme.hex("ERROR"),
@@ -307,7 +306,7 @@ class TabCloseButton(QAbstractButton):
             painter.setBrush(faint)
         painter.drawEllipse(QRectF(0.75, 0.75, self._SIZE - 1.5, self._SIZE - 1.5))
         if hover:
-            color = QColor("#FFFFFF")
+            color = theme.color("ON_PRIMARY")
         else:
             # 平时 × 也半透明，不抢页签文字的视线。
             color = theme.color("TEXT_MUTED")
@@ -1031,5 +1030,5 @@ class ConsolePane(QWidget):
                 self._mod_status_label.setVisible(True)
             elif mod_status.visible_mod_count:
                 self._mod_status_label.setText(t("local.mods_check_ok", count=mod_status.visible_mod_count))
-                self._mod_status_label.setStyleSheet(f"color: {_SERVER_COLOR};")
+                self._mod_status_label.setStyleSheet(f"color: {theme.hex('SUCCESS')};")
                 self._mod_status_label.setVisible(True)

@@ -201,19 +201,19 @@ class ModConfigDialog(QDialog):
         remaining_dynamic = sum(1 for o in mod_info.config_options if o.is_dynamic)
         if read_only:
             banner_key = "mod.read_only_local" if read_only_reason == "client_only" else "mod.read_only_local_save"
-            root.addWidget(self._banner(t(banner_key), "#607d8b"))
+            root.addWidget(self._banner(t(banner_key), theme.hex("INFO")))
         elif default_mode:
-            root.addWidget(self._banner(t("mod.default_config_banner"), "#607d8b"))
+            root.addWidget(self._banner(t("mod.default_config_banner"), theme.hex("INFO")))
             if _sync_waits_for_game(page):
                 # 纯客户端 Mod 运行中照常写入（config_memory.sync_with_game），其它 Mod 等游戏关闭
                 key = "mod.default_config_game_running_live" if mod_info.client_only else "mod.default_config_game_running"
                 root.addWidget(self._banner(t(key), theme.hex("ACCENT")))
         if banner_text:
-            root.addWidget(self._banner(banner_text, "#607d8b"))
+            root.addWidget(self._banner(banner_text, theme.hex("INFO")))
         if mod_info.unsupported_schema:
             root.addWidget(self._banner(t("mod.unsupported_schema"), theme.hex("ERROR")))
         elif remaining_dynamic:
-            root.addWidget(self._banner(t("mod.dynamic_banner", count=remaining_dynamic), "#8d6e00"))
+            root.addWidget(self._banner(t("mod.dynamic_banner", count=remaining_dynamic), theme.hex("WARNING")))
 
         # 搜索框：按配置项标题（label/name）与注释（hover 及每个选项值的
         # description/hover）过滤下方列表，实时过滤、不重建控件。

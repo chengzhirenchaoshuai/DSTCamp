@@ -1886,7 +1886,7 @@ class ModPage(Page):
                 self._update_hint_label.setStyleSheet(f"color: {theme.hex('ACCENT')};")
             elif self._workshop_status_cache or self._steamcmd_pending_count is not None:
                 self._update_hint_label.setText(t("mod.update_all_current_hint"))
-                self._update_hint_label.setStyleSheet("color: #2E7D32;")
+                self._update_hint_label.setStyleSheet(f"color: {theme.hex('SUCCESS')};")
             else:
                 self._update_hint_label.setVisible(False)
                 return

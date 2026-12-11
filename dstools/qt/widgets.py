@@ -147,9 +147,9 @@ class ToggleSwitch(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         if self.isEnabled():
-            color = theme.color("PRIMARY") if self._checked else QColor("#bdbdbd")
+            color = theme.color("PRIMARY" if self._checked else "CONTROL_OFF")
         else:
-            color = QColor("#a5d6a7") if self._checked else QColor("#e0e0e0")
+            color = theme.color("CONTROL_ON_DISABLED" if self._checked else "CONTROL_OFF_DISABLED")
         painter.setBrush(color)
         painter.drawRoundedRect(QRectF(0, 0, 44, 22), 11, 11)
         painter.setBrush(theme.color("CARD_BG"))
@@ -226,7 +226,7 @@ def section_card(title: str | None = None) -> tuple[Card, QVBoxLayout]:
 def mod_format_tag_colors(fmt: str) -> tuple[QColor, QColor]:
     """V1/V2 小标签的（底色, 文字色）。V1 用很浅的琥珀色提醒，V2 用主题浅色再冲淡一半。"""
     if fmt == "V1":
-        return QColor("#FBF3DC"), QColor("#8d6e00")
+        return theme.color("WARNING_BG"), theme.color("WARNING")
     light = theme.color("PRIMARY_LIGHT")
     background = QColor((light.red() + 255) // 2, (light.green() + 255) // 2, (light.blue() + 255) // 2)
     return background, theme.color("TEXT")
@@ -358,7 +358,7 @@ class PillTabBar(QWidget):
                 painter.setBrush(theme.color("PRIMARY") if selected else theme.color("PRIMARY_LIGHT"))
                 painter.drawRoundedRect(rect, self._pill_h / 2, self._pill_h / 2)
             if selected:
-                painter.setPen(QColor("#FFFFFF"))
+                painter.setPen(theme.color("ON_PRIMARY"))
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._labels[i])
             else:  # 未选中页签的文字直接压在背景上，自定义背景图时随底下明暗调整
                 draw_adaptive_text(painter, self, rect, Qt.AlignmentFlag.AlignCenter, self._labels[i],

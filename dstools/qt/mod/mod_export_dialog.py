@@ -72,6 +72,13 @@ def _draw_soft_shadow(painter: QPainter, rect: QRectF, radius: float, offset_y: 
                                 radius + spread, radius + spread)
 
 
+def _with_alpha(color: QColor, alpha: int) -> QColor:
+    """返回设好透明度的颜色副本。"""
+    out = QColor(color)
+    out.setAlpha(alpha)
+    return out
+
+
 def _draw_pill(painter: QPainter, rect: QRectF, fill: QColor, text_color: QColor, font: QFont, text: str) -> None:
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
@@ -96,9 +103,9 @@ def _draw_banner(painter: QPainter, rect: QRectF, title: str, chips: list[str]) 
     painter.setClipPath(path)
     painter.fillPath(path, gradient)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(255, 255, 255, 70))
+    painter.setBrush(_with_alpha(theme.color("OVERLAY"), 70))
     painter.drawEllipse(QRectF(rect.right() - 150, rect.top() - 70, 220, 220))
-    painter.setBrush(QColor(255, 255, 255, 50))
+    painter.setBrush(_with_alpha(theme.color("OVERLAY"), 50))
     painter.drawEllipse(QRectF(rect.right() - 260, rect.bottom() - 46, 120, 120))
     painter.restore()
 
@@ -121,7 +128,7 @@ def _draw_banner(painter: QPainter, rect: QRectF, title: str, chips: list[str]) 
             break
         text = chip_fm.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w - 24))
         chip_w = chip_fm.horizontalAdvance(text) + 24
-        _draw_pill(painter, QRectF(x, chip_y, chip_w, chip_h), QColor(255, 255, 255, 190),
+        _draw_pill(painter, QRectF(x, chip_y, chip_w, chip_h), _with_alpha(theme.color("OVERLAY"), 190),
                    theme.color("PRIMARY_DARK"), chip_font, text)
         x += chip_w + 8
 

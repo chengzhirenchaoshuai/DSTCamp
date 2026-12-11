@@ -4,7 +4,7 @@
 """
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtGui import QFont, QFontMetricsF, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractScrollArea, QToolTip
 
 from dstools.i18n import t
@@ -29,10 +29,6 @@ GRID_SWITCH_W, GRID_SWITCH_H = 54, 26
 GRID_CFG_W, GRID_CFG_H = 64, 26
 GRID_FOLDER = 18
 
-_OFF_COLOR = QColor("#bdbdbd")
-_CFG_DISABLED_BG = QColor("#cfd8dc")
-_CFG_DISABLED_FG = QColor("#90a4ae")
-_LINK_DISABLED = QColor("#bdbdbd")
 _DEFAULT_ICON_PATH = bundled_resource_dir() / "icons" / "ui" / "mod_icon_default.png"
 _OPEN_FOLDER_ICON_PATH = bundled_resource_dir() / "icons" / "ui" / "open_file_folder_fluent.png"
 
@@ -325,7 +321,7 @@ class ModListPanel(QAbstractScrollArea):
 
         # 打开目录图标紧跟链接文字实际宽度之后绘制，而不是固定在列最右端
         has_link = row.get("has_link", False)
-        link_color = theme.color("ACCENT") if has_link else _LINK_DISABLED
+        link_color = theme.color("ACCENT" if has_link else "CONTROL_OFF")
         link_text = t("mod.workshop_link_btn") if has_link else t("mod.no_workshop_link")
         painter.setFont(btn_font)
         painter.setPen(link_color)
@@ -461,7 +457,7 @@ class ModListPanel(QAbstractScrollArea):
         link_cy = geo["link_cy"]
         if link.right() <= geo["text_right"]:
             painter.setFont(btn_font)
-            painter.setPen(theme.color("ACCENT") if has_link else _LINK_DISABLED)
+            painter.setPen(theme.color("ACCENT" if has_link else "CONTROL_OFF"))
             painter.drawText(link, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, geo["link_text"])
             if has_link:
                 underline_y = link_cy + QFontMetricsF(btn_font).height() / 2 - 1 * s
@@ -550,7 +546,7 @@ class ModListPanel(QAbstractScrollArea):
     @staticmethod
     def _paint_switch(painter, x, cy, w, h, on: bool, locked: bool = False) -> None:
         r = h / 2
-        color = _CFG_DISABLED_BG if locked else (theme.color("PRIMARY") if on else _OFF_COLOR)
+        color = theme.color("DISABLED_BG" if locked else ("PRIMARY" if on else "CONTROL_OFF"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
         painter.drawRoundedRect(QRectF(x, cy - r, w, h), r, r)
@@ -562,10 +558,10 @@ class ModListPanel(QAbstractScrollArea):
     @staticmethod
     def _paint_pill(painter, x, y, w, h, text, font, enabled: bool = True) -> None:
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme.color("PRIMARY") if enabled else _CFG_DISABLED_BG)
+        painter.setBrush(theme.color("PRIMARY" if enabled else "DISABLED_BG"))
         painter.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2)
         painter.setFont(font)
-        painter.setPen(theme.color("CARD_BG") if enabled else _CFG_DISABLED_FG)
+        painter.setPen(theme.color("CARD_BG" if enabled else "DISABLED_FG"))
         painter.drawText(QRectF(x, y, w, h), Qt.AlignmentFlag.AlignCenter, text)
 
     # ── 命中测试 ────────────────────────────────────────────────────────

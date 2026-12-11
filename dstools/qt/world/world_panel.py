@@ -32,21 +32,21 @@ CAT_GAP_AFTER = 10
 BLOCK_PAD_H = 16
 ARROW_DIR = bundled_resource_dir() / "icons" / "ui"
 
-# 取值对应的强调色：值是调色板键名，或直接是十六进制色（跟主题无关的橙色）
+# 取值对应的强调色（调色板键名）
 _VALUE_COLORS = {
-    "default": "TEXT_MUTED", "never": "ERROR", "rare": "ACCENT", "often": "PRIMARY", "always": "#ff9800",
-    "none": "ERROR", "few": "ACCENT", "many": "PRIMARY", "max": "#ff9800",
-    "veryslow": "ERROR", "slow": "ACCENT", "fast": "PRIMARY", "veryfast": "#ff9800",
-    "nonlethal": "PRIMARY", "force": "#ff9800", "more": "PRIMARY",
+    "default": "TEXT_MUTED", "never": "ERROR", "rare": "ACCENT", "often": "PRIMARY", "always": "EMPHASIS",
+    "none": "ERROR", "few": "ACCENT", "many": "PRIMARY", "max": "EMPHASIS",
+    "veryslow": "ERROR", "slow": "ACCENT", "fast": "PRIMARY", "veryfast": "EMPHASIS",
+    "nonlethal": "PRIMARY", "force": "EMPHASIS", "more": "PRIMARY",
     "disabled": "TEXT_MUTED", "enabled": "PRIMARY",
-    "uncommon": "ACCENT", "ocean_uncommon": "ACCENT", "mostly": "PRIMARY", "insane": "#ff9800",
-    "least": "ERROR", "most": "#ff9800", "True": "PRIMARY", "False": "ERROR",
+    "uncommon": "ACCENT", "ocean_uncommon": "ACCENT", "mostly": "PRIMARY", "insane": "EMPHASIS",
+    "least": "ERROR", "most": "EMPHASIS", "True": "PRIMARY", "False": "ERROR",
 }
 
 
 def value_color(raw_value: str) -> QColor:
     entry = _VALUE_COLORS.get(raw_value, "TEXT")
-    return QColor(entry) if entry.startswith("#") else theme.color(entry)
+    return theme.color(entry)
 
 
 def wrap_text(text: str, metrics: QFontMetricsF, max_width: float) -> list[str]:

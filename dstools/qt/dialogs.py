@@ -112,7 +112,7 @@ class _MessageIcon(QWidget):
         painter.drawEllipse(QRectF(self.rect()).adjusted(1, 1, -1, -1))
         font = theme.font("FONT_SIZE_LG", bold=True)
         painter.setFont(font)
-        painter.setPen(QColor("white"))
+        painter.setPen(theme.color("ON_PRIMARY"))
         painter.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), glyph)
 
 
@@ -386,12 +386,14 @@ def show_toast(parent, text: str, ms: int = 1400, near=None) -> None:
 
 
 def _apply_toast_fade(toast: "_Toast", pixmap) -> None:
-    """跟下拉展开列表（theme._apply_fake_transparent_popup_bg）同一个压法：白色
+    """跟下拉展开列表（theme._apply_fake_transparent_popup_bg）同一个压法：压淡色（OVERLAY）
     叠 217/255 ≈ 85% 不透明，背景大概还剩 15% 能看出来。"""
     faded = pixmap.copy()
     painter = QPainter(faded)
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-    painter.fillRect(faded.rect(), QColor(255, 255, 255, 217))
+    overlay = theme.color("OVERLAY")
+    overlay.setAlpha(217)
+    painter.fillRect(faded.rect(), overlay)
     painter.end()
     toast.set_background_snapshot(faded)
 
@@ -928,7 +930,9 @@ class LogDialog(Dialog):
         image.setDevicePixelRatio(dpr)
         image.fill(theme.color("BG_SOFT"))
         painter = QPainter(image)
-        painter.fillRect(QRectF(0, 0, logical_w, logical_h), QColor(255, 255, 255, 200))
+        input_bg = theme.color("INPUT_BG")
+        input_bg.setAlpha(200)  # 与样式表里日志框的底色一致
+        painter.fillRect(QRectF(0, 0, logical_w, logical_h), input_bg)
         painter.translate(margin, margin)
         doc.drawContents(painter)
         painter.end()
@@ -1182,9 +1186,11 @@ class GlobalTokensDialog(Dialog):
         header.setFont(theme.font("FONT_SIZE_SM", bold=True))
         header.setHighlightSections(False)
         header.setMinimumHeight(30)
+        bg = theme.color("INPUT_BG")
+        input_bg = f"rgba({bg.red()}, {bg.green()}, {bg.blue()}, 200)"
         table.setStyleSheet(f"""
             QTableWidget {{
-                background: rgba(255, 255, 255, 200); border: 1px solid {theme.hex('CARD_BORDER')};
+                background: {input_bg}; border: 1px solid {theme.hex('CARD_BORDER')};
                 border-radius: 8px;
             }}
             QTableWidget::item {{ padding: 0 8px; border-bottom: 1px solid {theme.hex('CARD_BG_ALT')}; }}

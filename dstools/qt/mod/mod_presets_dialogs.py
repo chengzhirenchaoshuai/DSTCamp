@@ -92,12 +92,12 @@ class ApplyReportDialog(dialogs.Dialog):
         stale = [f"{i.display_name}: {i.detail}" for i in plan.issues if i.kind == "stale_option"]
         invalid = [f"{i.display_name}: {i.detail}" for i in plan.issues if i.kind == "invalid_value"]
         section("preset.report_issue_missing_title", missing, theme.hex("ERROR"))
-        section("preset.report_issue_stale_title", stale, "#8d6e00")
-        section("preset.report_issue_invalid_title", invalid, "#8d6e00")
+        section("preset.report_issue_stale_title", stale, theme.hex("WARNING"))
+        section("preset.report_issue_invalid_title", invalid, theme.hex("WARNING"))
         if plan.needs_configs_extended:
             note = QLabel(t("preset.report_needs_configs_extended"))
             note.setWordWrap(True)
-            note.setStyleSheet("color: #8d6e00;")
+            note.setStyleSheet(f"color: {theme.hex('WARNING')};")
             self.body.addWidget(note)
 
         self._clear_check = QCheckBox(t("preset.clear_first_label"))

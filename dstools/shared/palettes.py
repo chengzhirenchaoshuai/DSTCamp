@@ -3,6 +3,20 @@
 ORNAMENT / ORNAMENT_ACCENT：窗口点缀外框描边的浅色段 / 左上角最浓处。
 """
 
+# 浅色主题共用的语义色（各主题取值相同）。半透明的键只存颜色，透明度由用到的地方决定。
+_LIGHT_SHARED = {
+    "ON_PRIMARY": "#FFFFFF",  # 压在主色、错误色等实心色块上的文字与图形
+    "INPUT_BG": "#FFFFFF",  # 输入框、下拉框、列表、日志框底色（样式表里按 200/255 半透明）
+    "OVERLAY": "#FFFFFF",  # 假透明截图上的压淡层、导出图片横幅上的高光
+    "WARNING": "#8d6e00", "WARNING_BG": "#FBF3DC",  # 警告文字 / V1 标签底色
+    "INFO": "#607d8b",  # 中性说明横幅
+    "EMPHASIS": "#ff9800",  # 世界设置里"最多/最快"一档的强调色
+    "CONTROL_OFF": "#bdbdbd",  # 开关关闭、Mod 停用、无链接
+    "CONTROL_ON_DISABLED": "#a5d6a7", "CONTROL_OFF_DISABLED": "#e0e0e0",  # 禁用状态的开关
+    "DISABLED_BG": "#cfd8dc", "DISABLED_FG": "#90a4ae",  # Mod 面板锁定的配置按钮
+    "TOOLTIP_BG": "#ffffe0", "TOOLTIP_TEXT": "#2e3438", "TOOLTIP_BORDER": "#b0b0a0",
+}
+
 THEMES = {
     "gray": {
         "PRIMARY": "#8A97A3", "PRIMARY_DARK": "#6B7A87", "PRIMARY_LIGHT": "#E7ECEF",
@@ -11,6 +25,7 @@ THEMES = {
         "SHADOW": "#C9D3D6", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#33393D",
         "BANNER_BG": "#fff3cd", "BANNER_TEXT": "#856404",
         "ORNAMENT": "#B9C3CA", "ORNAMENT_ACCENT": "#5C7A89",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
@@ -21,6 +36,7 @@ THEMES = {
         "SHADOW": "#C9E4D8", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#37474f",
         "BANNER_BG": "#fff3cd", "BANNER_TEXT": "#856404",
         "ORNAMENT": "#9BDDB8", "ORNAMENT_ACCENT": "#3FAE74",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
@@ -31,6 +47,7 @@ THEMES = {
         "SHADOW": "#BFDDEE", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#2C4A63",
         "BANNER_BG": "#fff3cd", "BANNER_TEXT": "#856404",
         "ORNAMENT": "#A9DCF5", "ORNAMENT_ACCENT": "#3A9BD9",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
@@ -41,6 +58,7 @@ THEMES = {
         "SHADOW": "#C3CCE4", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#26335A",
         "BANNER_BG": "#fdecc8", "BANNER_TEXT": "#7a5a12",
         "ORNAMENT": "#8FA3D6", "ORNAMENT_ACCENT": "#23356E",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
@@ -51,6 +69,7 @@ THEMES = {
         "SHADOW": "#E8D2A0", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#6B4A28",
         "BANNER_BG": "#fde3df", "BANNER_TEXT": "#a3392f",
         "ORNAMENT": "#F2B54A", "ORNAMENT_ACCENT": "#E0583A",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
@@ -61,6 +80,7 @@ THEMES = {
         "SHADOW": "#F0B8CB", "ERROR": "#c62828", "SUCCESS": "#2E7D32", "HEADING": "#7A3B54",
         "BANNER_BG": "#fff3cd", "BANNER_TEXT": "#856404",
         "ORNAMENT": "#F9B3CA", "ORNAMENT_ACCENT": "#E0507F",
+        **_LIGHT_SHARED,
         "FONT_SIZE_XL": 18, "FONT_SIZE_LG": 15, "FONT_SIZE_MD": 12,
         "FONT_SIZE_BASE": 11, "FONT_SIZE_SM": 10, "FONT_SIZE_XS": 9,
     },
