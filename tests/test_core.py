@@ -1205,6 +1205,84 @@ def test_theme_set_theme():
             assert keys == base, f"{name}: 缺 {base - keys}，多 {keys - base}"
 
 
+def test_theme_palette_contrast():
+    """各调色板的文字对底色对比度不低于 WCAG 4.5；深色版的主色块上文字（按钮、选中页签）不低于 3。
+
+    浅色版的白字/主色多数低于 3（自然绿约 1.9），是原有的粗体白字配浅主色设计，暂不约束。"""
+
+    from PySide6.QtGui import QColor
+
+    from dstools.qt.theme import _contrast_ratio
+    from dstools.shared import palettes
+
+    def ratio(palette, fg, bg):
+        return _contrast_ratio(QColor(palette[fg]), QColor(palette[bg]))
+
+    problems = []
+    for label, themes in (("浅色", palettes.THEMES), ("深色", palettes.DARK_THEMES)):
+        for name in palettes.THEME_NAMES:
+            palette = themes[name]
+            checks = [("TEXT", "CARD_BG", 4.5), ("TEXT", "BG_SOFT", 4.5),
+                      ("TEXT_MUTED", "CARD_BG", 4.5), ("TEXT_MUTED", "BG_SOFT", 4.5)]
+            if themes is palettes.DARK_THEMES:
+                checks.append(("ON_PRIMARY", "PRIMARY", 3.0))
+            for fg, bg, minimum in checks:
+                value = ratio(palette, fg, bg)
+                if value < minimum:
+                    problems.append(f"{label}/{name} {fg} 对 {bg} 只有 {value:.2f}（要求 ≥ {minimum}）")
+    assert not problems, "\n".join(problems)
+
+
+# 允许写死的固定色：(相对 dstools/qt 的路径, 命中文本) → 原因。新增固定色须登记在这里并写明为什么不随主题。
+_FIXED_COLOR_ALLOWLIST = {
+    ("dialogs.py", "#E6A23C"): "警告图标固定琥珀色，各主题、深浅模式里都醒目",
+    ("widgets.py", "#c62828"): "标题栏关闭按钮按下时的红色（Windows 惯例，不随主题）",
+    ("widgets.py", "#e53935"): "标题栏关闭按钮悬停时的红色",
+    ("widgets.py", "white"): "关闭按钮红底上的白色 ×",
+    ("server/local_console.py", "#ffd54f"): "控制台搜索高亮（黄底黑字，深浅模式都清楚）",
+    ("server/local_console.py", "#ff9800"): "控制台当前搜索结果高亮",
+    ("server/local_console.py", "#000000"): "搜索高亮上的黑字",
+    ("text_halo.py", "QColor(0"): "背景图下翻转成浅色字时垫的黑色柔影",
+    ("text_halo.py", "QColor(255"): "背景图下翻转成深色字时垫的白色柔光",
+}
+
+
+def test_qt_ui_has_no_unregistered_hardcoded_colors():
+    """界面代码（dstools/qt）不得写死颜色，一律经 theme.color()/theme.hex() 取调色板，深色模式才能整体生效。
+
+    只看字符串和代码、不看注释：字符串里的 #RGB/#RRGGBB、rgb(数字、white/black，代码里的
+    QColor(数字 与 Qt.GlobalColor.white/black。确需固定的颜色登记到 _FIXED_COLOR_ALLOWLIST。"""
+
+    import io
+    import re
+    import tokenize
+
+    qt_root = Path(__file__).resolve().parents[1] / "dstools" / "qt"
+    string_patterns = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b|rgba?\(\s*\d|\b(?:white|black)\b(?!-)")  # 排除 white-space
+    string_types = {tokenize.STRING} | {getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    found = []
+    for path in sorted(qt_root.rglob("*.py")):
+        relative = path.relative_to(qt_root).as_posix()
+        tokens = list(tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8")).readline))
+        for i, token in enumerate(tokens):
+            hits = []
+            if token.type in string_types:
+                text = token.string
+                # 跳过文档字符串和纯说明文字：只有像颜色值的短字符串、样式表片段才检查
+                hits = [m.group(0) for m in string_patterns.finditer(text)
+                        if len(text) < 40 or ":" in text or "{" in text]
+            elif token.type == tokenize.NAME and token.string == "QColor" and i + 2 < len(tokens):
+                if tokens[i + 1].string == "(" and tokens[i + 2].type == tokenize.NUMBER:
+                    hits = [f"QColor({tokens[i + 2].string}"]
+            elif token.type == tokenize.NAME and token.string == "GlobalColor" and i + 2 < len(tokens):
+                if tokens[i + 2].string in ("white", "black"):
+                    hits = [f"GlobalColor.{tokens[i + 2].string}"]
+            for hit in hits:
+                if (relative, hit) not in _FIXED_COLOR_ALLOWLIST:
+                    found.append(f"{relative}:{token.start[0]}  {hit}")
+    assert not found, "界面代码里写死了颜色（改用调色板键，或登记到 _FIXED_COLOR_ALLOWLIST）：\n" + "\n".join(found)
+
+
 def test_world_reader_and_view_model():
     """世界 Lua 的读取状态、原子保存和 UI 无关视图模型必须可独立验证。"""
 
