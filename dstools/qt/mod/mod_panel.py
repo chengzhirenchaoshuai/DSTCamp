@@ -561,7 +561,7 @@ class ModListPanel(QAbstractScrollArea):
         painter.setBrush(theme.color("PRIMARY" if enabled else "DISABLED_BG"))
         painter.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2)
         painter.setFont(font)
-        painter.setPen(theme.color("CARD_BG" if enabled else "DISABLED_FG"))
+        painter.setPen(theme.color("ON_PRIMARY" if enabled else "DISABLED_FG"))
         painter.drawText(QRectF(x, y, w, h), Qt.AlignmentFlag.AlignCenter, text)
 
     # ── 命中测试 ────────────────────────────────────────────────────────

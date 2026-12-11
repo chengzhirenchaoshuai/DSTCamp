@@ -86,3 +86,42 @@ THEMES = {
     },
 }
 THEME_NAMES = ["gray", "mint", "sky", "twilight", "campfire", "sakura"]  # 菜单里出现的顺序
+
+# ── 深色模式 ─────────────────────────────────────────────────────────────
+# 与颜色主题正交：每个颜色主题有一套深色版。中性色（底色、卡片、文字、边框、状态色）各主题共用，
+# 只有主色、强调色和点缀描边随主题。取色时核对过对比度：正文/卡片 11.5，次要文字/卡片 6.3，
+# 白字/主色 ≥ 4.4，强调色/卡片 ≥ 5.7，状态色/卡片 ≥ 4.6。
+# PRIMARY_LIGHT 在深色下是"带主题色调的深色块"（悬停、选中、未选页签、禁用按钮的底），
+# CONTROL_ON_DISABLED 取主色与卡片色各半。
+_DARK_SHARED = {
+    "BG_SOFT": "#1C1F22", "TEXT": "#E2E5E8", "TEXT_MUTED": "#A4ACB3",
+    "CARD_BG": "#26292D", "CARD_BG_ALT": "#2C3035", "CARD_BORDER": "#3B4046",
+    "SHADOW": "#121416", "ERROR": "#EF6461", "SUCCESS": "#5CB860", "HEADING": "#EEF0F2",
+    "BANNER_BG": "#3A3220", "BANNER_TEXT": "#F0C674",
+    "ON_PRIMARY": "#FFFFFF", "INPUT_BG": "#16181B", "OVERLAY": "#202327",
+    "WARNING": "#D9B040", "WARNING_BG": "#3A3220", "INFO": "#97A9B3", "EMPHASIS": "#FFA53D",
+    "CONTROL_OFF": "#5A6168", "CONTROL_OFF_DISABLED": "#383C41",
+    "DISABLED_BG": "#3A3F45", "DISABLED_FG": "#7A838B",
+    "TOOLTIP_BG": "#30343A", "TOOLTIP_TEXT": "#E2E5E8", "TOOLTIP_BORDER": "#4A5057",
+}
+
+_DARK_ACCENTS = {
+    "gray": {"PRIMARY": "#5E6F7D", "PRIMARY_DARK": "#4E5D69", "PRIMARY_LIGHT": "#343C43", "ACCENT": "#8EB2C3",
+             "CONTROL_ON_DISABLED": "#424C55", "ORNAMENT": "#4A5560", "ORNAMENT_ACCENT": "#8EB2C3"},
+    "mint": {"PRIMARY": "#2E8452", "PRIMARY_DARK": "#256D44", "PRIMARY_LIGHT": "#22392D", "ACCENT": "#62B3E8",
+             "CONTROL_ON_DISABLED": "#2A563F", "ORNAMENT": "#2F5E45", "ORNAMENT_ACCENT": "#6FCF97"},
+    "sky": {"PRIMARY": "#2A79AE", "PRIMARY_DARK": "#226592", "PRIMARY_LIGHT": "#1F3445", "ACCENT": "#72BCEE",
+            "CONTROL_ON_DISABLED": "#28516D", "ORNAMENT": "#2B4F68", "ORNAMENT_ACCENT": "#4FB0E8"},
+    "twilight": {"PRIMARY": "#4A62B2", "PRIMARY_DARK": "#3D5199", "PRIMARY_LIGHT": "#2A3150", "ACCENT": "#A79EF2",
+                 "CONTROL_ON_DISABLED": "#38456F", "ORNAMENT": "#3A4A7A", "ORNAMENT_ACCENT": "#8FA3D6"},
+    "campfire": {"PRIMARY": "#A9691C", "PRIMARY_DARK": "#8E5817", "PRIMARY_LIGHT": "#3E3122", "ACCENT": "#F2827E",
+                 "CONTROL_ON_DISABLED": "#674924", "ORNAMENT": "#6B4E26", "ORNAMENT_ACCENT": "#F2B54A"},
+    "sakura": {"PRIMARY": "#B84A72", "PRIMARY_DARK": "#9E3D61", "PRIMARY_LIGHT": "#43293A", "ACCENT": "#C9A2E2",
+               "CONTROL_ON_DISABLED": "#6F394F", "ORNAMENT": "#6E3A50", "ORNAMENT_ACCENT": "#F27CA0"},
+}
+
+# 字号与浅色版相同，直接沿用
+DARK_THEMES = {
+    name: {**{k: v for k, v in THEMES[name].items() if k.startswith("FONT_SIZE_")}, **_DARK_SHARED, **accents}
+    for name, accents in _DARK_ACCENTS.items()
+}

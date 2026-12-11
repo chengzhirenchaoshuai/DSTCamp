@@ -19,8 +19,12 @@ from dstools.shared.resource_paths import bundled_resource_dir, tool_binary_dir
 THEME_NAMES = palettes.THEME_NAMES
 
 # 下拉框箭头：自定义 ::drop-down 后 Qt 不再画原生箭头，必须给 ::down-arrow 图像。
-# 坑：QSS 的 url() 不支持 data URI，且 Windows 上要用正斜杠路径。箭头固定深灰，各主题对比度都够。
+# 坑：QSS 的 url() 不支持 data URI，且 Windows 上要用正斜杠路径。浅色模式用深灰箭头，深色模式用浅灰箭头。
 _DOWN_ARROW_PATH = (bundled_resource_dir() / "icons" / "ui" / "combo_arrow.png").as_posix()
+_DOWN_ARROW_LIGHT_PATH = (bundled_resource_dir() / "icons" / "ui" / "combo_arrow_light.png").as_posix()
+
+# 临时的深色模式开关（第 3 步接入设置与菜单前用于自测）：环境变量 DSTCAMP_COLOR_SCHEME=dark
+_COLOR_SCHEME_ENV = "DSTCAMP_COLOR_SCHEME"
 
 # 缝合像素字体按 12px 网格设计（只用 12px 版本，8/10px 字形风格不同）：
 # - _PIXEL_CRISP_LEVELS 中的档位：字号吸附到 12 的整数倍物理像素并关抗锯齿，整档锐利；
@@ -369,6 +373,7 @@ class Theme(QObject):
         level = app_settings.get_font_size_level()
         self._font_size_level = level if level in _FONT_SIZE_LEVEL_KEYS else "normal"
         self._registered_font_styles: set[str] = set()
+        self._dark = os.environ.get(_COLOR_SCHEME_ENV, "").strip().lower() == "dark"
 
     # ── 状态 ────────────────────────────────────────────────────────────
     @property
@@ -380,8 +385,13 @@ class Theme(QObject):
         return self._font_style
 
     @property
+    def dark(self) -> bool:
+        """当前是否深色模式（与颜色主题正交，每个颜色主题都有深色版）。"""
+        return self._dark
+
+    @property
     def palette(self) -> dict:
-        return palettes.THEMES[self._name]
+        return (palettes.DARK_THEMES if self._dark else palettes.THEMES)[self._name]
 
     @property
     def font_family(self) -> str:
@@ -507,6 +517,15 @@ class Theme(QObject):
         self._refresh_explicit_fonts(self._font_size_level)
         self.changed.emit()
 
+    def set_dark(self, dark: bool) -> None:
+        """切换深浅色模式，刷新方式与切颜色主题相同。暂不保存设置（第 3 步接入设置与菜单）。"""
+        if dark == self._dark:
+            return
+        self._dark = dark
+        self.apply_to_app()
+        self._refresh_explicit_fonts(self._font_size_level)
+        self.changed.emit()
+
     def set_font_style(self, choice: str) -> None:
         if choice == self._font_style or choice not in FONT_STYLE_NAMES:
             return
@@ -587,6 +606,7 @@ class Theme(QObject):
         app = QApplication.instance()
         if app is not None:
             # 应用默认字号用 FONT_SIZE_SM，与显式设字号的表单字段一致；样式表之前先设一次
+            _remember_native_style(app)  # 必须在第一次设样式表之前：之后 app.style() 是样式表样式，取不到原生名
             app_font = self.font("FONT_SIZE_SM")
             app.setFont(app_font)
             app.setStyleSheet(self.qss())
@@ -595,7 +615,7 @@ class Theme(QObject):
             _patch_combo_wheel()
             _patch_label_pixmap()
             _patch_widget_set_font()
-            _apply_tooltip_style(app)
+            _apply_app_style(app, self._dark)
             # 样式表/样式之后再设一次：首次 setStyleSheet()/setStyle() 会把 QMenu 等字体重置为系统 9pt
             app.setFont(app_font)
 
@@ -633,7 +653,8 @@ class Theme(QObject):
                 border-radius: 8px; padding: 4px 10px; color: {c['TEXT']}; min-height: 22px; }}
             QComboBox:hover {{ border-color: {c['ACCENT']}; }}
             QComboBox::drop-down {{ border: none; width: 22px; }}
-            QComboBox::down-arrow {{ image: url({_DOWN_ARROW_PATH}); width: 10px; height: 6px; }}
+            QComboBox::down-arrow {{ image: url({_DOWN_ARROW_LIGHT_PATH if self._dark else _DOWN_ARROW_PATH});
+                width: 10px; height: 6px; }}
             QComboBox QAbstractItemView {{ background: {_rgba(c['CARD_BG'], 110)}; color: {c['TEXT']};
                 border: 1px solid {c['CARD_BORDER']}; selection-background-color: {c['PRIMARY_LIGHT']};
                 selection-color: {c['TEXT']}; outline: none; }}
@@ -692,26 +713,21 @@ class Theme(QObject):
 theme = Theme()
 
 
-_TOOLTIP_STYLE_APPLIED = False
+_TOOLTIP_STYLE_CLASS = None
+_NATIVE_STYLE_NAME: str | None = None  # 第一次设样式前应用原本的 Qt 样式名（Windows 10 上是 windowsvista）
+_NATIVE_PALETTE = None  # 第一次设样式前应用原本的调色板，从深色切回浅色时还原
+_STYLE_IS_DARK: bool | None = None  # 当前装上的是哪一套（None 表示还没装过）
 
 
-def _apply_tooltip_style(app: QApplication) -> None:
-    """统一 QToolTip 背景与弹出延迟。
+def _tooltip_style_class():
+    """提示框代理样式：统一 QToolTip 背景与弹出延迟。
 
     坑：Windows 上 QToolTip 走原生渲染，深色系统主题下变黑且 QSS/palette 不生效，所以用
-    QProxyStyle 覆盖 PE_PanelTipLabel 自绘背景（TOOLTIP_BG）；延迟从 700ms 缩短到 100ms。
-    """
-    global _TOOLTIP_STYLE_APPLIED
-    from PySide6.QtGui import QPalette
-    from PySide6.QtWidgets import QProxyStyle, QStyle, QToolTip
-
-    pal = QToolTip.palette()
-    pal.setColor(QPalette.ColorRole.ToolTipBase, theme.color("TOOLTIP_BG"))
-    pal.setColor(QPalette.ColorRole.ToolTipText, theme.color("TOOLTIP_TEXT"))
-    QToolTip.setPalette(pal)
-
-    if not _TOOLTIP_STYLE_APPLIED:
-        _TOOLTIP_STYLE_APPLIED = True
+    QProxyStyle 覆盖 PE_PanelTipLabel 自绘背景（TOOLTIP_BG）；延迟从 700ms 缩短到 100ms。"""
+    global _TOOLTIP_STYLE_CLASS
+    if _TOOLTIP_STYLE_CLASS is None:
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QProxyStyle, QStyle
 
         class _ToolTipStyle(QProxyStyle):
             def styleHint(self, hint, opt=None, widget=None, returnData=None):
@@ -725,4 +741,74 @@ def _apply_tooltip_style(app: QApplication) -> None:
                     return
                 super().drawPrimitive(elem, opt, painter, widget)
 
-        app.setStyle(_ToolTipStyle(app.style()))
+        _TOOLTIP_STYLE_CLASS = _ToolTipStyle
+    return _TOOLTIP_STYLE_CLASS
+
+
+def _dark_qpalette():
+    """深色模式的应用调色板：样式表没覆盖的控件（复选框、单选框、进度条、滑块、表格表头等）靠它取色。"""
+    from PySide6.QtGui import QPalette
+
+    role, group = QPalette.ColorRole, QPalette.ColorGroup
+    pal = QPalette()
+    for r, key in (
+        (role.Window, "BG_SOFT"), (role.WindowText, "TEXT"), (role.Base, "INPUT_BG"),
+        (role.AlternateBase, "CARD_BG_ALT"), (role.Text, "TEXT"), (role.PlaceholderText, "TEXT_MUTED"),
+        (role.Button, "CARD_BG_ALT"), (role.ButtonText, "TEXT"), (role.BrightText, "ERROR"),
+        (role.Highlight, "PRIMARY"), (role.HighlightedText, "ON_PRIMARY"),
+        (role.Link, "ACCENT"), (role.LinkVisited, "ACCENT"),
+        (role.ToolTipBase, "TOOLTIP_BG"), (role.ToolTipText, "TOOLTIP_TEXT"),
+        (role.Light, "CARD_BORDER"), (role.Midlight, "CARD_BORDER"), (role.Mid, "CARD_BORDER"),
+        (role.Dark, "SHADOW"), (role.Shadow, "SHADOW"),
+    ):
+        pal.setColor(r, theme.color(key))
+    for r in (role.WindowText, role.Text, role.ButtonText):
+        pal.setColor(group.Disabled, r, theme.color("DISABLED_FG"))
+    pal.setColor(group.Disabled, role.Button, theme.color("DISABLED_BG"))
+    return pal
+
+
+def _remember_native_style(app: QApplication) -> None:
+    """记下应用原本的 Qt 样式名（Windows 10 是 windowsvista，Windows 11 是 windows11）与调色板，只记一次。"""
+    global _NATIVE_STYLE_NAME, _NATIVE_PALETTE
+    if _NATIVE_PALETTE is None:
+        from PySide6.QtGui import QPalette
+
+        _NATIVE_STYLE_NAME = app.style().name()
+        _NATIVE_PALETTE = QPalette(app.palette())
+
+
+def _apply_app_style(app: QApplication, dark: bool) -> None:
+    """装提示框代理样式，并按深浅色模式选底层样式与调色板。
+
+    浅色：包住系统原生样式（与以前完全相同），不设应用调色板。
+    深色：底层换成 Fusion 并设深色调色板。原生 windowsvista 的复选框、进度条等由系统主题绘制，
+    不认调色板，深色界面里会是一块块白色；Fusion 完全按调色板绘制。
+    同时把 Qt 的明暗（styleHints.colorScheme）固定为深色，切回浅色时恢复跟随系统。
+    注意：setStyle 会把应用调色板重置成样式的默认值，调色板必须在它之后设。"""
+    global _STYLE_IS_DARK
+    from PySide6.QtGui import QGuiApplication, QPalette
+    from PySide6.QtWidgets import QStyleFactory, QToolTip
+
+    _remember_native_style(app)
+    if _STYLE_IS_DARK != dark:
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "setColorScheme"):  # Qt 6.8 起才有
+            hints.setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Unknown)
+        if dark:
+            base = QStyleFactory.create("Fusion")
+        elif _STYLE_IS_DARK is None:
+            base = app.style()  # 首次浅色：沿用原生样式实例，与以前的行为一致
+        else:
+            base = QStyleFactory.create(_NATIVE_STYLE_NAME) or QStyleFactory.create("windowsvista")
+        app.setStyle(_tooltip_style_class()(base))
+        if not dark and _STYLE_IS_DARK:
+            app.setPalette(_NATIVE_PALETTE)
+        _STYLE_IS_DARK = dark
+    if dark:
+        app.setPalette(_dark_qpalette())  # 每次都设：切颜色主题时主色、强调色会变
+
+    pal = QToolTip.palette()
+    pal.setColor(QPalette.ColorRole.ToolTipBase, theme.color("TOOLTIP_BG"))
+    pal.setColor(QPalette.ColorRole.ToolTipText, theme.color("TOOLTIP_TEXT"))
+    QToolTip.setPalette(pal)

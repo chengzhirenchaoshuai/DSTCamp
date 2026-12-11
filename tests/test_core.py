@@ -1193,15 +1193,16 @@ def test_mod_sync_junction():
 
 
 def test_theme_set_theme():
-    """每套主题必须提供与默认主题完全相同的颜色/字号键，切到任一主题都不能 KeyError。"""
+    """每套主题（含深色版）必须提供与默认主题完全相同的颜色/字号键，切到任一主题都不能 KeyError。"""
 
     from dstools.shared import palettes
 
     base = set(palettes.THEMES["gray"])
-    assert set(palettes.THEME_NAMES) <= set(palettes.THEMES)
-    for name in palettes.THEME_NAMES:
-        keys = set(palettes.THEMES[name])
-        assert keys == base, f"{name}: 缺 {base - keys}，多 {keys - base}"
+    for themes in (palettes.THEMES, palettes.DARK_THEMES):
+        assert set(palettes.THEME_NAMES) <= set(themes)
+        for name in palettes.THEME_NAMES:
+            keys = set(themes[name])
+            assert keys == base, f"{name}: 缺 {base - keys}，多 {keys - base}"
 
 
 def test_world_reader_and_view_model():

@@ -224,11 +224,13 @@ def section_card(title: str | None = None) -> tuple[Card, QVBoxLayout]:
 
 
 def mod_format_tag_colors(fmt: str) -> tuple[QColor, QColor]:
-    """V1/V2 小标签的（底色, 文字色）。V1 用很浅的琥珀色提醒，V2 用主题浅色再冲淡一半。"""
+    """V1/V2 小标签的（底色, 文字色）。V1 用很浅的琥珀色提醒，V2 用主题浅色再向 OVERLAY 冲淡一半
+    （浅色模式 OVERLAY 是白色，深色模式是近卡片的深色）。"""
     if fmt == "V1":
         return theme.color("WARNING_BG"), theme.color("WARNING")
-    light = theme.color("PRIMARY_LIGHT")
-    background = QColor((light.red() + 255) // 2, (light.green() + 255) // 2, (light.blue() + 255) // 2)
+    light, overlay = theme.color("PRIMARY_LIGHT"), theme.color("OVERLAY")
+    background = QColor((light.red() + overlay.red()) // 2, (light.green() + overlay.green()) // 2,
+                        (light.blue() + overlay.blue()) // 2)
     return background, theme.color("TEXT")
 
 
