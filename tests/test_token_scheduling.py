@@ -424,8 +424,8 @@ def test_auto_restart_controller_flow() -> None:
             _steamcmd_update_running=lambda: False,
             _storage_args_for=lambda _c: [],
             _release_token_reservation_if_stopped=lambda _path: None,
-            _continue_start_shard=lambda _c, shard, _arg: (events.append(("start", shard.name)),
-                                                           make_proc(shard.name, ready=False)),
+            _continue_start_shard=lambda _c, shard, _arg, on_error=None: (events.append(("start", shard.name)),
+                                                                          make_proc(shard.name, ready=False)),
             _select_master_console_tab=lambda _c: None,
             _unattended_mod_update=unattended_mod_update,
             _prepare_legacy_mods_quiet=lambda _c: "",
@@ -689,6 +689,14 @@ def test_auto_restart_controller_flow() -> None:
             controller.on_registered(procs["Master"])
             assert state.phase == "idle" and "开机恢复开服完成" in (root / "logs" / "auto_restart.log").read_text(
                 encoding="utf-8")
+
+            # 13. 更新重启时主世界已经停了（崩溃而没开崩溃自动重启）：只关洞穴，拉起时把主世界一并带上
+            procs.pop("Master")
+            events.clear()
+            with patch.object(controller_module, "run_async", side_effect=lambda work, done, error=None: done(None)):
+                controller.start_planned(cluster, {"mods"})
+            assert ("stop", ("Caves",)) in events, events
+            assert [e for e in events if e[0] == "start"] == [("start", "Master"), ("start", "Caves")], events
 
 
 if __name__ == "__main__":

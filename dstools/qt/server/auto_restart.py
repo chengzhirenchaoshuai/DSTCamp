@@ -185,18 +185,24 @@ class AutoRestartController(QObject):
         if not running:
             self._log(cluster, "更新重启时服务器已经停了，本轮取消")
             return
+        group = set(running)
+        master = self._page._master_shard(cluster)
+        if master is not None and master.name not in running:
+            # 主世界已经停了（崩溃而没开崩溃自动重启等）：只重启洞穴连不上主世界，一并拉起
+            group.add(master.name)
         state = self._state(cluster)
         self._stop_timer(state)
         state.phase, state.planned, state.full = "starting", True, True
         state.kinds, state.luajit_tried = set(kinds), False
-        state.group, state.shards = set(running), set(running)
+        state.group, state.shards = set(group), set(group)
         state.crashed_at = time.time()
         state.attempts = state.conflicts = 0
         state.registered = state.switched = state.switch_pending = False
         targets = self._target_shards(cluster, state)
-        self._log(cluster, f"开始更新重启：正常关闭 {'、'.join(s.name for s in targets)}")
+        stopping = [s for s in targets if s.name in running]
+        self._log(cluster, f"开始更新重启：正常关闭 {'、'.join(s.name for s in stopping)}")
         self._notify(t("local.update_restart_tray_started", cluster=cluster.name), title=t("local.unattended_tray_title"))
-        self._page._stop_shards_and_then(cluster, targets, lambda: self._after_planned_stop(cluster, state, targets))
+        self._page._stop_shards_and_then(cluster, stopping, lambda: self._after_planned_stop(cluster, state, targets))
 
     def start_resume(self, cluster, shard_names, after_restart: bool = False) -> None:
         """开机自动启动后恢复开服：按无人值守方式拉起上次在运行的世界（不弹窗；令牌冲突、存档损坏、
@@ -418,7 +424,8 @@ class AutoRestartController(QObject):
             self._log(cluster, f"第 {state.attempts} 次拉起 {'、'.join(s.name for s in targets)}，"
                                f"令牌 {token_fingerprint(token)[:8] if token else '-'}，{since} {self._elapsed(state)}")
             for shard in targets:
-                page._continue_start_shard(cluster, shard, storage_args)
+                page._continue_start_shard(cluster, shard, storage_args, on_error=lambda detail: (
+                    self._give_up(cluster, state, detail) if state.phase == "starting" else None))
             page._select_master_console_tab(cluster)
 
         page.ctx.ensure_lobby_accel(cluster, after_accel)

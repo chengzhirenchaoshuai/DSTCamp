@@ -3352,7 +3352,8 @@ class LocalServicePage(Page):
         if changed:
             self.ctx.cluster_config_saved.emit(cluster)
 
-    def _continue_start_shard(self, cluster, shard, storage_args) -> None:
+    def _continue_start_shard(self, cluster, shard, storage_args, on_error=None) -> None:
+        """on_error：无人值守流程传入，启动失败时交给它（参数为原因）而不弹窗。"""
         self._save_extra_args()
         self._sync_mapped_port(cluster, shard)
         is_master = load_shard_config(shard.path).shard.get("is_master", True)
@@ -3366,8 +3367,11 @@ class LocalServicePage(Page):
                 extra_args=get_dedicated_server_extra_args())
         except (OSError, ValueError) as exc:
             self._release_token_reservation_if_stopped(cluster.path)
-            dialogs.show_error(self.window(), t("local.local_save_title"),
-                                t("local.start_failed", shard=shard.name, detail=f"{type(exc).__name__}: {exc}"))
+            message = t("local.start_failed", shard=shard.name, detail=f"{type(exc).__name__}: {exc}")
+            if on_error is not None:
+                on_error(message)
+            else:
+                dialogs.show_error(self.window(), t("local.local_save_title"), message)
             return
         self.ctx.maybe_start_frpc(cluster, shard)
         set_resume_shard(str(cluster.path), shard.name, True)  # 开机恢复开服的范围
