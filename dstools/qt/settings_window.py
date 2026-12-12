@@ -261,13 +261,16 @@ class SettingsWindow(dialogs.Dialog):
 
     def _fill_appearance(self, page: QVBoxLayout) -> None:
         card, layout = section_card()
-        self._choice_buttons(layout, t("settings.color_theme_label"),
-                             [(name, t(f"theme.{name}")) for name in THEME_NAMES],
-                             lambda: theme.name, theme.set_theme)
-        layout.addSpacing(4)
         self._choice_buttons(layout, t("settings.color_scheme_label"),
                              [(key, t(f"theme.scheme_{key}")) for key in app_settings.COLOR_SCHEMES],
                              lambda: theme.color_scheme, theme.set_color_scheme)
+        # 浅色、深色模式各选一个颜色主题；改不在用的那个模式只保存，切到该模式时生效
+        for dark in (False, True):
+            layout.addSpacing(4)
+            self._choice_buttons(layout, t("settings.color_theme_dark" if dark else "settings.color_theme_light"),
+                                 [(name, t(f"theme.{name}")) for name in THEME_NAMES],
+                                 lambda d=dark: theme.theme_name(d),
+                                 lambda name, d=dark: theme.set_theme_for(d, name))
         page.addWidget(card)
 
         card, layout = section_card()

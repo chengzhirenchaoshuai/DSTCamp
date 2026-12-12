@@ -394,8 +394,11 @@ class Theme(QObject):
 
     def __init__(self):
         super().__init__()
-        name = app_settings.get_theme_name()
-        self._name = name if name in palettes.THEMES else "gray"
+        # 浅色、深色模式各记一个颜色主题，当前用哪个看实际明暗（见 name）
+        self._names = {}
+        for dark in (False, True):
+            name = app_settings.get_theme_name(dark)
+            self._names[dark] = name if name in palettes.THEMES else "gray"
         style = app_settings.get_font_style_choice()
         self._font_style = style if style in FONT_STYLE_NAMES else "default"
         level = app_settings.get_font_size_level()
@@ -410,7 +413,11 @@ class Theme(QObject):
     # ── 状态 ────────────────────────────────────────────────────────────
     @property
     def name(self) -> str:
-        return self._name
+        return self._names[self._dark]
+
+    def theme_name(self, dark: bool) -> str:
+        """浅色或深色模式选定的颜色主题。"""
+        return self._names[dark]
 
     @property
     def font_style(self) -> str:
@@ -428,7 +435,7 @@ class Theme(QObject):
 
     @property
     def palette(self) -> dict:
-        return (palettes.DARK_THEMES if self._dark else palettes.THEMES)[self._name]
+        return (palettes.DARK_THEMES if self._dark else palettes.THEMES)[self.name]
 
     @property
     def font_family(self) -> str:
@@ -558,10 +565,17 @@ class Theme(QObject):
                 QFontDatabase.addApplicationFont(str(tool_binary_dir() / "fonts" / style.filename))
 
     def set_theme(self, name: str) -> None:
-        if name == self._name or name not in palettes.THEMES:
+        """切换当前模式（浅色或深色）的颜色主题。"""
+        self.set_theme_for(self._dark, name)
+
+    def set_theme_for(self, dark: bool, name: str) -> None:
+        """设定浅色或深色模式的颜色主题；改的不是当前正在用的模式时只保存，不重设样式。"""
+        if name == self._names[dark] or name not in palettes.THEMES:
             return
-        self._name = name
-        app_settings.set_theme_name(name)
+        self._names[dark] = name
+        app_settings.set_theme_name(name, dark)
+        if dark != self._dark:
+            return
         with _busy_cursor():
             self.apply_to_app()
             # 重设样式表会把控件字体还原成 Qt 存的旧字体，切颜色主题也要按层级重设一遍。
@@ -577,7 +591,7 @@ class Theme(QObject):
         self._switch_dark(self._sync_scheme_hint())
 
     def _switch_dark(self, dark: bool) -> None:
-        """实际明暗变化时整套刷新，方式与切颜色主题相同。"""
+        """实际明暗变化时整套刷新，方式与切颜色主题相同；颜色主题同时换成该模式选定的，只重设一次样式。"""
         if dark == self._dark:
             return
         self._dark = dark

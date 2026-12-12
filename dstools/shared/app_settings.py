@@ -18,7 +18,8 @@ _KEY_STEAMCMD_PATH = "steamcmd_path"
 _KEY_STEAM_BACKEND = "steam_backend"
 _KEY_STEAMCMD_ACCOUNT = "steamcmd_account"
 _KEY_USAGE_SCENARIO_MIGRATED = "usage_scenario_migrated"
-_KEY_THEME_NAME = "theme_name"
+_KEY_THEME_NAME = "theme_name"  # 浅色模式的颜色主题（沿用旧键，老用户不用迁移）
+_KEY_THEME_NAME_DARK = "theme_name_dark"  # 深色模式的颜色主题，没设过时沿用浅色的
 _DEFAULT_THEME_NAME = "gray"
 _KEY_COLOR_SCHEME = "color_scheme"
 COLOR_SCHEMES = ("system", "light", "dark")  # 跟随系统 / 浅色 / 深色（菜单和设置窗口按这个顺序列出）
@@ -374,15 +375,17 @@ def set_steam_mods_path(path: Path | None) -> None:
     save_settings(data)
 
 
-def get_theme_name() -> str:
-    """返回主题名；合法性由主题模块统一校验。"""
-    return load_settings().get(_KEY_THEME_NAME, _DEFAULT_THEME_NAME)
-
-
-def set_theme_name(name: str) -> None:
-    """记住用户选定的界面主题名——下次启动时 gui/theme.py 据此初始化调色板。"""
+def get_theme_name(dark: bool = False) -> str:
+    """返回浅色或深色模式的颜色主题名（深色没设过时沿用浅色的）；合法性由主题模块统一校验。"""
     data = load_settings()
-    data[_KEY_THEME_NAME] = name
+    light = data.get(_KEY_THEME_NAME, _DEFAULT_THEME_NAME)
+    return data.get(_KEY_THEME_NAME_DARK, light) if dark else light
+
+
+def set_theme_name(name: str, dark: bool = False) -> None:
+    """记住浅色或深色模式选定的颜色主题，下次启动时 qt/theme.py 据此初始化调色板。"""
+    data = load_settings()
+    data[_KEY_THEME_NAME_DARK if dark else _KEY_THEME_NAME] = name
     save_settings(data)
 
 

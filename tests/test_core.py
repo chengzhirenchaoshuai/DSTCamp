@@ -1205,6 +1205,27 @@ def test_theme_set_theme():
             assert keys == base, f"{name}: 缺 {base - keys}，多 {keys - base}"
 
 
+def test_theme_per_scheme_color_theme():
+    """浅色、深色各记一个颜色主题：深色没设过时沿用浅色；改不在用的模式只保存；切深浅色时换成该模式的主题。"""
+
+    from dstools.qt.theme import Theme
+    from dstools.shared import app_settings, palettes
+
+    app_settings.set_theme_name("mint")
+    app_settings.set_color_scheme("light")
+    th = Theme()  # 不建 QApplication：只验证状态，不重设样式
+    assert th.name == "mint" and th.theme_name(True) == "mint"
+    th.set_theme_for(True, "twilight")
+    assert th.name == "mint" and app_settings.get_theme_name(True) == "twilight"
+    th.set_color_scheme("dark")
+    assert th.dark and th.name == "twilight"
+    assert th.palette["PRIMARY"] == palettes.DARK_THEMES["twilight"]["PRIMARY"]
+    th.set_theme("sky")  # 主题菜单：改的是当前模式
+    assert app_settings.get_theme_name(True) == "sky" and app_settings.get_theme_name(False) == "mint"
+    th.set_color_scheme("light")
+    assert th.name == "mint"
+
+
 def test_theme_palette_contrast():
     """各调色板的文字对底色对比度不低于 WCAG 4.5；深色版的主色块上文字（按钮、选中页签）不低于 3。
 
