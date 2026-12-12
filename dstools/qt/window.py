@@ -484,11 +484,12 @@ class ClusterBar(QWidget):
         self._cluster.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._cluster.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         # "创建服务器存档"作用于整个存档集合，放在全局存档选择器右侧；"打开位置"在其左侧，打开当前存档文件夹
-        self._open_location = QPushButton()
+        # 存档栏是各页签共用的工具栏，按钮一律次要样式，实心主按钮留给页面里当前该点的那一个
+        self._open_location = dialogs.style_button(QPushButton(), "secondary")
         self._open_location.clicked.connect(self._on_open_location)
-        self._create_save = QPushButton()
+        self._create_save = dialogs.style_button(QPushButton(), "secondary")
         self._create_save.clicked.connect(window.open_creation_wizard)
-        self._refresh = QPushButton()
+        self._refresh = dialogs.style_button(QPushButton(), "secondary")
         self._refresh.clicked.connect(window.refresh_all)
         row.addWidget(self._platform_label)
         row.addWidget(self._platform)
