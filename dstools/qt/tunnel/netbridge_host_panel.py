@@ -157,6 +157,10 @@ class HostPanel(QWidget):
         self.members.kick_requested.connect(self._kick)
         layout.addSpacing(2)
         layout.addWidget(self.members)
+        # 标题行按钮右边缘与成员卡片里「改名」对齐：不对齐时正好压在成员卡片右边框那条竖线上，
+        # 又贴近外框圆角，看起来挤
+        header.setContentsMargins(0, 0, self.members.layout().contentsMargins().right()
+                                  + self.members.host_row.layout().contentsMargins().right(), 0)
 
         # 「房间设置」弹窗的内容：先挂在面板下隐藏（没有父控件时设可见会闪独立小窗口），打开弹窗时移进去
         self.body = QWidget(self)
