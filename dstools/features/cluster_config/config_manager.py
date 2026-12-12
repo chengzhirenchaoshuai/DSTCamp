@@ -135,6 +135,22 @@ def get_cluster_option(config: ClusterConfig, section: str, key: str) -> Any:
 
 # ── 世界配置（server.ini） ───────────────────────────────────────────────
 
+def console_disabled(cluster_path: Path) -> bool:
+    """存档在 cluster.ini 里明确关了控制台（[MISC] console_enabled = false）。没写这一项时游戏按开启处理。
+
+    2026-12-12 离线专服实测：关闭时专服完全不执行从 stdin 发来的命令（没有回显，c_shutdown 也无效），
+    DSTCamp 的正常关服、在线人数查询、卡死探测、游戏内公告都依赖它。"""
+    value = load_cluster_config(Path(cluster_path)).misc.get("console_enabled")
+    return value is False or (isinstance(value, str) and value.strip().lower() == "false")
+
+
+def enable_console(cluster_path: Path) -> None:
+    """把存档的 console_enabled 改为 true（其它设置原样保留），下次开服生效。"""
+    config = load_cluster_config(Path(cluster_path))
+    set_cluster_option(config, "MISC", "console_enabled", True)
+    save_cluster_config(config, Path(cluster_path))
+
+
 def load_shard_config(path: Path) -> ShardConfig:
     """读取 server.ini（传文件路径或世界目录均可）。"""
     if path.is_dir():

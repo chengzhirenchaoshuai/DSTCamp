@@ -29,8 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from dstools.features.cluster_config.config_manager import (
-    ServerIniDamagedError, enable_sharding_for_launch, find_server_ini_problems, get_cluster_option,
-    get_shard_option, load_cluster_config, load_shard_config, set_server_port,
+    ServerIniDamagedError, console_disabled, enable_console, enable_sharding_for_launch, find_server_ini_problems,
+    get_cluster_option, get_shard_option, load_cluster_config, load_shard_config, set_server_port,
 )
 from dstools.features.local_service import luajit_injector, luajit_runtime, steam_client_updater, steamcmd_updater
 from dstools.features.local_service import network_check, save_integrity
@@ -81,7 +81,7 @@ from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
 from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.server.hang_monitor import HangMonitor
 from dstools.qt.server.update_watch import ModOutdatedWatcher
-from dstools.qt.widgets import Banner, Card, ToggleSwitch, VScrollArea
+from dstools.qt.widgets import Banner, Card, VScrollArea
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled,
     get_autostart_enabled, get_keep_awake_enabled, get_resume_shards, set_resume_shard, get_backup_auto_enabled, get_backup_interval_minutes,
@@ -1090,28 +1090,23 @@ class LocalServicePage(Page):
         btn_row.addStretch()
         layout.addLayout(btn_row)
 
+        # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
         auto_row = QHBoxLayout()
-        auto_label = QLabel(t("local.auto_restart_label"))
-        auto_label.setToolTip(t("local.auto_restart_tooltip"))
-        self._auto_restart_switch = ToggleSwitch()
-        self._auto_restart_switch.setToolTip(t("local.auto_restart_tooltip"))
-        self._auto_restart_switch.toggled.connect(self._on_auto_restart_toggled)
-        auto_row.addWidget(auto_label)
-        auto_row.addWidget(self._auto_restart_switch)
-        auto_row.addSpacing(16)
-        update_label = QLabel(t("local.update_restart_label"))
-        update_label.setToolTip(t("local.update_restart_tooltip"))
-        self._update_restart_switch = ToggleSwitch()
-        self._update_restart_switch.setToolTip(t("local.update_restart_tooltip"))
-        self._update_restart_switch.toggled.connect(self._on_update_restart_toggled)
-        auto_row.addWidget(update_label)
-        auto_row.addWidget(self._update_restart_switch)
-        auto_row.addStretch()
+        auto_row.setSpacing(8)
         self._unattended_btn = QPushButton(t("local.unattended_settings_btn"))
         self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
+        self._unattended_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._unattended_btn.clicked.connect(self._open_unattended_settings)
+        self._unattended_summary = QLabel()
+        self._unattended_summary.setProperty("muted", True)
+        self._unattended_summary.setFont(theme.font("FONT_SIZE_SM"))
         auto_row.addWidget(self._unattended_btn)
+        auto_row.addWidget(self._unattended_summary, 1)
         layout.addLayout(auto_row)
+        self._console_banner = Banner()
+        self._console_banner.set_clickable(True)
+        self._console_banner.clicked.connect(self._enable_console_for_current)
+        layout.addWidget(self._console_banner)
         self._auto_restart_banner = Banner()
         layout.addWidget(self._auto_restart_banner)
 
@@ -1199,6 +1194,7 @@ class LocalServicePage(Page):
         current = self.get_cluster()
         if current is not None and cluster is not None and str(current.path) == str(cluster.path):
             self._refresh_connect_labels()
+            self._refresh_console_banner(self.unattended_cluster())
 
     def on_cluster_changed(self, cluster=None) -> None:
         self.stale = False
@@ -1237,33 +1233,69 @@ class LocalServicePage(Page):
         self._update_start_lock_state(c)
         self._update_luajit_row(c)
         can_auto_restart = is_server and not is_wegame
-        self._auto_restart_switch.setEnabled(can_auto_restart)
-        self._auto_restart_switch.setChecked(can_auto_restart and get_auto_restart_enabled(str(c.path)))
-        # 有更新时自动重启只对 Steam 存档有意义（WeGame 不能从这里开服）
-        self._update_restart_switch.setEnabled(can_auto_restart)
-        self._update_restart_switch.setChecked(can_auto_restart and get_update_restart_enabled(str(c.path)))
+        self._refresh_unattended_summary()
+        self._refresh_console_banner(c if can_auto_restart else None)
         self._auto_restart_banner.set_text(self._auto_restart.banner_text(c) if can_auto_restart else "")
 
-    def _on_auto_restart_toggled(self, checked: bool) -> None:
-        cluster = self.get_cluster()
-        if not cluster:
-            return
+    # ── 无人值守开关（在设置窗口「无人值守」里改，按存档保存）──────────────
+    def unattended_cluster(self):
+        """能设置崩溃/更新自动重启的当前存档：选中的是能从这里开服的非 WeGame 存档，否则 None。"""
+        c = self.get_cluster()
+        if c is None or not _can_launch(c) or c.platform == Platform.WEGAME:
+            return None
+        return c
+
+    def set_auto_restart_for(self, cluster, checked: bool) -> None:
         set_auto_restart_enabled(str(cluster.path), checked)
         if not checked:
             self._auto_restart.cancel(cluster)
             self._auto_restart_banner.set_text("")
+        self._refresh_unattended_summary()
 
-    def _on_update_restart_toggled(self, checked: bool) -> None:
-        cluster = self.get_cluster()
-        if not cluster:
-            return
+    def set_update_restart_for(self, cluster, checked: bool) -> None:
         set_update_restart_enabled(str(cluster.path), checked)
         if not checked:
             self._auto_restart.updates.cancel(cluster)
+        self._refresh_unattended_summary()
+
+    def _refresh_unattended_summary(self) -> None:
+        c = self.unattended_cluster()
+        if c is None:
+            self._unattended_summary.setText("")
+            return
+
+        def state(enabled: bool) -> str:
+            return t("local.unattended_on") if enabled else t("local.unattended_off")
+
+        self._unattended_summary.setText(t(
+            "local.unattended_summary",
+            crash=state(get_auto_restart_enabled(str(c.path))),
+            update=state(get_update_restart_enabled(str(c.path)))))
 
     def _open_unattended_settings(self) -> None:
-        # 全局的无人值守选项在设置窗口的「开服」分类里
         self.window().show_settings_window("unattended")
+
+    # ── 控制台关闭提示 ──────────────────────────────────────────────────
+    def _refresh_console_banner(self, cluster) -> None:
+        """存档关了控制台（console_enabled = false）时提示：专服不执行 DSTCamp 发去的控制台命令（已实测），
+        正常关服、在线人数、卡死探测、更新重启公告都做不了；点横幅开启。"""
+        disabled = cluster is not None and console_disabled(cluster.path)
+        self._console_banner.set_text(t("local.console_disabled_banner") if disabled else "")
+
+    def _enable_console_for_current(self) -> None:
+        cluster = self.get_cluster()
+        if cluster is None or not console_disabled(cluster.path) or not self.ctx.confirm_unsaved(cluster):
+            return
+        try:
+            enable_console(cluster.path)
+        except (OSError, ValueError) as exc:
+            dialogs.show_error(self.window(), t("local.console_enable_title"),
+                                t("local.console_enable_failed", detail=f"{type(exc).__name__}: {exc}"))
+            return
+        self.ctx.cluster_config_saved.emit(cluster)
+        running = any(str(p.cluster_path) == str(cluster.path) for p in self.manager.running())
+        dialogs.show_toast(self.window(), t("local.console_enabled_restart") if running else t("dlg.save_ok"),
+                           near=self._console_banner)
 
     def _refresh_shard_rows(self, cluster) -> None:
         if cluster is None:

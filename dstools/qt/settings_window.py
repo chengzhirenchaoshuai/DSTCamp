@@ -1,8 +1,8 @@
 """统一的「设置」窗口：左侧分类，右侧该分类的设置项，改动立即生效（不设确定/取消）。
 
 分类：常规、外观、开服、无人值守、联机、存储与系统；客户端模式只有常规和外观。
-跟当前存档、当前页面绑定的设置（各存档的自动重启开关、内网穿透面板里的节点设置、SteamCMD 设置）
-留在原处，不放进这里。流程较复杂的项（开服场景、服务器存档目录、缓存目录、Defender 排除项）
+跟当前页面绑定的设置（内网穿透面板里的节点设置、SteamCMD 设置）留在原处，不放进这里；
+各存档的崩溃/更新自动重启开关放在「无人值守」顶部，作用于打开窗口时本地服务器页选中的存档。流程较复杂的项（开服场景、服务器存档目录、缓存目录、Defender 排除项）
 沿用原来的弹窗，这里放入口按钮和当前值；背景图、字体、无人值守、公网直连地址直接在页面里设置。
 """
 
@@ -477,7 +477,23 @@ class SettingsWindow(dialogs.Dialog):
         page.addWidget(card)
 
     def _fill_unattended(self, page: QVBoxLayout) -> None:
-        """崩溃/更新自动重启的全局选项；每个存档要不要自动重启在本地服务器页上设置。"""
+        """顶部是当前存档的崩溃/更新自动重启开关（按存档保存），下面是全局选项。"""
+        local = self._window.pages.get("local")
+        cluster = local.unattended_cluster() if local is not None else None
+        if cluster is None:
+            card, layout = section_card()
+            self._hint(layout, t("unattended.no_cluster"))
+        else:
+            card, layout = section_card(t("unattended.cluster_section", name=cluster.name))
+            key = str(cluster.path)
+            self._switch(layout, t("local.auto_restart_label"), t("local.auto_restart_tooltip"),
+                         app_settings.get_auto_restart_enabled(key),
+                         lambda checked: local.set_auto_restart_for(cluster, checked))
+            self._switch(layout, t("local.update_restart_label"), t("local.update_restart_tooltip"),
+                         app_settings.get_update_restart_enabled(key),
+                         lambda checked: local.set_update_restart_for(cluster, checked))
+        page.addWidget(card)
+
         card, layout = section_card(t("unattended.update_section"))
         low, high = app_settings.UPDATE_COUNTDOWN_MINUTES_RANGE
         self._number(layout, t("unattended.countdown_label"), t("unattended.countdown_hint", low=low, high=high),

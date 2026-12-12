@@ -102,8 +102,12 @@ CLUSTER_FIELD_INFO: dict[tuple[str, str], dict[str, tuple[str, str]]] = {
                "isn't recommended."),
     },
     ("MISC", "console_enabled"): {
-        "zh": ("启用控制台", "是否允许通过服务器终端执行 Lua 控制台指令。"),
-        "en": ("Console Enabled", "Whether Lua console commands can be executed from the server terminal."),
+        "zh": ("启用控制台", "是否允许通过服务器终端执行 Lua 控制台指令。DSTCamp 的正常关服、在线人数查询、"
+               "玩家管理、卡死探测和更新重启公告都靠它，关闭后这些功能都用不了，关服只能强制结束，请保持开启。"),
+        "en": ("Console Enabled", "Whether Lua console commands can be executed from the server terminal. "
+               "DSTCamp relies on it for graceful shutdown, player counts, player management, frozen-world "
+               "detection and update restart notices; with it off these stop working and servers can only be "
+               "killed, so keep it on."),
     },
     ("MISC", "max_snapshots"): {
         "zh": ("最大快照数", "每次存档时保留的历史存档快照数量上限，用于回档功能，默认 6。"),
