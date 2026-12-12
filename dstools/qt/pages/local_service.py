@@ -25,7 +25,7 @@ from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QProgressBar, QSizePolicy, QSplitter, QTextEdit, QVBoxLayout, QWidget,
+    QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from dstools.features.cluster_config.config_manager import (
@@ -1016,11 +1016,21 @@ class LocalServicePage(Page):
         root.addWidget(splitter, 1)
         # 左栏整体可纵向滚动兜底：窗口再矮也只出现滚动条，不会把各行压扁挤没
         splitter.addWidget(VScrollArea(self._build_left_panel()))
+        # 右侧：有控制台时是世界页签，没有时是一块淡色占位卡片。以前没有控制台时整块收起、左栏占满，
+        # 开服后控制台出现、左栏变窄，左栏内容跟着重排；现在左栏宽度开服前后一致
         self._console_tabs = ConsoleTabWidget()
-        splitter.addWidget(self._console_tabs)
+        self._console_placeholder = Card(radius=10, alpha=25, border=True)
+        placeholder_box = QVBoxLayout(self._console_placeholder)
+        placeholder_text = QLabel(t("local.console_area_placeholder"))
+        placeholder_text.setProperty("muted", True)
+        placeholder_text.setWordWrap(True)
+        placeholder_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder_box.addWidget(placeholder_text, 0, Qt.AlignmentFlag.AlignCenter)
+        self._console_stack = QStackedWidget()
+        self._console_stack.addWidget(self._console_placeholder)
+        self._console_stack.addWidget(self._console_tabs)
+        splitter.addWidget(self._console_stack)
         splitter.setSizes([320, 900])
-        # 默认隐藏空控制台；QSplitter 会自动收起隐藏子控件的宽度和手柄
-        self._console_tabs.setVisible(False)
 
         self._detect_install_dir()
         self._poll_timer = QTimer(self, interval=_POLL_MS)
@@ -1439,8 +1449,10 @@ class LocalServicePage(Page):
         self._console_tabs.add_console_tab(pane, shard_name)
 
     def _update_console_panel_visibility(self) -> None:
-        """没有任何控制台标签时收起右侧面板；启动第一个世界/切到有世界在跑的存档才展开。"""
-        self._console_tabs.setVisible(self._console_tabs.count() > 0)
+        """没有任何控制台标签时右侧显示占位卡片；启动第一个世界/切到有世界在跑的存档才换成控制台。"""
+        target = self._console_tabs if self._console_tabs.count() > 0 else self._console_placeholder
+        if self._console_stack.currentWidget() is not target:
+            self._console_stack.setCurrentWidget(target)
 
     # ── 安装目录/Steam 更新 ─────────────────────────────────────────────
     def _on_env_refreshed(self) -> None:
