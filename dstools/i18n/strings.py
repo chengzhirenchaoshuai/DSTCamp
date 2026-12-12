@@ -572,6 +572,9 @@ STRINGS = {
         "status.clusters": "服务器",
         "status.local_saves": "本地存档",
         "status.local_saves_hidden": "{count}（已隐藏）",
+        "status.ipv6": "IPv6",
+        "status.ipv6_yes": "有",
+        "status.ipv6_no": "无",
         # 环境信息页签
         "env.mods": "个Mod",
         "env.save_sessions": "个存档会话",
@@ -3206,6 +3209,9 @@ STRINGS = {
         "status.clusters": "Clusters",
         "status.local_saves": "Local Saves",
         "status.local_saves_hidden": "{count} (hidden)",
+        "status.ipv6": "IPv6",
+        "status.ipv6_yes": "Yes",
+        "status.ipv6_no": "No",
         # 环境信息页签
         "env.mods": "mods",
         "env.save_sessions": "save sessions",

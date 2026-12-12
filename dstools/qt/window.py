@@ -8,6 +8,7 @@ import ctypes
 import math
 import os
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -76,6 +77,8 @@ BASE_W, BASE_H = 1600, 900  # 默认尺寸（逻辑像素，Qt 自动按显示�
 MIN_W, MIN_H = 960, 540
 ASPECT = BASE_W / BASE_H
 START_FILL = 0.8  # 首次启动默认尺寸最多占工作区的比例（宽高各自计）；之后沿用上次关闭时的尺寸
+# 窗口重新激活时最多每隔这么久重读一次本机 IPv6（读网卡很快，只是避免来回切窗口时反复读）
+IPV6_RECHECK_SECONDS = 10
 MIN_VISIBLE = 100  # 窗口挪到桌面边缘时至少留这么多像素在屏幕里
 # 窗口低于这个高度时收窄各页签共用的固定区域；页面上下外边距常规/收窄值（各页签外层统一用 12）
 COMPACT_CHROME_H = 800
@@ -697,7 +700,12 @@ class MainWindow(QWidget):
         self._ornaments = WindowOrnaments(self, lambda: self._restore_geometry is not None,
                                           _ornaments_effective())
         self._build_tray()
+        # 状态栏的 IPv6 提示：None 表示还没读到；切换网络后窗口重新激活时重读，不用常驻定时器
+        self._ipv6: bool | None = None
+        self._ipv6_checked_at: float | None = None
+        self._ipv6_checking = False
         self._update_status()
+        self._refresh_ipv6()
 
     # ── 装配 ────────────────────────────────────────────────────────────
     def _build_pages(self) -> None:
@@ -1068,8 +1076,41 @@ class MainWindow(QWidget):
             self.pages["local"].launch_current_cluster()
 
     def _update_status(self) -> None:
-        # 客户端模式不涉及存档目录和账号，状态栏左侧留空（右侧照常显示更新提示）
-        self.status.setText("" if self.client_mode else self.ctx.status_text())
+        # 客户端模式不涉及存档目录和账号，左侧只显示 IPv6（右侧照常显示更新提示）
+        parts = [] if self.client_mode else [self.ctx.status_text()]
+        if self._ipv6 is not None:
+            colon = "：" if get_lang() == "zh" else ": "
+            parts.append(f"{t('status.ipv6')}{colon}{t('status.ipv6_yes' if self._ipv6 else 'status.ipv6_no')}")
+        self.status.setText("  |  ".join(parts))
+
+    def _refresh_ipv6(self) -> None:
+        """后台读本机能用于好友直连的稳定全局 IPv6（与好友直连同一套筛选），只显示有没有。
+        有地址不等于一定能直连：跨运营商时对方路由器仍可能拦入站。"""
+        now = time.monotonic()
+        if self._ipv6_checking or (self._ipv6_checked_at is not None
+                                   and now - self._ipv6_checked_at < IPV6_RECHECK_SECONDS):
+            return
+        self._ipv6_checking = True
+        self._ipv6_checked_at = now
+
+        def done(addresses) -> None:
+            self._ipv6_checking = False
+            found = bool(addresses)
+            if found != self._ipv6:
+                self._ipv6 = found
+                self._update_status()
+
+        def failed(_exc) -> None:
+            self._ipv6_checking = False
+
+        from dstools.features.netbridge import ipv6_addr
+        run_async(ipv6_addr.stable_ipv6, done, failed)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        # 切换网络（换 Wi-Fi、插拔网线）后回到窗口时重读
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._refresh_ipv6()
 
     def _on_theme_changed(self) -> None:
         self.tabbar.update()
