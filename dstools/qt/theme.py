@@ -610,6 +610,14 @@ class Theme(QObject):
             self.apply_to_app()
             self._refresh_explicit_fonts(self._font_size_level)
             self.changed.emit()
+            # 标题栏由系统立即重画，客户区要等回到事件循环才重画：标题栏若先换，会看到它先变、
+            # 窗口内容过一会儿才跟上。先把显示着的窗口同步重画完，再换标题栏，两者几乎同时变
+            app = QApplication.instance()
+            if app is not None:
+                for widget in app.topLevelWidgets():
+                    if widget.isVisible():
+                        widget.repaint()
+                _update_native_title_bars(app, dark)
 
     def _sync_scheme_hint(self) -> bool:
         """把用户的选择告诉 Qt（styleHints.colorScheme），返回应当用深色还是浅色。
@@ -738,7 +746,7 @@ class Theme(QObject):
             _patch_widget_set_font()
             # 样式表/样式之后再设一次：首次 setStyleSheet()/setStyle() 会把 QMenu 等字体重置为系统 9pt
             app.setFont(app_font)
-            _update_native_title_bars(app, self._dark)
+            # 已打开窗口的系统标题栏不在这里换（见 _switch_dark）：启动时还没有窗口，切颜色主题、字体时明暗不变
             self.restyle_finished.emit()
 
     def qss(self) -> str:
