@@ -75,9 +75,11 @@ def width_tier(min_width: int) -> str:
     return "lg"
 
 
-def style_button(button: QPushButton, variant: str) -> QPushButton:
-    """按钮外观：primary 主题色实心（默认）、secondary 浅色描边（取消类）、danger 红色（删除类）。"""
+def style_button(button: QPushButton, variant: str, risky: bool = False) -> QPushButton:
+    """按钮外观：primary 主题色实心（默认）、secondary 浅色描边（取消类、次要操作）、danger 红色（删除类）。
+    risky：secondary 按钮悬停时显出红色，用于卸载、回档这类平时不显眼、但点了有后果的操作。"""
     button.setProperty("variant", variant)
+    button.setProperty("risky", risky)
     button.style().unpolish(button)
     button.style().polish(button)
     return button

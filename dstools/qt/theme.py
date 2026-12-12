@@ -773,8 +773,11 @@ class Theme(QObject):
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
-            QPushButton[variant="secondary"]:disabled, QPushButton[variant="danger"]:disabled {{
-                background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
+            QPushButton[variant="danger"]:disabled {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
+            QPushButton[variant="secondary"]:disabled {{ background: transparent; color: {c['TEXT_MUTED']};
+                border: 1px solid {c['CARD_BORDER']}; }}
+            QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c['ERROR']};
+                border-color: {c['ERROR']}; }}
             QPushButton[flat="true"] {{ background: transparent; color: {c['TEXT']}; font-weight: normal;
                 border-radius: 5px; padding: 2px 8px; }}
             QPushButton[flat="true"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}

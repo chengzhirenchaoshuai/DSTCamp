@@ -286,9 +286,9 @@ class _ShardRow(QWidget):
         self.name_label.setFixedWidth(90)
         self.status_label = QLabel()
         self.status_label.setFixedWidth(70)
-        self.start_btn = QPushButton(t("local.start_btn"))
-        self.stop_btn = QPushButton(t("local.stop_btn"))
-        self.restart_btn = QPushButton(t("local.restart_btn"))
+        self.start_btn = dialogs.style_button(QPushButton(t("local.start_btn")), "secondary")
+        self.stop_btn = dialogs.style_button(QPushButton(t("local.stop_btn")), "secondary")
+        self.restart_btn = dialogs.style_button(QPushButton(t("local.restart_btn")), "secondary")
         # 与上方批量按钮统一字号
         for button in (self.start_btn, self.stop_btn, self.restart_btn):
             button.setFont(theme.font("FONT_SIZE_SM"))
@@ -596,7 +596,7 @@ class _SteamcmdSettingsDialog(dialogs.Dialog):
         self._path_edit = QLineEdit(str(steamcmd) if steamcmd else "")
         self._path_edit.setPlaceholderText(t("local.backend_steamcmd_placeholder"))
         self._path_edit.editingFinished.connect(self._adopt_cached_login)
-        self._browse_btn = QPushButton(t("local.backend_browse_btn"))
+        self._browse_btn = dialogs.style_button(QPushButton(t("local.backend_browse_btn")), "secondary")
         self._browse_btn.clicked.connect(self._browse)
         path_row.addWidget(self._path_edit, 1)
         path_row.addWidget(self._browse_btn)
@@ -607,7 +607,7 @@ class _SteamcmdSettingsDialog(dialogs.Dialog):
         self._account_combo = QComboBox()
         self._account_combo.activated.connect(
             lambda _index: self._set_account(self._account_combo.currentData() or ""))
-        self._login_btn = QPushButton(t("local.steamcmd_login_open_btn"))
+        self._login_btn = dialogs.style_button(QPushButton(t("local.steamcmd_login_open_btn")), "secondary")
         self._login_btn.clicked.connect(self._open_login)
         account_row.addWidget(QLabel(t("local.steamcmd_account_label")))
         account_row.addWidget(self._account_combo, 1)
@@ -989,7 +989,7 @@ class LocalServicePage(Page):
         layout.addWidget(QLabel(t("local.runtime_mode_label")))
         layout.addWidget(mode_label)
         layout.addStretch(1)
-        mode_btn = QPushButton(t("local.runtime_mode_btn"))
+        mode_btn = dialogs.style_button(QPushButton(t("local.runtime_mode_btn")), "secondary")
         mode_btn.setFont(theme.font("FONT_SIZE_SM"))
         mode_btn.clicked.connect(self._choose_runtime_mode)
         layout.addWidget(mode_btn)
@@ -1004,7 +1004,7 @@ class LocalServicePage(Page):
         layout.addWidget(QLabel(t("local.backend_label")))
         layout.addWidget(backend_label)
         layout.addStretch(1)
-        backend_btn = QPushButton(t("local.backend_btn"))
+        backend_btn = dialogs.style_button(QPushButton(t("local.backend_btn")), "secondary")
         backend_btn.setFont(theme.font("FONT_SIZE_SM"))
         backend_btn.clicked.connect(self._configure_steamcmd)
         layout.addWidget(backend_btn)
@@ -1025,9 +1025,9 @@ class LocalServicePage(Page):
         layout.addWidget(path_label)
         layout.addWidget(update_hint)
         layout.addStretch(1)
-        change_btn = QPushButton(t("local.install_change_btn"))
+        change_btn = dialogs.style_button(QPushButton(t("local.install_change_btn")), "secondary")
         change_btn.clicked.connect(self._change_install_dir)
-        update_btn = QPushButton(t("local.steam_update_btn"))
+        update_btn = dialogs.style_button(QPushButton(t("local.steam_update_btn")), "secondary")
         update_btn.clicked.connect(self._on_steam_update_clicked)
         for button in (change_btn, update_btn):
             button.setFont(theme.font("FONT_SIZE_SM"))
@@ -1043,12 +1043,12 @@ class LocalServicePage(Page):
         status_label = QLabel()
         status_label.setProperty("muted", True)
         layout.addWidget(status_label, 1)
-        help_btn = QPushButton(t("local.luajit_help_btn"))
+        help_btn = dialogs.style_button(QPushButton(t("local.luajit_help_btn")), "secondary")
         help_btn.clicked.connect(lambda: webbrowser.open(
             _LUAJIT_README_URLS.get(get_lang(), _LUAJIT_README_URLS["zh"])))
-        install_btn = QPushButton(t("local.luajit_install_btn"))
+        install_btn = dialogs.style_button(QPushButton(t("local.luajit_install_btn")), "secondary")
         install_btn.clicked.connect(self._on_luajit_install_clicked)
-        uninstall_btn = QPushButton(t("local.luajit_uninstall_btn"))
+        uninstall_btn = dialogs.style_button(QPushButton(t("local.luajit_uninstall_btn")), "secondary", risky=True)
         uninstall_btn.clicked.connect(self._on_luajit_uninstall_clicked)
         for button in (help_btn, install_btn, uninstall_btn):
             button.setFont(theme.font("FONT_SIZE_SM"))
@@ -1064,17 +1064,17 @@ class LocalServicePage(Page):
         layout.setContentsMargins(0, 0, 0, 0)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(3)
+        btn_row.setSpacing(6)
         self._start_all_btn = QPushButton(t("local.start_all_btn"))
-        self._stop_all_btn = QPushButton(t("local.stop_all_btn"))
-        self._restart_all_btn = QPushButton(t("local.restart_all_btn"))
-        self._logs_btn = QPushButton(t("local.get_logs_btn"))
+        self._stop_all_btn = dialogs.style_button(QPushButton(t("local.stop_all_btn")), "secondary")
+        self._restart_all_btn = dialogs.style_button(QPushButton(t("local.restart_all_btn")), "secondary")
+        self._logs_btn = dialogs.style_button(QPushButton(t("local.get_logs_btn")), "secondary")
         self._start_all_btn.clicked.connect(self._start_all)
         self._stop_all_btn.clicked.connect(self._stop_all)
         self._restart_all_btn.clicked.connect(self._restart_all)
         self._logs_btn.setToolTip(t("local.get_logs_tip"))
         self._logs_btn.clicked.connect(self._get_logs)
-        self._net_check_btn = QPushButton(t("local.net_check_btn"))
+        self._net_check_btn = dialogs.style_button(QPushButton(t("local.net_check_btn")), "secondary")
         self._net_check_btn.setToolTip(t("local.net_check_tip"))
         self._net_check_btn.clicked.connect(self._run_network_check)
         # 只调小字号（直角边框是全局默认）。QPushButton 默认横向策略会随窗口拉伸，需固定宽度
@@ -1093,7 +1093,7 @@ class LocalServicePage(Page):
         # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
         auto_row = QHBoxLayout()
         auto_row.setSpacing(8)
-        self._unattended_btn = QPushButton(t("local.unattended_settings_btn"))
+        self._unattended_btn = dialogs.style_button(QPushButton(t("local.unattended_settings_btn")), "secondary")
         self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
         self._unattended_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._unattended_btn.clicked.connect(self._open_unattended_settings)
@@ -1113,7 +1113,7 @@ class LocalServicePage(Page):
         # WeGame 世界不能从这里启动，选中 WeGame 存档时用检测面板代替世界列表下方内容。
         self._wegame_banner = Banner()
         self._wegame_banner.set_text(t("local.wegame_manual_start_hint"))
-        self._wegame_detect_btn = QPushButton(t("local.wegame_detect_btn"))
+        self._wegame_detect_btn = dialogs.style_button(QPushButton(t("local.wegame_detect_btn")), "secondary")
         self._wegame_detect_btn.setFont(theme.font("FONT_SIZE_SM"))
         self._wegame_detect_btn.clicked.connect(self._on_wegame_detect)
         self._wegame_detect_text = QTextEdit()
@@ -1205,6 +1205,7 @@ class LocalServicePage(Page):
         self._start_all_btn.setEnabled(is_server and not is_wegame)
         self._update_runtime_btns_state(c)
         self._update_stop_all_btn_state(c)
+        self._update_main_button_variants(c)
         self._update_restart_all_btn_state(c)
         self._update_logs_btn_state(c)
         if is_server:
@@ -4314,6 +4315,15 @@ class LocalServicePage(Page):
             return t("local.steamcmd_update_blocks_start")
         return ""
 
+    def _update_main_button_variants(self, cluster) -> None:
+        """每块只留一个实心主按钮：当前存档有世界在运行时是「全部停止」，否则是「全部启动」。"""
+        running = cluster is not None and any(str(p.cluster_path) == str(cluster.path)
+                                              for p in self.manager.running())
+        for button, primary in ((self._start_all_btn, not running), (self._stop_all_btn, running)):
+            variant = "primary" if primary else "secondary"
+            if button.property("variant") != variant:
+                dialogs.style_button(button, variant)
+
     def _update_stop_all_btn_state(self, cluster) -> None:
         if not cluster or not _can_launch(cluster):
             self._stop_all_btn.setEnabled(False)
@@ -4535,6 +4545,7 @@ class LocalServicePage(Page):
         self._update_start_lock_state(cluster)
         self._update_runtime_btns_state(cluster)
         self._update_stop_all_btn_state(cluster)
+        self._update_main_button_variants(cluster)
         self._update_restart_all_btn_state(cluster)
         self._update_logs_btn_state(cluster)
         self._update_luajit_row(cluster)

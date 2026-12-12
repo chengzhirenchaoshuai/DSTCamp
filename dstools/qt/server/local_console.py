@@ -588,10 +588,14 @@ class ConsolePane(QWidget):
         quick.addWidget(self.copy_log_btn)
         quick.addStretch()
         outer.addLayout(quick)
+        quick.setSpacing(6)
+        # 「发送」是这一块的主按钮；其余都是次要样式，回档、重置世界悬停时显出红色提醒有后果
         for button in (self.announce_btn, self.players_btn, self.pause_btn, self.rollback_btn, self.reset_world_btn,
                       self.save_btn, self.copy_log_btn):
             if button is not None:
                 button.setFont(theme.font("FONT_SIZE_SM"))
+                dialogs.style_button(button, "secondary",
+                                     risky=button in (self.rollback_btn, self.reset_world_btn))
 
         self.pump()
 
