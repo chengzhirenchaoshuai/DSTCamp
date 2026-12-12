@@ -23,7 +23,7 @@
 
 import time
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -519,6 +519,10 @@ class HostPanel(QWidget):
         if dialog is None or not dialog.isVisible():
             return
         center = dialog.frameGeometry().center()
+        # 说明文字在嵌套的子控件里：改了文字后布局更新要靠排队的 LayoutRequest 逐层往上传，不先处理掉，
+        # 下面算出的是上一次文字的高度（实测换长说明算出短的高），设下去比最小高度还小，
+        # Windows 拒绝并打出 QWindowsWindow::setGeometry: Unable to set geometry 警告
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         dialog.adjustSize()
         # adjustSize 按折行估的高度偏大：按实际宽度算换行后的高度（卡片说明文字是可换行标签）
         layout = dialog.layout()
