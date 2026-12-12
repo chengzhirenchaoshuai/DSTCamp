@@ -55,6 +55,8 @@ Users on 1.4.0 or later can update in place from the About dialog or the update 
 > **Nothing happens on double-click?** Windows may block files marked as downloaded from another computer: right-click the EXE → Properties → check "Unblock" at the bottom → OK, then double-click again. After one successful launch, the app clears this mark automatically.
 >
 > **"Smart App Control blocked an app that may be unsafe"?** This is Windows 11 Smart App Control, which blocks programs without a code signature. The dialog has no option to run anyway; "OK" only closes it. "Unblock" does not help here (the option is usually not even shown in Properties); the only way is to choose "Off" in "Windows Security → App & browser control → Smart App Control settings". Note the warning in the confirmation dialog: once turned off, it cannot be turned back on unless you reset this PC.
+>
+> **Creating a save fails with "The system cannot find the file specified", or the server reports "Cannot Write Save Folder"?** Windows Controlled Folder Access is most likely protecting your Documents folder and blocking DSTCamp or the server program. Click "Allow DSTCamp" / "Allow Server Program" in the error window to add it to the allowed list (requires administrator approval), or open "Windows Security → Virus & threat protection → Protection history", find "Protected folder access blocked" and choose "Allow on device". The allowed list records the program's full path, so allow it again after moving the EXE.
 
 To run from source (for development; a plain wheel does not include `icons/` and `tools/`):
 
