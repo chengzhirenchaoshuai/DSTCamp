@@ -264,31 +264,28 @@ class SettingsWindow(dialogs.Dialog):
         self._choice_buttons(layout, t("settings.color_scheme_label"),
                              [(key, t(f"theme.scheme_{key}")) for key in app_settings.COLOR_SCHEMES],
                              lambda: theme.color_scheme, theme.set_color_scheme)
-        # 浅色、深色模式各选一个颜色主题；改不在用的那个模式只保存，切到该模式时生效
-        for dark in (False, True):
-            layout.addSpacing(4)
-            self._choice_buttons(layout, t("settings.color_theme_dark" if dark else "settings.color_theme_light"),
-                                 [(name, t(f"theme.{name}")) for name in THEME_NAMES],
-                                 lambda d=dark: theme.theme_name(d),
-                                 lambda name, d=dark: theme.set_theme_for(d, name))
         page.addWidget(card)
+        for dark in (False, True):
+            self._fill_scheme(page, dark)
 
         card, layout = section_card()
         self._switch(layout, t("theme.ornaments"), t("settings.ornaments_hint"),
                      app_settings.get_window_ornaments_enabled(), self._set_ornaments)
         page.addWidget(card)
-        self._fill_background(page)
         self._fill_font(page)
 
-    def _fill_background(self, page: QVBoxLayout) -> None:
-        """背景图与颜色主题解耦，浅色、深色模式各一张、各自的不透明度；选图、清除、拖滑块都立刻生效。"""
-        card, layout = section_card(t("settings.custom_bg_label"))
+    def _fill_scheme(self, page: QVBoxLayout, dark: bool) -> None:
+        """浅色或深色模式一张卡片：颜色主题 + 背景图。改不在用的那个模式只保存，切到该模式时生效。"""
+        card, layout = section_card(t("settings.custom_bg_dark" if dark else "settings.custom_bg_light"))
+        self._choice_buttons(layout, t("settings.color_theme_label"),
+                             [(name, t(f"theme.{name}")) for name in THEME_NAMES],
+                             lambda: theme.theme_name(dark),
+                             lambda name: theme.set_theme_for(dark, name))
+        layout.addSpacing(6)
+        self._background_slot(layout, dark)
         if app_settings.get_lite_mode_enabled():
             # 轻量模式不加载背景图，这里照常可选，关掉轻量模式后才显示
             self._hint(layout, t("settings.custom_bg_lite_hint"))
-        for dark in (False, True):
-            layout.addSpacing(4)
-            self._background_slot(layout, dark)
         page.addWidget(card)
 
     def _background_slot(self, layout: QVBoxLayout, dark: bool) -> None:
@@ -301,8 +298,7 @@ class SettingsWindow(dialogs.Dialog):
         column = QVBoxLayout()
         column.setSpacing(6)
         title = QHBoxLayout()
-        title.addWidget(self.text_label(t("settings.custom_bg_dark" if dark else "settings.custom_bg_light"),
-                                        size_key="FONT_SIZE_BASE", wrap=False))
+        title.addWidget(self.text_label(t("settings.custom_bg_label"), size_key="FONT_SIZE_BASE", wrap=False))
         status = self.text_label("", muted=True, size_key="FONT_SIZE_SM")
         title.addWidget(status, 1)
         column.addLayout(title)
