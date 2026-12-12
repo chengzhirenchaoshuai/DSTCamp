@@ -770,10 +770,10 @@ class Theme(QObject):
                主按钮本身无边框，加 1px 边框时内边距少 1px，切换可用状态时尺寸不变 */
             QPushButton:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
                 border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
-            QPushButton[variant="secondary"] {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
-                border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
-            QPushButton[variant="secondary"]:hover {{ background: {_rgba(c['PRIMARY'], 120)}; }}
-            QPushButton[variant="secondary"]:pressed {{ background: {_rgba(c['PRIMARY'], 150)}; }}
+            QPushButton[variant="secondary"] {{ background: {_rgba(c['PRIMARY'], 105)}; color: {c['TEXT']};
+                border: 1px solid {_rgba(c['PRIMARY'], 210)}; padding: 5px 15px; font-weight: normal; }}
+            QPushButton[variant="secondary"]:hover {{ background: {_rgba(c['PRIMARY'], 155)}; }}
+            QPushButton[variant="secondary"]:pressed {{ background: {_rgba(c['PRIMARY'], 185)}; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
