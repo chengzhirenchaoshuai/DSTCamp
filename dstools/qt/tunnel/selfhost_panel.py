@@ -1021,13 +1021,15 @@ class SelfHostPanel(QWidget):
                 tcpdump_probe.close()
             result = self._check_host_firewall(cluster, progress)
             # 端到端：前面只能分段看云安全组/系统防火墙，frps → frpc → 饥荒这段（Token、端口冲突、frpc 没跑）只有它能发现
+            # 没在运行的世界必然没有回应，不再逐个等超时，合成一行说明
+            skipped = [name for name, _port in mappings if name not in running]
+            if skipped:
+                line = t("selfhost.conn_e2e_not_running", shards=t("local.players_shard_sep").join(skipped))
+                post_to_ui(lambda _a, ln=line: progress.append(ln))
             for shard_name, remote_port in mappings:
-                if connectivity.raknet_ping(host, remote_port):
-                    key = "selfhost.conn_e2e_ok"
-                elif shard_name in running:
-                    key = "selfhost.conn_e2e_fail"
-                else:
-                    key = "selfhost.conn_e2e_not_running"
+                if shard_name not in running:
+                    continue
+                key = "selfhost.conn_e2e_ok" if connectivity.raknet_ping(host, remote_port) else "selfhost.conn_e2e_fail"
                 post_to_ui(lambda _a, ln=t(key, shard=shard_name, port=remote_port): progress.append(ln))
             return result
 
