@@ -966,17 +966,24 @@ class LocalServicePage(Page):
         root.setContentsMargins(15, 13, 15, 13)
         root.setSpacing(6)
 
+        # 开服程序相关的几行收进一张淡色卡片，与下面的开服控制分开；按钮紧跟各自的数值
+        runtime_card = Card(radius=10, alpha=40, border=True)
+        runtime_box = QVBoxLayout(runtime_card)
+        runtime_box.setContentsMargins(12, 8, 12, 8)
+        runtime_box.setSpacing(4)
         self._backend_row, self._backend_label, self._backend_btn = self._build_backend_row()
-        root.addWidget(self._backend_row)
+        runtime_box.addWidget(self._backend_row)
         self._mode_row, self._mode_label, self._mode_btn = self._build_mode_row()
-        root.addWidget(self._mode_row)
+        runtime_box.addWidget(self._mode_row)
         (self._install_row, self._install_path_label, self._steam_update_hint,
          self._install_change_btn, self._steam_update_btn) = self._build_install_row()
-        root.addWidget(self._install_row)
+        runtime_box.addWidget(self._install_row)
 
         self._luajit_row, self._luajit_status_label, self._luajit_install_btn, self._luajit_uninstall_btn = \
             self._build_luajit_row()
-        root.addWidget(self._luajit_row)
+        runtime_box.addWidget(self._luajit_row)
+        root.addWidget(runtime_card)
+        root.addSpacing(4)
 
         self._local_banner = Banner()
         self._other_running_banner = Banner()
@@ -1015,11 +1022,12 @@ class LocalServicePage(Page):
         mode_label.setProperty("muted", True)
         layout.addWidget(QLabel(t("local.runtime_mode_label")))
         layout.addWidget(mode_label)
-        layout.addStretch(1)
         mode_btn = dialogs.style_button(QPushButton(t("local.runtime_mode_btn")), "secondary")
         mode_btn.setFont(theme.font("FONT_SIZE_SM"))
         mode_btn.clicked.connect(self._choose_runtime_mode)
+        layout.addSpacing(6)
         layout.addWidget(mode_btn)
+        layout.addStretch(1)
         return row, mode_label, mode_btn
 
     def _build_backend_row(self):
@@ -1030,11 +1038,12 @@ class LocalServicePage(Page):
         backend_label.setProperty("muted", True)
         layout.addWidget(QLabel(t("local.backend_label")))
         layout.addWidget(backend_label)
-        layout.addStretch(1)
         backend_btn = dialogs.style_button(QPushButton(t("local.backend_btn")), "secondary")
         backend_btn.setFont(theme.font("FONT_SIZE_SM"))
         backend_btn.clicked.connect(self._configure_steamcmd)
+        layout.addSpacing(6)
         layout.addWidget(backend_btn)
+        layout.addStretch(1)
         return row, backend_label, backend_btn
 
     def _build_install_row(self):
@@ -1051,7 +1060,7 @@ class LocalServicePage(Page):
         layout.addWidget(label)
         layout.addWidget(path_label)
         layout.addWidget(update_hint)
-        layout.addStretch(1)
+        layout.addSpacing(6)
         change_btn = dialogs.style_button(QPushButton(t("local.install_change_btn")), "secondary")
         change_btn.clicked.connect(self._change_install_dir)
         update_btn = dialogs.style_button(QPushButton(t("local.steam_update_btn")), "secondary")
@@ -1060,6 +1069,7 @@ class LocalServicePage(Page):
             button.setFont(theme.font("FONT_SIZE_SM"))
         layout.addWidget(change_btn)
         layout.addWidget(update_btn)
+        layout.addStretch(1)
         return row, path_label, update_hint, change_btn, update_btn
 
     def _build_luajit_row(self):
@@ -1069,7 +1079,8 @@ class LocalServicePage(Page):
         layout.addWidget(QLabel(t("local.luajit_state_label")))
         status_label = QLabel()
         status_label.setProperty("muted", True)
-        layout.addWidget(status_label, 1)
+        layout.addWidget(status_label)
+        layout.addSpacing(6)
         help_btn = dialogs.style_button(QPushButton(t("local.luajit_help_btn")), "secondary")
         help_btn.clicked.connect(lambda: webbrowser.open(
             _LUAJIT_README_URLS.get(get_lang(), _LUAJIT_README_URLS["zh"])))
@@ -1082,6 +1093,7 @@ class LocalServicePage(Page):
         layout.addWidget(help_btn)
         layout.addWidget(install_btn)
         layout.addWidget(uninstall_btn)
+        layout.addStretch(1)
         self._luajit_bin64_dir: Path | None = None
         return row, status_label, install_btn, uninstall_btn
 
