@@ -936,7 +936,7 @@ def test_external_connect_status_rejects_lan_only() -> None:
 
         # 穿透映射的异步结果首次回填时也要直接显示 LAN 限制，不能先短暂
         # 闪成“已就绪”，等下一次轮询才纠正。
-        service._connect_row = SimpleNamespace(isVisible=lambda: True)
+        service._connect_row = SimpleNamespace(isHidden=lambda: False)
         service._public_row.isHidden = lambda: False
         service._remote_hint = SimpleNamespace(setVisible=lambda *_args: None)
         service._nat_status_key = None

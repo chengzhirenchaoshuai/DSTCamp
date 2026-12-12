@@ -4201,7 +4201,9 @@ class LocalServicePage(Page):
     def _apply_public_result(self, codes, cluster_key, ip_available, proxy_suspected=False) -> None:
         self._public_pending_since = None
         cluster = self.get_cluster()
-        if cluster_key != (str(cluster.path) if cluster else None) or not self._connect_row.isVisible():
+        # 只在这一行被隐藏时丢弃；不能用 isVisible()：页面不在前台（如在穿透页签开映射）时它为假，
+        # 结果被丢掉而加载标记已清，超时也不再触发，回到主页一直显示「获取中」
+        if cluster_key != (str(cluster.path) if cluster else None) or self._connect_row.isHidden():
             return
         if not ip_available:
             self._connect_failed("public")
@@ -4299,8 +4301,8 @@ class LocalServicePage(Page):
     def _apply_nat_result(self, codes, cluster_key) -> None:
         self._nat_pending_since = None
         cluster = self.get_cluster()
-        if cluster_key != (str(cluster.path) if cluster else None) or not self._connect_row.isVisible():
-            return
+        if cluster_key != (str(cluster.path) if cluster else None) or self._connect_row.isHidden():
+            return  # 同 _apply_public_result，页面不在前台时也要填上
         mapped = codes is not None
         self._nat_retry_due = None
         self._nat_state = "ok" if mapped else "nomap"
