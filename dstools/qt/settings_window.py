@@ -8,7 +8,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
@@ -30,6 +30,7 @@ CATEGORIES = ("general", "appearance", "hosting", "unattended", "network", "syst
 CLIENT_CATEGORIES = ("general", "appearance")  # 客户端模式不开服，只留这两类
 _NAV_WIDTH = 150
 _WINDOW_HEIGHT = 640
+_WIDTH_SLACK = 40  # 默认宽度比内容所需最小宽度多出的余量
 
 
 class SettingsWindow(dialogs.Dialog):
@@ -58,7 +59,11 @@ class SettingsWindow(dialogs.Dialog):
         self.add_footer([], [close])
 
         self._build(category)
-        dialogs.fit_to_screen(self, dialogs.DIALOG_WIDTHS["lg"], _WINDOW_HEIGHT)
+        self._fit_content_width()
+        # 默认比放下内容的最小宽度再宽一点，右边不至于刚好贴着滚动条
+        dialogs.fit_to_screen(self, self.minimumWidth() + _WIDTH_SLACK, _WINDOW_HEIGHT)
+        # 换字体样式、字体大小后内容宽度会变；关窗口时断开（theme 是全局对象，窗口关了它还在）
+        theme.changed.connect(self._on_theme_changed)
 
     # ── 搭建 ────────────────────────────────────────────────────────────
     def _build(self, category: str) -> None:
@@ -93,17 +98,38 @@ class SettingsWindow(dialogs.Dialog):
     def _on_nav_changed(self, row: int) -> None:
         if row >= 0:
             self._stack.setCurrentIndex(row)
+            # 隐藏的分类页显示出来才按当前字号排版，之前量到的宽度可能偏小
+            self._on_theme_changed()
+
+    def _on_theme_changed(self) -> None:
+        # 排版要等事件循环处理完布局请求，延后再算；以本窗口为上下文，窗口先销毁时定时器随之作废
+        QTimer.singleShot(0, self, self._fit_content_width)
+
+    def _fit_content_width(self) -> None:
+        """窗口最小宽度跟着内容走（最宽的分类页放得下、不出横向滚动条），不超过屏幕工作区；
+        比最小宽度窄时撑开。字体大小、字体样式、语言变了内容宽度会变，要再调一次。"""
+        # 内容不在滚动区的布局里，内容字号变了不会让外层布局缓存的最小尺寸失效，要手动通知
+        for index in range(self._stack.count()):
+            self._stack.widget(index).updateGeometry()
+        self.layout().activate()
+        area = dialogs.screen_work_area(self)
+        need = min(max(dialogs.DIALOG_WIDTHS["lg"], self.minimumSizeHint().width()), area.width())
+        self.setMinimumWidth(need)
+        if self.width() < need:
+            self.resize(need, self.height())
 
     @staticmethod
     def _page(fill) -> QScrollArea:
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 6, 0)
+        # 右边留出与竖向滚动条的间隔，卡片边框不贴着滚动条
+        layout.setContentsMargins(0, 0, 10, 0)
         layout.setSpacing(10)
         fill(layout)
         layout.addStretch(1)
-        scroll = QScrollArea()
+        scroll = _PageScroll()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(content)
         # setWidget 会给内容开自动填充底色（系统窗口灰），关掉让对话框的主题底色透出来
         content.setAutoFillBackground(False)
@@ -198,6 +224,10 @@ class SettingsWindow(dialogs.Dialog):
 
     def done(self, result: int) -> None:
         self._flush()
+        try:
+            theme.changed.disconnect(self._on_theme_changed)
+        except (RuntimeError, TypeError):  # done() 可能被调用两次，第二次已经断开
+            pass
         super().done(result)
 
     def _number(self, layout: QVBoxLayout, label: str, hint: str, value: int, value_range: tuple[int, int],
@@ -555,6 +585,7 @@ class SettingsWindow(dialogs.Dialog):
         category = self._current_category()
         self._window.switch_language(lang)
         self._build(category)
+        self._on_theme_changed()  # 英文文案更长，按新内容重算宽度
 
     def _set_autostart(self, enabled: bool) -> bool:
         """写开机启动项；注册表写不进去时开关退回并说明原因。"""
@@ -569,6 +600,22 @@ class SettingsWindow(dialogs.Dialog):
         """轻量模式下点缀不显示，主窗口会弹提示并不保存，开关退回。"""
         self._window.set_ornaments_enabled(enabled)
         return app_settings.get_window_ornaments_enabled() == enabled
+
+
+class _PageScroll(QScrollArea):
+    """分类页的滚动区：最小宽度包含内容的最小宽度和竖向滚动条。
+
+    QScrollArea 默认的最小宽度很小，窗口一窄，内容（如一排七个主题按钮）就比可视区宽，
+    出现横向滚动条、卡片右边被竖向滚动条盖住；把内容宽度算进来，窗口就不会比内容窄。"""
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        content = self.widget()
+        if content is None:
+            return hint
+        width = (content.minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
+                 + 2 * self.frameWidth())
+        return QSize(max(hint.width(), width), hint.height())
 
 
 class _JumpSlider(QSlider):
