@@ -34,6 +34,9 @@ _KEY_CACHE_USE_EXE_DIR = "cache_use_exe_dir"
 _KEY_CACHE_DIR = "cache_dir"
 _KEY_CUSTOM_BG_FILENAME = "custom_bg_filename"
 _KEY_CUSTOM_BG_OPACITY = "custom_bg_opacity"
+# 深色模式单独的背景图与不透明度（浅色沿用上面两个旧键，老用户的设置不用迁移）
+_KEY_CUSTOM_BG_FILENAME_DARK = "custom_bg_filename_dark"
+_KEY_CUSTOM_BG_OPACITY_DARK = "custom_bg_opacity_dark"
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
@@ -593,17 +596,18 @@ def set_cache_dir_override(path: Path | None) -> None:
     save_settings(data)
 
 
-def get_custom_bg_filename() -> str | None:
-    """返回持久化背景图的文件名。"""
-    return load_settings().get(_KEY_CUSTOM_BG_FILENAME)
+def get_custom_bg_filename(dark: bool = False) -> str | None:
+    """返回浅色或深色模式持久化背景图的文件名（只看这一套，不回退）。"""
+    return load_settings().get(_KEY_CUSTOM_BG_FILENAME_DARK if dark else _KEY_CUSTOM_BG_FILENAME)
 
 
-def set_custom_bg_filename(name: str | None) -> None:
+def set_custom_bg_filename(name: str | None, dark: bool = False) -> None:
+    key = _KEY_CUSTOM_BG_FILENAME_DARK if dark else _KEY_CUSTOM_BG_FILENAME
     data = load_settings()
     if name:
-        data[_KEY_CUSTOM_BG_FILENAME] = name
+        data[key] = name
     else:
-        data.pop(_KEY_CUSTOM_BG_FILENAME, None)
+        data.pop(key, None)
     save_settings(data)
 
 
@@ -762,14 +766,17 @@ def set_lite_mode_prompted() -> None:
     save_settings(data)
 
 
-def get_custom_bg_opacity() -> float:
-    """背景图与主题背景色混合的不透明度（0 全是主题色，1 全是原图），默认 0.35。"""
-    return load_settings().get(_KEY_CUSTOM_BG_OPACITY, _DEFAULT_CUSTOM_BG_OPACITY)
-
-
-def set_custom_bg_opacity(value: float) -> None:
+def get_custom_bg_opacity(dark: bool = False) -> float:
+    """背景图与主题背景色混合的不透明度（0 全是主题色，1 全是原图），默认 0.35。
+    深色模式没单独调过时沿用浅色模式的值。"""
     data = load_settings()
-    data[_KEY_CUSTOM_BG_OPACITY] = value
+    light = data.get(_KEY_CUSTOM_BG_OPACITY, _DEFAULT_CUSTOM_BG_OPACITY)
+    return data.get(_KEY_CUSTOM_BG_OPACITY_DARK, light) if dark else light
+
+
+def set_custom_bg_opacity(value: float, dark: bool = False) -> None:
+    data = load_settings()
+    data[_KEY_CUSTOM_BG_OPACITY_DARK if dark else _KEY_CUSTOM_BG_OPACITY] = value
     save_settings(data)
 
 

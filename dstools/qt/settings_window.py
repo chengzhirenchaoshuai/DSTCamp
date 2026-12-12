@@ -266,68 +266,85 @@ class SettingsWindow(dialogs.Dialog):
         self._fill_font(page)
 
     def _fill_background(self, page: QVBoxLayout) -> None:
-        """背景图与颜色主题解耦：选图、清除、拖不透明度都立刻生效。"""
+        """背景图与颜色主题解耦，浅色、深色模式各一张、各自的不透明度；选图、清除、拖滑块都立刻生效。"""
         card, layout = section_card(t("settings.custom_bg_label"))
-        path = get_custom_bg_path()
-        status = self.text_label(path.name if path else t("settings.custom_bg_none"), size_key="FONT_SIZE_BASE")
-        layout.addWidget(status)
+        self._hint(layout, t("settings.custom_bg_scheme_hint"))
         if app_settings.get_lite_mode_enabled():
             # 轻量模式不加载背景图，这里照常可选，关掉轻量模式后才显示
             self._hint(layout, t("settings.custom_bg_lite_hint"))
+        for dark in (False, True):
+            layout.addSpacing(4)
+            self._background_slot(layout, dark)
+        page.addWidget(card)
+
+    def _background_slot(self, layout: QVBoxLayout, dark: bool) -> None:
+        """一套背景图（浅色或深色模式）：名称与当前图片、选择/清除按钮、不透明度滑块。"""
+        title = QHBoxLayout()
+        title.addWidget(self.text_label(t("settings.custom_bg_dark" if dark else "settings.custom_bg_light"),
+                                        size_key="FONT_SIZE_BASE", wrap=False))
+        status = self.text_label("", muted=True, size_key="FONT_SIZE_SM")
+        title.addWidget(status, 1)
+        layout.addLayout(title)
+
+        def show_status() -> None:
+            path = get_custom_bg_path(dark)
+            if path is not None:
+                status.setText(path.name)
+            elif dark and get_custom_bg_path(False) is not None:
+                status.setText(t("settings.custom_bg_dark_fallback"))
+            else:
+                status.setText(t("settings.custom_bg_none"))
 
         def choose() -> None:
             path_str, _ = QFileDialog.getOpenFileName(
                 self, t("settings.custom_bg_choose"), "",
                 f"{t('settings.custom_bg_filetypes')} (*.png *.jpg *.jpeg *.bmp *.gif)")
             if path_str:
-                set_custom_bg_image(Path(path_str))
-                status.setText(Path(path_str).name)
-                self._reload_background()
+                set_custom_bg_image(Path(path_str), dark)
+                self._background_changed()
 
         def clear() -> None:
-            clear_custom_bg_image()
-            status.setText(t("settings.custom_bg_none"))
-            self._reload_background()
+            clear_custom_bg_image(dark)
+            self._background_changed()
 
-        buttons = QHBoxLayout()
+        self._value_refreshers.append(show_status)  # 浅色那张变了，深色"沿用"的说明也要跟着变
+        show_status()
+
+        row = QHBoxLayout()
         choose_btn = QPushButton(t("settings.custom_bg_choose"))
         choose_btn.setAutoDefault(False)
         choose_btn.clicked.connect(choose)
         clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
         clear_btn.setAutoDefault(False)
         clear_btn.clicked.connect(clear)
-        buttons.addWidget(choose_btn)
-        buttons.addWidget(clear_btn)
-        buttons.addStretch()
-        layout.addLayout(buttons)
-
-        opacity_row = QHBoxLayout()
-        opacity_row.addWidget(self.text_label(t("settings.custom_bg_opacity_label"), size_key="FONT_SIZE_BASE",
-                                              wrap=False))
+        row.addWidget(choose_btn)
+        row.addWidget(clear_btn)
+        row.addSpacing(12)
+        row.addWidget(self.text_label(t("settings.custom_bg_opacity_label"), size_key="FONT_SIZE_SM", wrap=False))
         slider = _JumpSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, 100)
-        slider.setValue(round(app_settings.get_custom_bg_opacity() * 100))
-        slider.setFixedWidth(200)
+        slider.setValue(round(app_settings.get_custom_bg_opacity(dark) * 100))
+        slider.setFixedWidth(160)
 
         def save_opacity() -> None:
-            app_settings.set_custom_bg_opacity(slider.value() / 100)
+            app_settings.set_custom_bg_opacity(slider.value() / 100, dark)
 
         def opacity_changed(value: int) -> None:
-            # 绘制时现读 opacity，无需节流；松开滑块时再持久化
-            self._window.background.opacity = value / 100
-            self._window.text_halo.refresh()  # 拉到 0 时卸掉文字描边，跨过明暗临界点时整窗换深浅字
-            self._window.update()
+            if theme.dark == dark:  # 只有正在显示的这一套才实时预览；绘制时现读 opacity，无需节流
+                self._window.background.opacity = value / 100
+                self._window.text_halo.refresh()  # 拉到 0 时卸掉文字描边，跨过明暗临界点时整窗换深浅字
+                self._window.update()
             if not slider.isSliderDown():  # 点击、键盘直接改值时立即持久化，拖动中等松开
                 save_opacity()
 
         slider.valueChanged.connect(opacity_changed)
         slider.sliderReleased.connect(save_opacity)
-        opacity_row.addWidget(slider)
-        opacity_row.addStretch()
-        layout.addLayout(opacity_row)
-        page.addWidget(card)
+        row.addWidget(slider)
+        row.addStretch()
+        layout.addLayout(row)
 
-    def _reload_background(self) -> None:
+    def _background_changed(self) -> None:
+        self._refresh_values()
         self._window.background.reload()
         self._window.text_halo.refresh()
         self._window.update()

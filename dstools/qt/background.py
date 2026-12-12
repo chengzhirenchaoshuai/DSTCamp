@@ -1,6 +1,7 @@
 """自定义背景图：主窗口 paintEvent 整窗只画一次（底色 + 居中裁剪填满的图片按不透明度叠加），子控件透明透出。
 
-缩放过程中用快速变换，停顿后再用平滑变换重画。
+缩放过程中用快速变换，停顿后再用平滑变换重画。浅色、深色模式各用自己的背景图和不透明度，
+切换深浅色时重新加载（深色模式没设背景图时用浅色模式的那张）。
 """
 
 from PySide6.QtCore import QRectF, Qt
@@ -8,7 +9,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap
 
 from dstools.qt.theme import theme
 
-from dstools.shared.custom_background import get_custom_bg_path
+from dstools.shared.custom_background import effective_bg_path
 from dstools.shared.app_settings import get_custom_bg_opacity, get_lite_mode_enabled
 
 _MAX_WIDTH = 2560  # 超大图只在加载时缩小一次，绘制时不再处理
@@ -21,11 +22,20 @@ class Background:
         self._mean: QColor | None = None
         self._scaled: QPixmap | None = None  # 按窗口物理像素平滑缩放好的图，重绘只需贴图
         self.opacity = 0.0
+        self._dark = theme.dark
         self.reload()
+        # 要先于文字描边（TextHaloManager 同样连 theme.changed）重新加载：描边按整窗背景明暗判断，
+        # 主窗口先建背景再建描边管理器，按连接顺序先调这里
+        theme.changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self) -> None:
+        if theme.dark != self._dark:
+            self.reload()
 
     def reload(self) -> None:
-        path = get_custom_bg_path()
-        self.opacity = float(get_custom_bg_opacity())
+        self._dark = theme.dark
+        path = effective_bg_path(self._dark)
+        self.opacity = float(get_custom_bg_opacity(self._dark))
         self.pixmap = self._mean = self._scaled = None
         # 轻量模式不加载背景图：整窗贴图和文字描边在远程桌面、无显卡的云服务器上重绘很慢，大图也常驻内存
         if path is None or get_lite_mode_enabled():

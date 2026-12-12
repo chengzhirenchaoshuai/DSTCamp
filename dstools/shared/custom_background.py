@@ -1,4 +1,7 @@
-"""自定义界面背景图：把用户选的图片拷进数据目录并记录文件名（裁剪、混合由 qt/background.py 负责）。"""
+"""自定义界面背景图：把用户选的图片拷进数据目录并记录文件名（裁剪、混合由 qt/background.py 负责）。
+
+浅色、深色模式各有一张（dark 参数区分）；深色模式没设时显示浅色模式的那张（见 effective_bg_path）。
+"""
 
 import shutil
 from pathlib import Path
@@ -13,37 +16,47 @@ def _data_dir() -> Path:
     return data_dir(_DATA_NAME, legacy_cache_name=_DATA_NAME)
 
 
-def get_custom_bg_path() -> Path | None:
-    """返回已保存的背景图路径；未设置或文件已被删除时返回 None。"""
-    name = get_custom_bg_filename()
+def _stem(dark: bool) -> str:
+    # 浅色沿用旧文件名 custom_bg.*，老用户已选的背景图不用迁移
+    return "custom_bg_dark" if dark else "custom_bg"
+
+
+def get_custom_bg_path(dark: bool = False) -> Path | None:
+    """返回浅色或深色模式已保存的背景图路径（只看这一套）；未设置或文件已被删除时返回 None。"""
+    name = get_custom_bg_filename(dark)
     if not name:
         return None
     path = _data_dir() / name
     return path if path.exists() else None
 
 
-def set_custom_bg_image(source: Path) -> Path:
-    """复制一份到数据目录（保留扩展名）并覆盖旧图，原图移动或删除不影响已选背景。"""
-    _clear_saved_file()
+def effective_bg_path(dark: bool) -> Path | None:
+    """当前模式实际显示的背景图：深色模式没设时用浅色模式的。"""
+    return (get_custom_bg_path(True) if dark else None) or get_custom_bg_path(False)
+
+
+def set_custom_bg_image(source: Path, dark: bool = False) -> Path:
+    """复制一份到数据目录（保留扩展名）并覆盖这一套的旧图，原图移动或删除不影响已选背景。"""
+    _clear_saved_file(dark)
     d = _data_dir()
     d.mkdir(parents=True, exist_ok=True)
-    dest = d / f"custom_bg{source.suffix.lower()}"
+    dest = d / f"{_stem(dark)}{source.suffix.lower()}"
     shutil.copyfile(source, dest)
-    set_custom_bg_filename(dest.name)
+    set_custom_bg_filename(dest.name, dark)
     return dest
 
 
-def clear_custom_bg_image() -> None:
-    """删除背景图文件并清空设置。"""
-    _clear_saved_file()
-    set_custom_bg_filename(None)
+def clear_custom_bg_image(dark: bool = False) -> None:
+    """删除这一套的背景图文件并清空设置。"""
+    _clear_saved_file(dark)
+    set_custom_bg_filename(None, dark)
 
 
-def _clear_saved_file() -> None:
+def _clear_saved_file(dark: bool) -> None:
     d = _data_dir()
     if not d.exists():
         return
-    for f in d.glob("custom_bg.*"):  # 只删本模块写入的背景图
+    for f in d.glob(f"{_stem(dark)}.*"):  # 只删本模块写入的这一套背景图（custom_bg.* 匹配不到 custom_bg_dark.*）
         try:
             f.unlink()
         except OSError:
