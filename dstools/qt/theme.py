@@ -766,7 +766,10 @@ class Theme(QObject):
                 padding: 6px 16px; font-weight: {fw_bold}; }}
             QPushButton:hover {{ background: {c['PRIMARY_DARK']}; }}
             QPushButton:pressed {{ background: {c['PRIMARY_DARK']}; }}
-            QPushButton:disabled {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
+            /* 不可用一律空心淡色（主按钮、次要、危险都一样），"有底色＝能点"在整个程序成立；
+               主按钮本身无边框，加 1px 边框时内边距少 1px，切换可用状态时尺寸不变 */
+            QPushButton:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
+                border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
             QPushButton[variant="secondary"] {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
                 border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
             QPushButton[variant="secondary"]:hover {{ background: {_rgba(c['PRIMARY'], 120)}; }}
@@ -774,14 +777,16 @@ class Theme(QObject):
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
-            QPushButton[variant="danger"]:disabled {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
             /* 能不能点要一眼分清：可点的次要按钮有淡主题色底和主题色描边，不可点的没有底色、文字和描边都淡到一半 */
-            QPushButton[variant="secondary"]:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
-                border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; }}
+            QPushButton[variant="danger"]:disabled, QPushButton[variant="secondary"]:disabled {{
+                background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
+                border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
             QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c['ERROR']};
                 border-color: {c['ERROR']}; }}
             QPushButton[flat="true"] {{ background: transparent; color: {c['TEXT']}; font-weight: normal;
-                border-radius: 5px; padding: 2px 8px; }}
+                border: none; border-radius: 5px; padding: 2px 8px; }}
+            QPushButton[flat="true"]:disabled, QPushButton[link="true"]:disabled {{ border: none;
+                color: {_rgba(c['TEXT_MUTED'], 120)}; }}
             QPushButton[flat="true"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
             QPushButton[flat="true"]::menu-indicator {{ width: 0px; image: none; }}
             /* 链接式入口（无人值守状态条、高级选项折叠）：没有底色和左右内边距，文字与上下内容左对齐，悬停变强调色 */
