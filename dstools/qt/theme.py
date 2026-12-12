@@ -713,6 +713,7 @@ class Theme(QObject):
             _patch_widget_set_font()
             # 样式表/样式之后再设一次：首次 setStyleSheet()/setStyle() 会把 QMenu 等字体重置为系统 9pt
             app.setFont(app_font)
+            _update_native_title_bars(app, self._dark)
             self.restyle_finished.emit()
 
     def qss(self) -> str:
@@ -898,6 +899,39 @@ def _apply_app_style(app: QApplication, dark: bool) -> None:
             base = QStyleFactory.create(_NATIVE_STYLE_NAME) or QStyleFactory.create("windowsvista")
         app.setStyle(_tooltip_style_class()(base))
         _STYLE_IS_DARK = dark
+
+
+def _update_native_title_bars(app: QApplication, dark: bool) -> None:
+    """已打开的系统边框窗口（设置窗口等对话框）的标题栏跟着换深浅色。
+
+    Qt 只在窗口创建时按 colorScheme 决定标题栏深浅，之后切换不会更新已有窗口（已实测：深色下打开的
+    对话框切到浅色后标题栏仍是黑的）。用 DWM 属性 20（Win10 2004 起；更早的版本是 19）逐个改，再让系统
+    重画非客户区。无边框窗口（主窗口、创建向导）自绘标题栏，跳过；还没创建
+    原生句柄的窗口跳过（不为它们提前创建句柄），它们显示时 Qt 会按当前 colorScheme 处理。"""
+    import sys
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    dwmapi, user32 = ctypes.windll.dwmapi, ctypes.windll.user32
+    value = ctypes.c_int(1 if dark else 0)
+    flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+    for widget in app.topLevelWidgets():
+        if (not widget.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+                or widget.windowFlags() & Qt.WindowType.FramelessWindowHint
+                or not widget.isWindow()):
+            continue
+        hwnd = wintypes.HWND(int(widget.winId()))
+        for attribute in (20, 19):
+            if dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                break
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, flags)
+        # Win10 上改了属性、发了 FRAMECHANGED 标题栏仍不重画（已实测），要等激活状态变化；
+        # 来回发一次 WM_NCACTIVATE 逼它重画，最后停在窗口原来的激活状态
+        active = widget.isActiveWindow()
+        user32.SendMessageW(hwnd, 0x0086, int(not active), 0)
+        user32.SendMessageW(hwnd, 0x0086, int(active), 0)
 
 
 def _apply_tooltip_palette() -> None:
