@@ -642,6 +642,9 @@ class MainWindow(QWidget):
         self.cluster_bar = ClusterBar(ctx, self)
         self.stack = QStackedWidget()
         self.status = QLabel()
+        # 底部状态栏是辅助信息：小一号、淡色，不与正文抢
+        self.status.setProperty("muted", True)
+        self.status.setFont(theme.font("FONT_SIZE_SM"))
         self._update_notice = QLabel("")
         self._update_notice.linkActivated.connect(self._open_update_notice)
         self._update_release = None

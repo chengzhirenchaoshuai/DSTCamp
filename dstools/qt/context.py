@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, Signal
 from dstools.features.local_service.dedicated_server import ServerManager, ServerStatus
 from dstools.features.local_service.steam_backend import SteamBackend, get_backend
 from dstools.features.mod.catalog import ModCatalogStore
-from dstools.i18n import t
+from dstools.i18n import get_lang, t
 from dstools.models import Account, Cluster, Platform, SaveSource
 from dstools.shared.app_settings import (
     get_last_cluster_path, get_last_platform, get_hide_local_saves, get_lobby_accel_enabled,
@@ -227,8 +227,9 @@ class AppContext(QObject):
         local = sum(1 for c in clusters if c.source == SaveSource.LOCAL)
         local_text = t("status.local_saves_hidden", count=local) if get_hide_local_saves() else str(local)
         klei = str(klei_root) if klei_root else t("env.not_found")
+        colon = "：" if get_lang() == "zh" else ": "  # 与界面其它标签一致，中文用全角
         if self.steamcmd_only():
             # 没有游戏客户端：不显示游戏账号和本地存档数
-            return f"{t('status.klei')}: {klei}  |  {t('status.clusters')}: {servers}"
-        return (f"{t('status.klei')}: {klei}  |  {t('status.user')}: {user_id or '?'}"
-                f"  |  {t('status.clusters')}: {servers}  |  {t('status.local_saves')}: {local_text}")
+            return f"{t('status.klei')}{colon}{klei}  |  {t('status.clusters')}{colon}{servers}"
+        return (f"{t('status.klei')}{colon}{klei}  |  {t('status.user')}{colon}{user_id or '?'}"
+                f"  |  {t('status.clusters')}{colon}{servers}  |  {t('status.local_saves')}{colon}{local_text}")

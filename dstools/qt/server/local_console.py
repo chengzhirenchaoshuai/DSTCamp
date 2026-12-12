@@ -551,6 +551,8 @@ class ConsolePane(QWidget):
         self.send_btn.setFont(theme.font("FONT_SIZE_SM"))
         self.send_btn.clicked.connect(self._send)
         bottom.addWidget(self.status_label)
+        # 状态已在页签圆点和左栏世界行显示，这里不再重复（控件保留，其它代码照常更新它）
+        self.status_label.hide()
         bottom.addWidget(self.cmd_edit, 1)
         bottom.addWidget(self.send_btn)
         outer.addLayout(bottom)

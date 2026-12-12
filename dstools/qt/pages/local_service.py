@@ -989,7 +989,8 @@ class LocalServicePage(Page):
         root.setSpacing(6)
 
         # 开服程序相关的几行收进一张淡色卡片，与下面的开服控制分开；按钮紧跟各自的数值
-        runtime_card = Card(radius=10, alpha=40, border=True)
+        # 只留淡底色、不画描边：外层页面已有一圈边框，再套描边就是框套框
+        runtime_card = Card(radius=10, alpha=40, border=False)
         runtime_box = QVBoxLayout(runtime_card)
         runtime_box.setContentsMargins(12, 8, 12, 8)
         runtime_box.setSpacing(4)
