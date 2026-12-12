@@ -1141,12 +1141,14 @@ class LocalServicePage(Page):
         # 横向 Fixed、宽度取 sizeHint：随字号自适应，不随窗口拉伸（写死宽度在大字号下会溢出）
         for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._net_check_btn):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        # 左边是控制服务器的启停按钮，右边是工具（获取日志、网络体检），中间留空分开两组
+        # 启停按钮在前，工具（获取日志、网络体检）紧随其后、隔一段空隙分组；不靠右对齐，
+        # 否则开服后控制台出现、左栏变窄时工具按钮会跟着跳位置
         for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn):
             btn_row.addWidget(button)
-        btn_row.addStretch()
+        btn_row.addSpacing(16)
         for button in (self._logs_btn, self._net_check_btn):
             btn_row.addWidget(button)
+        btn_row.addStretch()
         layout.addLayout(btn_row)
 
         # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
@@ -1199,7 +1201,7 @@ class LocalServicePage(Page):
 
         self._connect_row = QWidget()
         connect_layout = QVBoxLayout(self._connect_row)
-        connect_layout.setContentsMargins(0, 8, 0, 0)
+        connect_layout.setContentsMargins(0, 4, 0, 0)
         self._lan_row = _ConnectRow(t("local.lan_connect_label"), t("local.lan_connect_hint"), self._copy_lan_connect)
         self._public_row = _ConnectRow(t("local.public_connect_label"), t("local.public_connect_hint"), self._copy_public_connect)
         self._nat_row = _ConnectRow(t("local.nat_connect_label"), t("local.nat_connect_hint"), self._copy_nat_connect)
@@ -1212,9 +1214,6 @@ class LocalServicePage(Page):
         self._remote_hint.setWordWrap(True)
         self._remote_hint.setVisible(False)
         connect_layout.addWidget(self._remote_hint)
-        layout.addWidget(self._connect_row)
-        self._connect_row.setVisible(False)
-
         # 不常用的额外启动参数收进「高级选项」；已经填了参数时默认展开，免得忘了它在生效
         self._advanced_btn = QPushButton()
         self._advanced_btn.setFlat(True)
@@ -1232,6 +1231,9 @@ class LocalServicePage(Page):
         layout.addWidget(self._extra_box)
         layout.addStretch()
         self._set_advanced_open(bool(self._extra_args_edit.text().strip()))
+        # 连接信息固定在左栏最下方（用户习惯的位置）
+        layout.addWidget(self._connect_row)
+        self._connect_row.setVisible(False)
         # 在「好友直连」页签开关房间后，回来时穿透行和提示要跟着变
         self.ctx.netbridge_host.changed.connect(self._on_netbridge_changed)
         # 切字号后重算三行列宽，避免大/特大字号下直连代码文字被固定宽度裁剪。
