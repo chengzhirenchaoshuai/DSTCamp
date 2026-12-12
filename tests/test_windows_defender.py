@@ -332,5 +332,29 @@ def test_change_uses_encoded_paths_and_reports_uac_cancellation() -> None:
     assert defender.change_defender_exclusion([], enabled=True).success is True
 
 
+def test_allow_controlled_folder_apps_ignores_only_missing_files() -> None:
+    # 真实 PowerShell 跑生成的脚本，Add-MpPreference 换成桩，不碰真实 Defender：
+    # 已存在的程序没加上算失败并带回中文原因；还没改名出来的 DSTCamp.exe 加不上不算失败
+    def with_stub(stub):
+        return lambda script: defender._run_powershell(stub + script)
+
+    ok_stub = "function Add-MpPreference { param($ControlledFolderAccessAllowedApplications, $ErrorAction) }\n"
+    throws_stub = ("function Add-MpPreference { param($ControlledFolderAccessAllowedApplications, $ErrorAction)"
+                   " throw '策略禁止修改' }\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        existing = Path(tmp) / "DSTCamp-2.2.0.exe"
+        existing.touch()
+        missing = Path(tmp) / "DSTCamp.exe"
+        with patch.object(defender, "_run_elevated_powershell", with_stub(ok_stub)):
+            assert defender.allow_controlled_folder_apps([existing, missing]).success is True
+        with patch.object(defender, "_run_elevated_powershell", with_stub(throws_stub)):
+            assert defender.allow_controlled_folder_apps([missing]).success is True
+            result = defender.allow_controlled_folder_apps([existing, missing])
+        assert result.success is False and "策略禁止修改" in result.detail and "DSTCamp.exe:" not in result.detail
+    with patch.object(defender, "_run_elevated_powershell", return_value=_completed(returncode=1223)):
+        result = defender.allow_controlled_folder_apps([Path("C:/DSTCamp/DSTCamp.exe")])
+    assert result.success is False and result.cancelled is True
+
+
 if __name__ == "__main__":
     run(globals())

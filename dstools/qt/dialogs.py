@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from dstools.features.local_service.backup_manager import get_backup_summary, is_kept_backup
 from dstools.i18n import t
 from dstools.qt.theme import theme
-from dstools.shared import folder_access
+from dstools.shared import folder_access, windows_defender
 from dstools.qt.threads import run_async
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared.app_settings import (
@@ -252,13 +252,36 @@ def show_error(parent, title: str, text: str, min_width: int = 0, exc: BaseExcep
         MessageDialog(parent, "error", title, text, _ok_buttons(), default=True,
                       size=width_tier(min_width)).ask()
         return
-    buttons = [(t("diag.save_dir_blocked.open_security_btn"), "open", "secondary"),
-               (t("dlg.confirm_btn"), True, "primary")]
+    allow_paths = windows_defender.dstcamp_executables()  # 源码运行时没有，不给一键允许
+    buttons = [(t("diag.save_dir_blocked.open_security_btn"), "open", "secondary")]
+    if allow_paths:
+        buttons.append((t("folder_access.allow_dstcamp_btn"), "allow", "primary"))
+    buttons.append((t("dlg.confirm_btn"), True, "secondary" if allow_paths else "primary"))
     text = t("folder_access.blocked_hint", detail=text)
-    if MessageDialog(parent, "error", title, text, buttons, default=True,
-                     size=width_tier(max(min_width, DIALOG_WIDTHS["md"]))).ask() == "open":
-        if not folder_access.open_ransomware_protection():
-            show_warning(parent, title, t("diag.save_dir_blocked.open_failed"))
+    choice = MessageDialog(parent, "error", title, text, buttons, default=True,
+                           size=width_tier(max(min_width, DIALOG_WIDTHS["md"]))).ask()
+    if choice == "open":
+        open_security_center(parent, title)
+    elif choice == "allow":
+        allow_through_folder_access(parent, title, allow_paths, t("folder_access.allow_done_retry"))
+
+
+def open_security_center(parent, title: str) -> None:
+    """打开 Windows 安全中心的勒索软件防护页面，打不开时提示从开始菜单手动打开。"""
+    if not folder_access.open_ransomware_protection():
+        show_warning(parent, title, t("diag.save_dir_blocked.open_failed"))
+
+
+def allow_through_folder_access(parent, title: str, paths, done_text: str) -> None:
+    """经 UAC 把程序加入「允许应用通过受控文件夹访问」（后台等待 UAC），结束后提示结果；用户取消 UAC 时不提示。"""
+    def done(result) -> None:
+        if result.success:
+            show_info(parent, title, done_text)
+        elif not result.cancelled:
+            show_error(parent, title, t("folder_access.allow_failed", detail=result.detail))
+
+    run_async(lambda: windows_defender.allow_controlled_folder_apps(list(paths)), done,
+              lambda exc: show_error(parent, title, t("folder_access.allow_failed", detail=str(exc))))
 
 
 def ask_yes_no(parent, title: str, text: str, min_width: int = 0, danger: bool = False,

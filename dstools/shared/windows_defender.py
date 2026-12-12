@@ -360,6 +360,76 @@ Set-Content -LiteralPath $relay -Value $lines -Encoding UTF8
     return states
 
 
+def dstcamp_executables() -> list[Path]:
+    """要允许通过受控文件夹访问的 DSTCamp 程序；只有冻结发布版才有。
+
+    允许列表按完整路径登记：下载来的 DSTCamp-X.Y.Z.exe 第一次自动更新后会改名为同目录的
+    DSTCamp.exe（auto_update.STANDARD_EXE_NAME），两个都登记，更新后不用再允许一次。"""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return []
+    from dstools.shared.auto_update import STANDARD_EXE_NAME
+
+    executable = Path(sys.executable).resolve()
+    standard = executable.with_name(STANDARD_EXE_NAME)
+    return [executable] if standard.name.lower() == executable.name.lower() else [executable, standard]
+
+
+def allow_controlled_folder_apps(paths: Sequence[Path]) -> DefenderChangeResult:
+    """经一次 UAC 把程序加入「允许应用通过受控文件夹访问」；调用前必须由界面取得用户确认。
+
+    每个程序单独添加、互不影响：还不存在的文件（比如尚未改名出来的 DSTCamp.exe）加不上不算失败，
+    存在的程序有一个没加上就算失败。用 Add-MpPreference 追加，Set-MpPreference 会覆盖用户已有的列表。"""
+    if not paths:
+        return DefenderChangeResult(True)
+    targets = [DefenderTarget(Path(path), "file") for path in paths]
+    relay = Path(tempfile.gettempdir()) / (
+        f".dstcamp-cfa-allow-{os.getpid()}-{secrets.token_hex(6)}.txt"
+    )
+    relay_encoded = base64.b64encode(str(relay).encode("utf-8")).decode("ascii")
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+{_paths_assignment(targets)}
+$relay = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{relay_encoded}'))
+if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {{ exit 2 }}
+$lines = New-Object System.Collections.Generic.List[string]
+foreach ($t in $targets) {{
+    try {{
+        Add-MpPreference -ControlledFolderAccessAllowedApplications $t -ErrorAction Stop
+        $lines.Add('ok')
+    }} catch {{
+        $lines.Add('fail:' + ($_.Exception.Message -replace '[\\r\\n]+', ' '))
+    }}
+}}
+Set-Content -LiteralPath $relay -Value $lines -Encoding UTF8
+"""
+    try:
+        result = _run_elevated_powershell(script)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return DefenderChangeResult(False, detail=str(exc))
+    lines: list[str] = []
+    if relay.exists():
+        try:
+            lines = relay.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            pass
+        finally:
+            relay.unlink(missing_ok=True)
+    if result.returncode == 1223:
+        return DefenderChangeResult(False, cancelled=True)
+    if result.returncode == 2:
+        return DefenderChangeResult(False, detail="Microsoft Defender unavailable")
+    if len(lines) != len(targets):
+        detail = _clean_powershell_error(result.stderr or result.stdout)
+        return DefenderChangeResult(False, detail=detail or f"PowerShell exit {result.returncode}")
+    failures = [
+        f"{target.path}: {line.removeprefix('fail:').strip()}"
+        for target, line in zip(targets, lines)
+        if line != "ok" and target.path.exists()
+    ]
+    return DefenderChangeResult(not failures, detail="; ".join(failures))
+
+
 def change_defender_exclusion(
     targets: Sequence[DefenderTarget], *, enabled: bool
 ) -> DefenderChangeResult:

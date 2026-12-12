@@ -330,6 +330,8 @@ class ServerProcess:
         self.bin64_override = bin64_override
         # 启动目录里有 LuaJIT 注入壳（启动时确定），供启动即崩的诊断使用
         self.luajit_injected = False
+        # 实际启动的程序（启动时确定）；写存档被受控文件夹访问拦截时，要允许的就是它
+        self.exe_path: Path | None = None
         self._console_log: ConsoleOnlyLog | None = None
         self.status = ServerStatus.STARTING
         # 明确请求过关服后，退出及其后到达的尾部日志都不触发崩溃诊断
@@ -399,6 +401,7 @@ class ServerProcess:
         bin64_dir = self.bin64_override if self.bin64_override is not None \
             else self.install_dir / _BIN_DIRS[bitness]
         exe = bin64_dir / _EXE_NAMES[bitness]
+        self.exe_path = exe
         self.luajit_injected = (exe.parent / "Winmm.dll").is_file()
         self._console_log = ConsoleOnlyLog(self.cluster_path, self.shard_name, exe.parent)
         args = build_launch_args(
