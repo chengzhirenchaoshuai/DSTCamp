@@ -18,8 +18,9 @@ from dstools.features.local_service.dedicated_server import ServerStatus, advanc
 from dstools.features.local_service.steam_backend import SteamBackend, get_backend
 from dstools.features.local_service.server_diagnostics import (
     analyze_mod_loading, contains_runtime_lua_error, contains_server_registration_success,
-    contains_startup_failure, contains_token_conflict, diagnose_server_failure,
-    LUAJIT_RELOAD_LOOP_THRESHOLD, count_luajit_restarts, mod_error_is_missing_file, summarize_mod_error,
+    contains_klei_auth_failure, contains_startup_failure, contains_token_conflict, diagnose_klei_auth_failure,
+    diagnose_server_failure, LUAJIT_RELOAD_LOOP_THRESHOLD, count_luajit_restarts, mod_error_is_missing_file,
+    summarize_mod_error,
 )
 from dstools.features.local_service.shard_helpers import (
     STATUS_TEXT_KEYS, find_process_mod_folders, mod_display_names, mod_names,
@@ -468,6 +469,7 @@ class ConsolePane(QWidget):
         self._diagnostic_reported = False
         self._registration_reported = False
         self._luajit_restarts = 0  # 本次进程累计的 LuaJIT 重置次数（一轮重载几千行，只能边读边数）
+        self._klei_auth_lines: list[str] = []  # 本次进程里进服验证失败相关的行，横幅按累计次数显示
         self._diagnostic_detail = ""
         self._diagnostic_detail_title = ""
         self._detail_dialog: _DiagnosticDetailDialog | None = None
@@ -828,8 +830,8 @@ class ConsolePane(QWidget):
                                     self.window(), title, [exe], t("diag.save_dir_blocked.allow_done"))))
         self._detail_dialog.show_detail(self._diagnostic_detail_title, self._diagnostic_detail, actions)
 
-    def _show_report(self, report) -> None:
-        """把诊断结果写到横幅和详情，并自动弹出一次详情窗。"""
+    def _show_report(self, report, popup: bool = True) -> None:
+        """把诊断结果写到横幅和详情；popup 为真时自动弹出一次详情窗。"""
         self._diagnostic_category = report.category
         self._diagnostic_label.setText(t("local.console_diag_banner", title=report.title))
         self._diagnostic_label.setStyleSheet(
@@ -846,7 +848,8 @@ class ConsolePane(QWidget):
             detail += "\n\n" + t("local.console_diag_evidence") + "\n" + "\n".join(report.evidence)
         self._diagnostic_detail_title = report.title
         self._diagnostic_detail = detail
-        QTimer.singleShot(0, self._show_diagnostic_detail)
+        if popup:
+            QTimer.singleShot(0, self._show_diagnostic_detail)
 
     def _on_mod_status_clicked(self, _event=None) -> None:
         """Mod 横幅点击：有失败时列出失败的 Mod，全部成功时导出已加载 Mod 的图片。"""
@@ -903,6 +906,7 @@ class ConsolePane(QWidget):
         self._diagnostic_reported = False
         self._registration_reported = False
         self._luajit_restarts = 0
+        self._klei_auth_lines = []
         self._diagnostic_label.setVisible(False)
         self._diagnostic_detail = ""
         self._diagnostic_detail_title = ""
@@ -977,9 +981,20 @@ class ConsolePane(QWidget):
                 luajit_injected=getattr(self.proc, "luajit_injected", False),
                 luajit_restarts=self._luajit_restarts)
             if report is not None:
-                if first_report and self._on_failure is not None:
+                # 进服验证失败不是世界本身的故障：退出码 0 时也不交给令牌等待和崩溃自动重启
+                if first_report and self._on_failure is not None and report.category != "klei_auth_failed":
                     self._on_failure(self.proc, report)
                 self._show_report(report)
+        elif (not expected_shutdown and not self._diagnostic_reported and self.proc.world_ready
+              and contains_klei_auth_failure(lines)):
+            # 世界照常运行，只是玩家进服时服务器连不上 Klei：只更新横幅，不弹窗、不算失败。
+            # 不置 _diagnostic_reported，之后真崩溃时仍按崩溃诊断和自动重启
+            self._klei_auth_lines += [line for line in lines if contains_klei_auth_failure((line,))
+                                      or "curl error: (login." in line.lower()]
+            report = diagnose_klei_auth_failure(
+                getattr(self.proc, "shard_name", t("local.console_current_world")), self._klei_auth_lines)
+            if report is not None:
+                self._show_report(report, popup=False)
         registration_succeeded_now = (
             getattr(self.proc, "is_master", True) and not self._registration_reported
             and not token_conflict_now and contains_server_registration_success(lines))

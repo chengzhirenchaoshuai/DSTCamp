@@ -23,6 +23,14 @@ _TOKEN_INVALID_MARKERS = (
 # CURL ERROR: (login.kleientertainment.com) … Timed out → [0] Account Failed (6): ""，同一令牌的主世界照常上线。
 # 令牌真被 Klei 拒绝时状态是 200、带错误码：[200] Account Failed (6): "E_INVALID_TOKEN"
 _KLEI_UNREACHABLE_RE = re.compile(r"\[0\] account failed", re.IGNORECASE)
+# 开服后玩家进服时，专服拿玩家的会话令牌去 Klei 登录服务器核对（ValidateGameSessionToken），连不上时打印这一行、
+# 把玩家断开，玩家那边提示「验证失败，服务器未成功连接到验证服务器」。进程不退出，世界照常运行。
+# 2026-12-12 用户日志：开服约 1 小时 20 分后，开服电脑连 lobby-v2/login/metrics 等 Klei 域名成片超时，
+# 约 55 分钟里进服验证失败 16 次，中途网络短暂恢复时有 3 人进服成功；网络体检那 3 轮恰好连通，没测出来
+_KLEI_AUTH_NET_FAILURE_MARKER = "[validategamesessiontokenresponse] network failure"
+_KLEI_LOGIN_CURL_MARKER = "curl error: (login."
+# 专服日志行首的时间是从进程启动算起的 时:分:秒
+_LOG_TIME_RE = re.compile(r"^\[(\d+:\d\d:\d\d)\]")
 _RUNTIME_LUA_ERROR_MARKERS = (
     "lua error",
     "stack traceback",
@@ -437,7 +445,7 @@ def diagnose_server_failure(
     if exit_code in (None, 0) and world_ready:
         if any(marker in lower for marker in _RUNTIME_LUA_ERROR_MARKERS):
             return _lua_report(shard_name, world_ready, lines, related_mods)
-        return None
+        return diagnose_klei_auth_failure(shard_name, lines)
 
     if any(token in lower for token in (
         "vcruntime140.dll", "msvcp140.dll", "vcomp120.dll", "cannot find the module",
@@ -537,6 +545,30 @@ def contains_startup_failure(lines: Iterable[str]) -> bool:
 def count_luajit_restarts(lines: Iterable[str]) -> int:
     """这批日志里 LuaJIT 因虚拟机类型不符而重置世界的次数。"""
     return sum(1 for line in lines if _LUAJIT_RESTART_RE.search(str(line)))
+
+
+def contains_klei_auth_failure(lines: Iterable[str]) -> bool:
+    """本批日志里是否有玩家进服时因连不上 Klei 而验证失败。"""
+    return any(_KLEI_AUTH_NET_FAILURE_MARKER in str(line).lower() for line in lines)
+
+
+def diagnose_klei_auth_failure(shard_name: str, lines: Iterable[str]) -> DiagnosticReport | None:
+    """世界运行中玩家进服验证失败（服务器连不上 Klei 登录服务器）：统计次数和日志里的起止时间，没有返回 None。"""
+    lines = [str(line) for line in lines]
+    failures = [line for line in lines if _KLEI_AUTH_NET_FAILURE_MARKER in line.lower()]
+    if not failures:
+        return None
+    times = [m.group(1) for m in (_LOG_TIME_RE.match(line.strip()) for line in failures) if m]
+    if times and times[0] != times[-1]:
+        summary = t("diag.klei_auth_failed.summary", shard=shard_name, count=len(failures),
+                    first=times[0], last=times[-1])
+    else:
+        summary = t("diag.klei_auth_failed.summary_once", shard=shard_name, count=len(failures),
+                    time=times[0] if times else "?")
+    return DiagnosticReport(
+        "klei_auth_failed", t("diag.klei_auth_failed.title"), summary, _tips("klei_auth_failed"),
+        _evidence(lines, (_KLEI_LOGIN_CURL_MARKER, _KLEI_AUTH_NET_FAILURE_MARKER), limit=2), (),
+    )
 
 
 def contains_token_conflict(lines: Iterable[str]) -> bool:

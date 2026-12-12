@@ -371,6 +371,28 @@ def test_klei_unreachable_not_blamed_on_token() -> None:
     assert any("login.kleientertainment.com" in line for line in report.evidence), report
 
 
+def test_klei_auth_failure_while_running() -> None:
+    """12-12 用户日志：世界运行中开服电脑连不上 Klei，玩家进服验证失败被断开；进程不退出，以前不给任何诊断。"""
+    curl = ("CURL ERROR: (login.kleientertainment.com) [7]Failed to connect to "
+            "login.kleientertainment.com port 443: Timed out")
+    lines = [
+        "[01:24:24]: ValidateGameSessionToken GUID<1806635257605036614>",
+        f"[01:25:05]: {curl}",
+        "[01:25:05]: [ValidateGameSessionTokenResponse] Network Failure (0)",
+        "[01:25:05]: [Steam] SendUserDisconnect for '76561199532687547'",
+        f"[02:17:30]: {curl}",
+        "[02:17:30]: [ValidateGameSessionTokenResponse] Network Failure (0)",
+    ]
+    report = diagnose_server_failure(shard_name="Master", exit_code=None, world_ready=True, log_lines=lines)
+    assert report is not None and report.category == "klei_auth_failed", report
+    assert "01:25:05" in report.summary and "02:17:30" in report.summary and "2" in report.summary, report
+    assert any("login.kleientertainment.com" in line for line in report.evidence), report
+    # 世界崩溃时仍按崩溃原因诊断
+    crashed = diagnose_server_failure(shard_name="Master", exit_code=1, world_ready=True,
+                                      log_lines=lines + ["[02:20:00]: LUA ERROR stack traceback:"])
+    assert crashed is not None and crashed.category != "klei_auth_failed", crashed
+
+
 def test_console_player_commands_run_in_lua() -> None:
     """控制台"在线玩家"/暂停的命令在 Lua 5.1 里实际执行：输出能解析，复活/杀死只作用于对应状态的玩家。"""
     from lupa.lua51 import LuaRuntime
