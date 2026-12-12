@@ -200,7 +200,12 @@ class TextHaloManager(QObject):
         self.flip_mode = False  # 整窗背景明暗与主题相反，正文类文字统一翻转明度
         self.halo_strength = 0.0  # 正文底色描边的浓度，随整窗背景明暗渐显
         self._pending: list[weakref.ref] = []
-        QApplication.instance().installEventFilter(self)
+        # 应用级事件过滤器只为给新显示的控件补装描边，只在背景图生效时装；重设全局样式期间暂时卸下
+        # （会给全部控件发上万个事件，逐个进 Python 过滤器要多花约 0.1 秒）
+        self._filter_installed = False
+        self._restyling = False
+        theme.restyle_started.connect(lambda: self._set_restyling(True))
+        theme.restyle_finished.connect(lambda: self._set_restyling(False))
         theme.changed.connect(self.refresh)  # 底色变了，整窗深浅也要重判
         _manager_ref = weakref.ref(self)
 
@@ -217,8 +222,23 @@ class TextHaloManager(QObject):
         if enabled == self.enabled:
             return
         self.enabled = enabled
+        self._sync_filter()
         for window in list(self.windows):
             self._apply(window, enabled)
+
+    def _set_restyling(self, restyling: bool) -> None:
+        self._restyling = restyling
+        self._sync_filter()
+
+    def _sync_filter(self) -> None:
+        wanted = self.enabled and not self._restyling
+        if wanted != self._filter_installed:
+            app = QApplication.instance()
+            if wanted:
+                app.installEventFilter(self)
+            else:
+                app.removeEventFilter(self)
+            self._filter_installed = wanted
 
     def _wants_flip(self) -> bool:
         """正文色翻转明度后在整窗平均背景上比原色更清楚；带一点回差，拖不透明度时不在临界点来回闪。"""

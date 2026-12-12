@@ -4,6 +4,7 @@
 切主题后整窗重绘即可。
 """
 
+import contextlib
 import os
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, Signal
@@ -114,6 +115,20 @@ def _contrast_ratio(a: QColor, b: QColor) -> float:
     """WCAG 对比度（1~21）。"""
     la, lb = sorted((_relative_luminance(a), _relative_luminance(b)), reverse=True)
     return (la + 0.05) / (lb + 0.05)
+
+
+@contextlib.contextmanager
+def _busy_cursor():
+    """切主题、字体时整个程序要重设样式（控件多时约半秒），期间显示忙碌指针，让人知道点击已生效。"""
+    app = QApplication.instance()
+    if app is None:
+        yield
+        return
+    app.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        app.restoreOverrideCursor()
 
 
 def _rgba(hex_color: str, alpha: int) -> str:
@@ -372,6 +387,10 @@ def _faded_popup_bg_pixmap(pixmap):
 
 class Theme(QObject):
     changed = Signal()
+    # 重设全局样式前后各发一次：应用级 Python 事件过滤器（如文字描边）可在期间暂时卸下，
+    # 重设样式会给全部控件发上万个 PaletteChange/StyleChange 事件，逐个进 Python 很慢
+    restyle_started = Signal()
+    restyle_finished = Signal()
 
     def __init__(self):
         super().__init__()
@@ -543,10 +562,11 @@ class Theme(QObject):
             return
         self._name = name
         app_settings.set_theme_name(name)
-        self.apply_to_app()
-        # 重设样式表会把控件字体还原成 Qt 存的旧字体，切颜色主题也要按层级重设一遍。
-        self._refresh_explicit_fonts(self._font_size_level)
-        self.changed.emit()
+        with _busy_cursor():
+            self.apply_to_app()
+            # 重设样式表会把控件字体还原成 Qt 存的旧字体，切颜色主题也要按层级重设一遍。
+            self._refresh_explicit_fonts(self._font_size_level)
+            self.changed.emit()
 
     def set_color_scheme(self, scheme: str) -> None:
         """切换深浅色模式并保存；实际明暗没变（如系统本来就是浅色时选"跟随系统"）就不重设样式。"""
@@ -561,9 +581,10 @@ class Theme(QObject):
         if dark == self._dark:
             return
         self._dark = dark
-        self.apply_to_app()
-        self._refresh_explicit_fonts(self._font_size_level)
-        self.changed.emit()
+        with _busy_cursor():
+            self.apply_to_app()
+            self._refresh_explicit_fonts(self._font_size_level)
+            self.changed.emit()
 
     def _sync_scheme_hint(self) -> bool:
         """把用户的选择告诉 Qt（styleHints.colorScheme），返回应当用深色还是浅色。
@@ -600,10 +621,11 @@ class Theme(QObject):
         self.ensure_font_registered(choice)
         self._font_style = choice
         app_settings.set_font_style_choice(choice)
-        self.apply_to_app()
-        self._refresh_explicit_fonts(old_level)
-        self.changed.emit()
-        self._refresh_explicit_fonts(old_level)  # 各页面响应 changed 时可能重建/重设了部分控件，再补一遍
+        with _busy_cursor():
+            self.apply_to_app()
+            self._refresh_explicit_fonts(old_level)
+            self.changed.emit()
+            self._refresh_explicit_fonts(old_level)  # 各页面响应 changed 时可能重建/重设了部分控件，再补一遍
 
     def set_font_size_level(self, level: str) -> None:
         """切换全局字体大小档位：重新计算字号并刷新所有已显式设过字体的控件。"""
@@ -612,11 +634,12 @@ class Theme(QObject):
         old_level = self._font_size_level
         self._font_size_level = level
         app_settings.set_font_size_level(level)
-        self.apply_to_app()
-        self._refresh_explicit_fonts(old_level)
-        self.changed.emit()
-        # 第二次补刷时控件已经是新档位字号，须用新档位反推，否则会漂移到相邻更大层级。
-        self._refresh_explicit_fonts(self._font_size_level)
+        with _busy_cursor():
+            self.apply_to_app()
+            self._refresh_explicit_fonts(old_level)
+            self.changed.emit()
+            # 第二次补刷时控件已经是新档位字号，须用新档位反推，否则会漂移到相邻更大层级。
+            self._refresh_explicit_fonts(self._font_size_level)
 
     def _refresh_explicit_fonts(self, old_level: str) -> None:
         """刷新各页面用 setFont(theme.font(...)) 单独设过字体的控件，必须在 apply_to_app() 之后调用。
@@ -672,20 +695,25 @@ class Theme(QObject):
     def apply_to_app(self) -> None:
         app = QApplication.instance()
         if app is not None:
-            # 应用默认字号用 FONT_SIZE_SM，与显式设字号的表单字段一致；样式表之前先设一次
             _remember_native_style(app)  # 必须在第一次设样式表之前：之后 app.style() 是样式表样式，取不到原生名
             self._dark = self._sync_scheme_hint()  # 首次调用时确定"跟随系统"的明暗；之后结果不变
+            self.restyle_started.emit()
+            # 应用默认字号用 FONT_SIZE_SM，与显式设字号的表单字段一致；样式表之前先设一次
             app_font = self.font("FONT_SIZE_SM")
             app.setFont(app_font)
+            # 调色板与底层样式必须在样式表之前换好：重设样式表时 Qt 按当时的应用调色板给各控件
+            # 算好调色板并固定下来，之后再换应用调色板就传不到这些控件（滚动区内容等会停在上一套颜色）
+            _apply_app_style(app, self._dark)
             app.setStyleSheet(self.qss())
+            _apply_tooltip_palette()
             _patch_combo_popup_width()
             _patch_combo_paint()
             _patch_combo_wheel()
             _patch_label_pixmap()
             _patch_widget_set_font()
-            _apply_app_style(app, self._dark)
             # 样式表/样式之后再设一次：首次 setStyleSheet()/setStyle() 会把 QMenu 等字体重置为系统 9pt
             app.setFont(app_font)
+            self.restyle_finished.emit()
 
     def qss(self) -> str:
         c = self.palette
@@ -852,25 +880,29 @@ def _apply_app_style(app: QApplication, dark: bool) -> None:
     浅色：包住系统原生样式（与以前完全相同），不设应用调色板。
     深色：底层换成 Fusion 并设深色调色板。原生 windowsvista 的复选框、进度条等由系统主题绘制，
     不认调色板，深色界面里会是一块块白色；Fusion 完全按调色板绘制。
-    注意：setStyle 会把应用调色板重置成样式的默认值，调色板必须在它之后设。"""
+    先设调色板再换样式：应用调色板显式设过之后，setStyle 不会再把它重置成样式的默认调色板。"""
     global _STYLE_IS_DARK
-    from PySide6.QtGui import QPalette
-    from PySide6.QtWidgets import QStyleFactory, QToolTip
+    from PySide6.QtWidgets import QStyleFactory
 
     _remember_native_style(app)
+    if dark:
+        app.setPalette(_dark_qpalette())  # 每次都设：切颜色主题时主色、强调色会变
+    elif _STYLE_IS_DARK:
+        app.setPalette(_NATIVE_PALETTE)
     if _STYLE_IS_DARK != dark:
         if dark:
             base = QStyleFactory.create("Fusion")
         elif _STYLE_IS_DARK is None:
-            base = app.style()  # 首次浅色：沿用原生样式实例，与以前的行为一致
+            base = app.style()  # 首次浅色：包住原生样式实例
         else:
             base = QStyleFactory.create(_NATIVE_STYLE_NAME) or QStyleFactory.create("windowsvista")
         app.setStyle(_tooltip_style_class()(base))
-        if not dark and _STYLE_IS_DARK:
-            app.setPalette(_NATIVE_PALETTE)
         _STYLE_IS_DARK = dark
-    if dark:
-        app.setPalette(_dark_qpalette())  # 每次都设：切颜色主题时主色、强调色会变
+
+
+def _apply_tooltip_palette() -> None:
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QToolTip
 
     pal = QToolTip.palette()
     pal.setColor(QPalette.ColorRole.ToolTipBase, theme.color("TOOLTIP_BG"))
