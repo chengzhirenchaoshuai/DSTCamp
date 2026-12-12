@@ -2021,10 +2021,13 @@ class LocalServicePage(Page):
         install_dir = bin64_dir.parent
         return any(p.install_dir == install_dir for p in self.manager.running())
 
-    def _set_luajit_btns(self, install_reason: str, uninstall_reason: str) -> None:
-        """原因为空表示可点；非空即置灰并把原因放进悬停提示。"""
+    def _set_luajit_btns(self, install_reason: str, uninstall_reason: str, hidden: bool = False) -> None:
+        """原因为空表示可点；非空即置灰并把原因放进悬停提示。hidden：世界运行中两个按钮都点不了，干脆隐藏。"""
         _set_button_state(self._luajit_install_btn, not install_reason, install_reason)
         _set_button_state(self._luajit_uninstall_btn, not uninstall_reason, uninstall_reason)
+        for button in (self._luajit_install_btn, self._luajit_uninstall_btn):
+            if button.isHidden() != hidden:
+                button.setHidden(hidden)
 
     def _update_luajit_row(self, cluster) -> None:
         if self._luajit_busy:
@@ -2046,13 +2049,21 @@ class LocalServicePage(Page):
             reason = t("local.luajit_bin64_not_found")
             self._set_luajit_btns(reason, reason)
             return
-        if self._any_running_for_bin64(bin64_dir):
-            self._luajit_status_label.setText(t("local.luajit_blocked_running"))
-            reason = t("local.luajit_blocked_running")
-            self._set_luajit_btns(reason, reason)
-            return
         shared = luajit_injector.uses_game_bin64(bin64_dir.parent)
         state = luajit_injector.detect_state(bin64_dir)
+        if self._any_running_for_bin64(bin64_dir):
+            # 运行中照常显示补丁状态（以前整行换成"请先停止再操作"，看不出装没装），
+            # 补一句停服后可更改；安装、卸载都点不了，隐藏，免得一排灰按钮把文字挤长
+            if state is luajit_injector.InjectorState.ACTIVE:
+                key = "local.luajit_state_active_shared" if shared else "local.luajit_state_active"
+            elif state is luajit_injector.InjectorState.DISABLED_LEFTOVER:
+                key = "local.luajit_state_leftover"
+            else:
+                key = "local.luajit_state_not_installed"
+            self._luajit_status_label.setText(f"{t(key)}  {t('local.luajit_running_note')}")
+            reason = t("local.luajit_blocked_running")
+            self._set_luajit_btns(reason, reason, hidden=True)
+            return
         if shared and luajit_injector.game_trigger_in_use(bin64_dir):
             self._luajit_status_label.setText(t("local.luajit_state_active_shared"))
             self._luajit_install_btn.setText(t("local.luajit_reinstall_btn"))
