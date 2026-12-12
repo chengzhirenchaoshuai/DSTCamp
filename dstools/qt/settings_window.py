@@ -47,6 +47,7 @@ class SettingsWindow(dialogs.Dialog):
         self._nav = QListWidget()
         self._nav.setFixedWidth(_NAV_WIDTH)
         self._nav.setFont(theme.font("FONT_SIZE_BASE"))
+        self._nav.setStyleSheet("QListWidget { outline: none; }")  # 去掉选中项的虚线焦点框，选中底色已经足够醒目
         self._nav.currentRowChanged.connect(self._on_nav_changed)
         self._stack = QStackedWidget()
         row.addWidget(self._nav)
@@ -106,6 +107,9 @@ class SettingsWindow(dialogs.Dialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
+        # setWidget 会给内容开自动填充底色（系统窗口灰），关掉让对话框的主题底色透出来
+        content.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
         return scroll
 
     # ── 行控件 ──────────────────────────────────────────────────────────
