@@ -1,12 +1,12 @@
 """自定义界面背景图：把用户选的图片拷进数据目录并记录文件名（裁剪、混合由 qt/background.py 负责）。
 
-浅色、深色模式各有一张（dark 参数区分）；深色模式没设时显示浅色模式的那张（见 effective_bg_path）。
+浅色、深色模式各有一张（dark 参数区分）；深色模式可选沿用浅色、单独设置或不使用（见 effective_bg_path）。
 """
 
 import shutil
 from pathlib import Path
 
-from dstools.shared.app_settings import get_custom_bg_filename, set_custom_bg_filename
+from dstools.shared.app_settings import get_custom_bg_dark_mode, get_custom_bg_filename, set_custom_bg_filename
 from dstools.shared.resource_paths import data_dir
 
 _DATA_NAME = "background"
@@ -31,8 +31,13 @@ def get_custom_bg_path(dark: bool = False) -> Path | None:
 
 
 def effective_bg_path(dark: bool) -> Path | None:
-    """当前模式实际显示的背景图：深色模式没设时用浅色模式的。"""
-    return (get_custom_bg_path(True) if dark else None) or get_custom_bg_path(False)
+    """当前模式实际显示的背景图。深色模式按选项：沿用浅色、单独设置（深色图丢了就不显示）、不使用。"""
+    if not dark:
+        return get_custom_bg_path(False)
+    mode = get_custom_bg_dark_mode()
+    if mode == "none":
+        return None
+    return get_custom_bg_path(mode == "custom")
 
 
 def set_custom_bg_image(source: Path, dark: bool = False) -> Path:

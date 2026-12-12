@@ -160,10 +160,12 @@ class SettingsWindow(dialogs.Dialog):
             self._hint(layout, hint)
         return button
 
-    def _choice_buttons(self, layout: QVBoxLayout, label: str, choices: list[tuple[str, str]], current,
-                        on_pick) -> None:
-        """一组互斥按钮（选中的实心主题色，其余描边），current() 返回当前选中的键。"""
-        layout.addWidget(self.text_label(label, size_key="FONT_SIZE_BASE", wrap=False))
+    def _choice_buttons(self, layout: QVBoxLayout, label: str | None, choices: list[tuple[str, str]], current,
+                        on_pick):
+        """一组互斥按钮（选中的实心主题色，其余描边），current() 返回当前选中的键；label 为 None 时不加标题。
+        返回刷新选中状态的函数（选项被别处改了时调用）。"""
+        if label is not None:
+            layout.addWidget(self.text_label(label, size_key="FONT_SIZE_BASE", wrap=False))
         row = QHBoxLayout()
         row.setSpacing(6)
         buttons: dict[str, QPushButton] = {}
@@ -182,6 +184,7 @@ class SettingsWindow(dialogs.Dialog):
         row.addStretch()
         layout.addLayout(row)
         sync()
+        return sync
 
     def _refresh_values(self) -> None:
         for refresh in self._value_refreshers:
@@ -282,7 +285,8 @@ class SettingsWindow(dialogs.Dialog):
         page.addWidget(card)
 
     def _background_slot(self, layout: QVBoxLayout, dark: bool) -> None:
-        """一套背景图（浅色或深色模式）：左边缩略图，右边名称与状态、选择/清除按钮、不透明度滑块。"""
+        """一套背景图：左边缩略图（显示这一模式实际用的图），右边名称与文件名、按钮、不透明度滑块。
+        深色模式多一组「沿用浅色 / 单独设置 / 不使用」。"""
         slot = QHBoxLayout()
         slot.setSpacing(12)
         thumb = _Thumbnail()
@@ -298,44 +302,56 @@ class SettingsWindow(dialogs.Dialog):
         slot.addLayout(column, 1)
         layout.addLayout(slot)
 
-        def show_status() -> None:
-            own = get_custom_bg_path(dark)
-            shown = effective_bg_path(dark)  # 深色没单独设时显示沿用的浅色图
-            thumb.set_image(shown, self._window.devicePixelRatioF())
-            if own is not None:
-                status.setText(own.name)
-            elif shown is not None:
-                status.setText(t("settings.custom_bg_dark_fallback"))
-            else:
-                status.setText(t("settings.custom_bg_none"))
-
-        def choose() -> None:
+        def pick_file() -> bool:
             path_str, _ = QFileDialog.getOpenFileName(
                 self, t("settings.custom_bg_choose"), "",
                 f"{t('settings.custom_bg_filetypes')} (*.png *.jpg *.jpeg *.bmp *.gif)")
-            if path_str:
-                set_custom_bg_image(Path(path_str), dark)
+            if not path_str:
+                return False
+            set_custom_bg_image(Path(path_str), dark)
+            return True
+
+        def choose() -> None:
+            if pick_file():
                 self._background_changed()
 
         def clear() -> None:
             clear_custom_bg_image(dark)
             self._background_changed()
 
-        self._value_refreshers.append(show_status)  # 浅色那张变了，深色"沿用"的说明也要跟着变
-        show_status()
-
-        row = QHBoxLayout()
+        file_row = QWidget()
+        buttons = QHBoxLayout(file_row)
+        buttons.setContentsMargins(0, 0, 0, 0)
         choose_btn = QPushButton(t("settings.custom_bg_choose"))
         choose_btn.setAutoDefault(False)
         choose_btn.clicked.connect(choose)
-        clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
-        clear_btn.setAutoDefault(False)
-        clear_btn.clicked.connect(clear)
-        row.addWidget(choose_btn)
-        row.addWidget(clear_btn)
-        row.addStretch()
-        column.addLayout(row)
-        row = QHBoxLayout()
+        buttons.addWidget(choose_btn)
+        if not dark:  # 深色模式用「不使用」代替清除
+            clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
+            clear_btn.setAutoDefault(False)
+            clear_btn.clicked.connect(clear)
+            buttons.addWidget(clear_btn)
+        buttons.addStretch()
+
+        if dark:
+            def pick_mode(mode: str) -> None:
+                if mode == app_settings.get_custom_bg_dark_mode():
+                    return
+                # 选「单独设置」时还没有深色图就先选一张，取消则保持原来的选项
+                if mode == "custom" and get_custom_bg_path(True) is None and not pick_file():
+                    return
+                app_settings.set_custom_bg_dark_mode(mode)
+                self._background_changed()
+
+            sync_mode = self._choice_buttons(
+                column, None, [(mode, t(f"settings.custom_bg_dark_{mode}")) for mode in app_settings.CUSTOM_BG_DARK_MODES],
+                app_settings.get_custom_bg_dark_mode, pick_mode)
+            self._value_refreshers.append(sync_mode)
+        column.addWidget(file_row)
+
+        opacity_row = QWidget()
+        row = QHBoxLayout(opacity_row)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.text_label(t("settings.custom_bg_opacity_label"), size_key="FONT_SIZE_SM", wrap=False))
         slider = _JumpSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, 100)
@@ -357,8 +373,23 @@ class SettingsWindow(dialogs.Dialog):
         slider.sliderReleased.connect(save_opacity)
         row.addWidget(slider)
         row.addStretch()
-        column.addLayout(row)
+        column.addWidget(opacity_row)
         column.addStretch()
+
+        def show_state() -> None:
+            shown = effective_bg_path(dark)
+            thumb.set_image(shown, self._window.devicePixelRatioF())
+            own = get_custom_bg_path(dark)
+            mode = app_settings.get_custom_bg_dark_mode() if dark else "custom"
+            if mode == "custom":
+                status.setText(own.name if own is not None else t("settings.custom_bg_none"))
+            else:
+                status.setText("")  # 沿用浅色 / 不使用：按钮本身已经表明
+            file_row.setVisible(mode == "custom")
+            opacity_row.setVisible(shown is not None)
+
+        self._value_refreshers.append(show_state)  # 浅色那张变了，深色"沿用"的缩略图也要跟着变
+        show_state()
 
     def _background_changed(self) -> None:
         self._refresh_values()

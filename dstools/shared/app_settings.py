@@ -37,6 +37,8 @@ _KEY_CUSTOM_BG_OPACITY = "custom_bg_opacity"
 # 深色模式单独的背景图与不透明度（浅色沿用上面两个旧键，老用户的设置不用迁移）
 _KEY_CUSTOM_BG_FILENAME_DARK = "custom_bg_filename_dark"
 _KEY_CUSTOM_BG_OPACITY_DARK = "custom_bg_opacity_dark"
+_KEY_CUSTOM_BG_DARK_MODE = "custom_bg_dark_mode"
+CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：沿用浅色 / 单独设置 / 不使用
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
@@ -763,6 +765,22 @@ def get_lite_mode_prompted() -> bool:
 def set_lite_mode_prompted() -> None:
     data = load_settings()
     data[_KEY_LITE_MODE_PROMPTED] = True
+    save_settings(data)
+
+
+def get_custom_bg_dark_mode() -> str:
+    """深色模式背景图用哪张：follow 沿用浅色、custom 单独设置、none 不使用。
+    没保存过时按有没有深色图判断（设过深色图的视为单独设置）。"""
+    data = load_settings()
+    mode = data.get(_KEY_CUSTOM_BG_DARK_MODE)
+    if mode in CUSTOM_BG_DARK_MODES:
+        return mode
+    return "custom" if data.get(_KEY_CUSTOM_BG_FILENAME_DARK) else "follow"
+
+
+def set_custom_bg_dark_mode(mode: str) -> None:
+    data = load_settings()
+    data[_KEY_CUSTOM_BG_DARK_MODE] = mode
     save_settings(data)
 
 
