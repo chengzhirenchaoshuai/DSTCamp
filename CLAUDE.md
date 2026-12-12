@@ -81,6 +81,7 @@ python scripts/build_exe.py
 - 颜色只用 `theme.hex()`/`theme.color()`；新增颜色键须加到 `shared/palettes.py` 全部主题（测试校验键一致）。成功状态用 `SUCCESS`，失败用 `ERROR`。
 - 字体只用 `theme.font(size_key)`；字体样式只在 `shared/font_styles.py` 注册，字体及许可证放 `tools/fonts/`。
 - 弹窗用 `qt/dialogs.py`（`Dialog`、`show_*`、`ask_yes_no`、`ask_choice`、`LogDialog`），宽度只在 `DIALOG_WIDTHS` 三档里选，不用 `QMessageBox`；大窗口用 `dialogs.fit_to_screen()`，不写死超出高缩放屏工作区的尺寸。
+- 按钮分主次：每块只留一个实心主按钮（当前最该点的那个，可随状态切换，用 `dialogs.set_variant`），其余 `dialogs.style_button(..., "secondary")`；卸载、回档、删除这类有后果的次要操作加 `risky=True`（悬停变红）。能不能点靠"有没有底色"区分：不可用一律空心淡色（`theme.py` 统一处理），不要另用底色表示可用状态。
 - 耗时工作用 `run_async`/`post_to_ui` 放后台，工作线程不碰控件。
 - 页面构造不做重活，按 `Page.load()`/`on_cluster_changed()` 懒加载；持续监督的状态（专服、frpc）用定时器，只在状态变化时刷新界面。
 - 下拉列表等弹出窗口不开 `WA_TranslucentBackground`（Windows 上整块发黑），半透明用截取背景的"假透明"。
