@@ -394,11 +394,11 @@ class Theme(QObject):
 
     def __init__(self):
         super().__init__()
-        # 浅色、深色模式各记一个颜色主题，当前用哪个看实际明暗（见 name）
-        self._names = {}
-        for dark in (False, True):
-            name = app_settings.get_theme_name(dark)
-            self._names[dark] = name if name in palettes.THEMES else "gray"
+        # 浅色、深色模式各记一个颜色主题，当前用哪个看实际明暗（见 name）；深色为 None 表示沿用浅色
+        light = app_settings.get_theme_name(False)
+        self._light_name = light if light in palettes.THEMES else "gray"
+        dark_name = app_settings.get_theme_name(True)
+        self._dark_name = dark_name if dark_name in palettes.THEMES else None
         style = app_settings.get_font_style_choice()
         self._font_style = style if style in FONT_STYLE_NAMES else "default"
         level = app_settings.get_font_size_level()
@@ -413,11 +413,15 @@ class Theme(QObject):
     # ── 状态 ────────────────────────────────────────────────────────────
     @property
     def name(self) -> str:
-        return self._names[self._dark]
+        return self.theme_name(self._dark)
 
     def theme_name(self, dark: bool) -> str:
-        """浅色或深色模式选定的颜色主题。"""
-        return self._names[dark]
+        """浅色或深色模式实际用的颜色主题（深色沿用浅色时就是浅色的）。"""
+        return (self._dark_name or self._light_name) if dark else self._light_name
+
+    @property
+    def dark_theme_follows_light(self) -> bool:
+        return self._dark_name is None
 
     @property
     def font_style(self) -> str:
@@ -568,13 +572,20 @@ class Theme(QObject):
         """切换当前模式（浅色或深色）的颜色主题。"""
         self.set_theme_for(self._dark, name)
 
-    def set_theme_for(self, dark: bool, name: str) -> None:
-        """设定浅色或深色模式的颜色主题；改的不是当前正在用的模式时只保存，不重设样式。"""
-        if name == self._names[dark] or name not in palettes.THEMES:
+    def set_theme_for(self, dark: bool, name: str | None) -> None:
+        """设定浅色或深色模式的颜色主题，深色传 None 表示沿用浅色。当前显示的主题没变时只保存，
+        不重设样式（改的是不在用的模式，或深色改成沿用的正好是同一个主题）。"""
+        if name is not None and name not in palettes.THEMES or (name is None and not dark):
             return
-        self._names[dark] = name
+        if (self._dark_name if dark else self._light_name) == name:
+            return
+        shown = self.name
+        if dark:
+            self._dark_name = name
+        else:
+            self._light_name = name
         app_settings.set_theme_name(name, dark)
-        if dark != self._dark:
+        if self.name == shown:
             return
         with _busy_cursor():
             self.apply_to_app()

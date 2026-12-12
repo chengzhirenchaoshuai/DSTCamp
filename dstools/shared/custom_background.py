@@ -1,12 +1,15 @@
 """自定义界面背景图：把用户选的图片拷进数据目录并记录文件名（裁剪、混合由 qt/background.py 负责）。
 
-浅色、深色模式各有一张（dark 参数区分）；深色模式可选沿用浅色、单独设置或不使用（见 effective_bg_path）。
+浅色、深色模式各有一张（dark 参数区分）。浅色可选使用或不使用，深色可选沿用浅色、单独设置或不使用；
+「不使用」只是不显示，图片保留，改回来不用重选（见 effective_bg_path）。
 """
 
 import shutil
 from pathlib import Path
 
-from dstools.shared.app_settings import get_custom_bg_dark_mode, get_custom_bg_filename, set_custom_bg_filename
+from dstools.shared.app_settings import (
+    get_custom_bg_dark_mode, get_custom_bg_filename, get_custom_bg_light_enabled, set_custom_bg_filename,
+)
 from dstools.shared.resource_paths import data_dir
 
 _DATA_NAME = "background"
@@ -31,13 +34,29 @@ def get_custom_bg_path(dark: bool = False) -> Path | None:
 
 
 def effective_bg_path(dark: bool) -> Path | None:
-    """当前模式实际显示的背景图。深色模式按选项：沿用浅色、单独设置（深色图丢了就不显示）、不使用。"""
+    """当前模式实际显示的背景图。浅色选了不使用时没有；深色按选项：沿用浅色（跟浅色一样，包括不使用）、
+    单独设置（深色图丢了就不显示）、不使用。"""
+    light = get_custom_bg_path(False) if get_custom_bg_light_enabled() else None
     if not dark:
-        return get_custom_bg_path(False)
+        return light
     mode = get_custom_bg_dark_mode()
     if mode == "none":
         return None
-    return get_custom_bg_path(mode == "custom")
+    return get_custom_bg_path(True) if mode == "custom" else light
+
+
+def preview_bg_path(dark: bool) -> tuple[Path | None, bool]:
+    """设置窗口缩略图显示哪张图、是否正在使用（不使用时缩略图照常显示但变淡）。"""
+    light = get_custom_bg_path(False)
+    if not dark:
+        return light, light is not None and get_custom_bg_light_enabled()
+    mode = get_custom_bg_dark_mode()
+    if mode == "follow":
+        return light, effective_bg_path(True) is not None
+    own = get_custom_bg_path(True)
+    if mode == "custom":
+        return own, own is not None
+    return own or light, False
 
 
 def set_custom_bg_image(source: Path, dark: bool = False) -> Path:
@@ -49,12 +68,6 @@ def set_custom_bg_image(source: Path, dark: bool = False) -> Path:
     shutil.copyfile(source, dest)
     set_custom_bg_filename(dest.name, dark)
     return dest
-
-
-def clear_custom_bg_image(dark: bool = False) -> None:
-    """删除这一套的背景图文件并清空设置。"""
-    _clear_saved_file(dark)
-    set_custom_bg_filename(None, dark)
 
 
 def _clear_saved_file(dark: bool) -> None:

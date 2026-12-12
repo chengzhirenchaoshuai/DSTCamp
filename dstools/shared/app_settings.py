@@ -19,7 +19,7 @@ _KEY_STEAM_BACKEND = "steam_backend"
 _KEY_STEAMCMD_ACCOUNT = "steamcmd_account"
 _KEY_USAGE_SCENARIO_MIGRATED = "usage_scenario_migrated"
 _KEY_THEME_NAME = "theme_name"  # 浅色模式的颜色主题（沿用旧键，老用户不用迁移）
-_KEY_THEME_NAME_DARK = "theme_name_dark"  # 深色模式的颜色主题，没设过时沿用浅色的
+_KEY_THEME_NAME_DARK = "theme_name_dark"  # 深色模式的颜色主题；没有这一项表示沿用浅色的
 _DEFAULT_THEME_NAME = "gray"
 _KEY_COLOR_SCHEME = "color_scheme"
 COLOR_SCHEMES = ("system", "light", "dark")  # 跟随系统 / 浅色 / 深色（菜单和设置窗口按这个顺序列出）
@@ -39,6 +39,7 @@ _KEY_CUSTOM_BG_OPACITY = "custom_bg_opacity"
 _KEY_CUSTOM_BG_FILENAME_DARK = "custom_bg_filename_dark"
 _KEY_CUSTOM_BG_OPACITY_DARK = "custom_bg_opacity_dark"
 _KEY_CUSTOM_BG_DARK_MODE = "custom_bg_dark_mode"
+_KEY_CUSTOM_BG_LIGHT_ENABLED = "custom_bg_light_enabled"  # 浅色背景图「使用 / 不使用」，不使用时图片保留
 CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：沿用浅色 / 单独设置 / 不使用
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
@@ -375,17 +376,22 @@ def set_steam_mods_path(path: Path | None) -> None:
     save_settings(data)
 
 
-def get_theme_name(dark: bool = False) -> str:
-    """返回浅色或深色模式的颜色主题名（深色没设过时沿用浅色的）；合法性由主题模块统一校验。"""
+def get_theme_name(dark: bool = False) -> str | None:
+    """返回浅色模式的颜色主题名；dark=True 时返回深色模式单独选的主题名，沿用浅色时为 None。
+    合法性由主题模块统一校验。"""
     data = load_settings()
-    light = data.get(_KEY_THEME_NAME, _DEFAULT_THEME_NAME)
-    return data.get(_KEY_THEME_NAME_DARK, light) if dark else light
+    if dark:
+        return data.get(_KEY_THEME_NAME_DARK)
+    return data.get(_KEY_THEME_NAME, _DEFAULT_THEME_NAME)
 
 
-def set_theme_name(name: str, dark: bool = False) -> None:
-    """记住浅色或深色模式选定的颜色主题，下次启动时 qt/theme.py 据此初始化调色板。"""
+def set_theme_name(name: str | None, dark: bool = False) -> None:
+    """记住浅色或深色模式选定的颜色主题；深色传 None 表示沿用浅色。下次启动时 qt/theme.py 据此初始化调色板。"""
     data = load_settings()
-    data[_KEY_THEME_NAME_DARK if dark else _KEY_THEME_NAME] = name
+    if dark and name is None:
+        data.pop(_KEY_THEME_NAME_DARK, None)
+    else:
+        data[_KEY_THEME_NAME_DARK if dark else _KEY_THEME_NAME] = name
     save_settings(data)
 
 
@@ -768,6 +774,16 @@ def get_lite_mode_prompted() -> bool:
 def set_lite_mode_prompted() -> None:
     data = load_settings()
     data[_KEY_LITE_MODE_PROMPTED] = True
+    save_settings(data)
+
+
+def get_custom_bg_light_enabled() -> bool:
+    return bool(load_settings().get(_KEY_CUSTOM_BG_LIGHT_ENABLED, True))
+
+
+def set_custom_bg_light_enabled(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_CUSTOM_BG_LIGHT_ENABLED] = bool(enabled)
     save_settings(data)
 
 

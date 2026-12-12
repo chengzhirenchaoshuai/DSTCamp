@@ -1206,24 +1206,28 @@ def test_theme_set_theme():
 
 
 def test_theme_per_scheme_color_theme():
-    """浅色、深色各记一个颜色主题：深色没设过时沿用浅色；改不在用的模式只保存；切深浅色时换成该模式的主题。"""
+    """浅色、深色各记一个颜色主题：深色默认沿用浅色（浅色改了跟着变）；改不在用的模式只保存；
+    切深浅色时换成该模式的主题；深色可以改回沿用浅色。"""
 
     from dstools.qt.theme import Theme
     from dstools.shared import app_settings, palettes
 
     app_settings.set_theme_name("mint")
+    app_settings.set_theme_name(None, dark=True)
     app_settings.set_color_scheme("light")
     th = Theme()  # 不建 QApplication：只验证状态，不重设样式
-    assert th.name == "mint" and th.theme_name(True) == "mint"
+    assert th.name == "mint" and th.theme_name(True) == "mint" and th.dark_theme_follows_light
+    th.set_theme_for(False, "sky")
+    assert th.theme_name(True) == "sky"  # 沿用浅色：浅色改了深色跟着变
     th.set_theme_for(True, "twilight")
-    assert th.name == "mint" and app_settings.get_theme_name(True) == "twilight"
+    assert th.name == "sky" and app_settings.get_theme_name(True) == "twilight"
     th.set_color_scheme("dark")
     assert th.dark and th.name == "twilight"
     assert th.palette["PRIMARY"] == palettes.DARK_THEMES["twilight"]["PRIMARY"]
-    th.set_theme("sky")  # 主题菜单：改的是当前模式
-    assert app_settings.get_theme_name(True) == "sky" and app_settings.get_theme_name(False) == "mint"
+    th.set_theme_for(True, None)  # 改回沿用浅色
+    assert th.name == "sky" and app_settings.get_theme_name(True) is None
     th.set_color_scheme("light")
-    assert th.name == "mint"
+    assert th.name == "sky"
 
 
 def test_theme_palette_contrast():

@@ -21,9 +21,7 @@ from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared import app_settings
-from dstools.shared.custom_background import (
-    clear_custom_bg_image, effective_bg_path, get_custom_bg_path, set_custom_bg_image,
-)
+from dstools.shared.custom_background import get_custom_bg_path, preview_bg_path, set_custom_bg_image
 from dstools.shared.discovery import auto_klei_root
 from dstools.shared.font_styles import FONT_FAMILY_BY_STYLE, FONT_STYLE_NAMES
 from dstools.shared.resource_paths import cache_root_dir
@@ -277,10 +275,12 @@ class SettingsWindow(dialogs.Dialog):
     def _fill_scheme(self, page: QVBoxLayout, dark: bool) -> None:
         """浅色或深色模式一张卡片：颜色主题 + 背景图。改不在用的那个模式只保存，切到该模式时生效。"""
         card, layout = section_card(t("settings.custom_bg_dark" if dark else "settings.custom_bg_light"))
-        self._choice_buttons(layout, t("settings.color_theme_label"),
-                             [(name, t(f"theme.{name}")) for name in THEME_NAMES],
-                             lambda: theme.theme_name(dark),
-                             lambda name: theme.set_theme_for(dark, name))
+        choices = [(name, t(f"theme.{name}")) for name in THEME_NAMES]
+        if dark:  # 深色可沿用浅色的主题（之后改浅色主题时跟着变）
+            choices.insert(0, ("follow", t("settings.custom_bg_dark_follow")))
+        self._choice_buttons(layout, t("settings.color_theme_label"), choices,
+                             lambda: "follow" if dark and theme.dark_theme_follows_light else theme.theme_name(dark),
+                             lambda name: theme.set_theme_for(dark, None if name == "follow" else name))
         layout.addSpacing(6)
         self._background_slot(layout, dark)
         if app_settings.get_lite_mode_enabled():
@@ -289,8 +289,9 @@ class SettingsWindow(dialogs.Dialog):
         page.addWidget(card)
 
     def _background_slot(self, layout: QVBoxLayout, dark: bool) -> None:
-        """一套背景图：左边缩略图（显示这一模式实际用的图），右边名称与文件名、按钮、不透明度滑块。
-        深色模式多一组「沿用浅色 / 单独设置 / 不使用」。"""
+        """一套背景图：左边缩略图，右边名称与文件名、选项按钮、选图按钮、不透明度滑块。
+        浅色：使用 / 不使用；深色：沿用浅色 / 单独设置 / 不使用。「不使用」只是不显示，图片保留，
+        缩略图照常显示但变淡，误点了可以直接改回来。"""
         slot = QHBoxLayout()
         slot.setSpacing(12)
         thumb = _Thumbnail()
@@ -314,12 +315,34 @@ class SettingsWindow(dialogs.Dialog):
             set_custom_bg_image(Path(path_str), dark)
             return True
 
-        def choose() -> None:
-            if pick_file():
-                self._background_changed()
+        if dark:
+            modes = [(mode, t(f"settings.custom_bg_dark_{mode}")) for mode in app_settings.CUSTOM_BG_DARK_MODES]
+            current_mode = app_settings.get_custom_bg_dark_mode
+        else:
+            modes = [("on", t("settings.custom_bg_light_on")), ("off", t("settings.custom_bg_light_off"))]
+            current_mode = lambda: "on" if app_settings.get_custom_bg_light_enabled() else "off"  # noqa: E731
 
-        def clear() -> None:
-            clear_custom_bg_image(dark)
+        def pick_mode(mode: str) -> None:
+            if mode == current_mode():
+                return
+            # 要用自己的图却还没有图时先选一张，取消则保持原来的选项
+            if mode in ("custom", "on") and get_custom_bg_path(dark) is None and not pick_file():
+                return
+            if dark:
+                app_settings.set_custom_bg_dark_mode(mode)
+            else:
+                app_settings.set_custom_bg_light_enabled(mode == "on")
+            self._background_changed()
+
+        self._value_refreshers.append(self._choice_buttons(column, None, modes, current_mode, pick_mode))
+
+        def choose() -> None:
+            if not pick_file():
+                return
+            if dark:
+                app_settings.set_custom_bg_dark_mode("custom")
+            else:
+                app_settings.set_custom_bg_light_enabled(True)  # 选了新图就是要用它
             self._background_changed()
 
         file_row = QWidget()
@@ -329,27 +352,7 @@ class SettingsWindow(dialogs.Dialog):
         choose_btn.setAutoDefault(False)
         choose_btn.clicked.connect(choose)
         buttons.addWidget(choose_btn)
-        if not dark:  # 深色模式用「不使用」代替清除
-            clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
-            clear_btn.setAutoDefault(False)
-            clear_btn.clicked.connect(clear)
-            buttons.addWidget(clear_btn)
         buttons.addStretch()
-
-        if dark:
-            def pick_mode(mode: str) -> None:
-                if mode == app_settings.get_custom_bg_dark_mode():
-                    return
-                # 选「单独设置」时还没有深色图就先选一张，取消则保持原来的选项
-                if mode == "custom" and get_custom_bg_path(True) is None and not pick_file():
-                    return
-                app_settings.set_custom_bg_dark_mode(mode)
-                self._background_changed()
-
-            sync_mode = self._choice_buttons(
-                column, None, [(mode, t(f"settings.custom_bg_dark_{mode}")) for mode in app_settings.CUSTOM_BG_DARK_MODES],
-                app_settings.get_custom_bg_dark_mode, pick_mode)
-            self._value_refreshers.append(sync_mode)
         column.addWidget(file_row)
 
         opacity_row = QWidget()
@@ -380,16 +383,16 @@ class SettingsWindow(dialogs.Dialog):
         column.addStretch()
 
         def show_state() -> None:
-            shown = effective_bg_path(dark)
-            thumb.set_image(shown, self._window.devicePixelRatioF())
+            path, active = preview_bg_path(dark)
+            thumb.set_image(path, self._window.devicePixelRatioF(), active)
+            mode = current_mode()
             own = get_custom_bg_path(dark)
-            mode = app_settings.get_custom_bg_dark_mode() if dark else "custom"
-            if mode == "custom":
+            if mode in ("custom", "on"):
                 status.setText(own.name if own is not None else t("settings.custom_bg_none"))
             else:
-                status.setText("")  # 沿用浅色 / 不使用：按钮本身已经表明
-            file_row.setVisible(mode == "custom")
-            opacity_row.setVisible(shown is not None)
+                status.setText("")  # 沿用浅色 / 不使用：选项按钮本身已经表明
+            file_row.setVisible(not dark or mode == "custom")  # 深色只有单独设置时才选图
+            opacity_row.setVisible(active)
 
         self._value_refreshers.append(show_state)  # 浅色那张变了，深色"沿用"的缩略图也要跟着变
         show_state()
@@ -668,7 +671,8 @@ class _FontChoiceCard(QWidget):
 
 
 class _Thumbnail(QWidget):
-    """背景图缩略图：按物理像素居中裁剪填满，圆角描边；没有图时画占位文字。颜色在 paintEvent 里现取，跟随主题。"""
+    """背景图缩略图：按物理像素居中裁剪填满，圆角描边；没有图时画占位文字；不使用时图片变淡并标出「不使用」。
+    颜色在 paintEvent 里现取，跟随主题。"""
 
     _W, _H = 128, 72
 
@@ -676,9 +680,15 @@ class _Thumbnail(QWidget):
         super().__init__()
         self.setFixedSize(self._W, self._H)
         self._pixmap: QPixmap | None = None
+        self._key = None
+        self._active = True
 
-    def set_image(self, path: Path | None, dpr: float) -> None:
-        self._pixmap = _load_thumbnail(path, self._W, self._H, dpr) if path is not None else None
+    def set_image(self, path: Path | None, dpr: float, active: bool = True) -> None:
+        key = (str(path), path.stat().st_mtime_ns if path is not None and path.exists() else None, dpr)
+        if key != self._key:  # 同一张图不重复读
+            self._key = key
+            self._pixmap = _load_thumbnail(path, self._W, self._H, dpr) if path is not None else None
+        self._active = active
         self.update()
 
     def paintEvent(self, _event):
@@ -687,16 +697,22 @@ class _Thumbnail(QWidget):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         clip = QPainterPath()
         clip.addRoundedRect(rect, 6, 6)
+        painter.fillPath(clip, theme.color("CARD_BG"))
+        text = None
         if self._pixmap is not None:
             painter.save()
             painter.setClipPath(clip)
+            painter.setOpacity(1.0 if self._active else 0.3)
             painter.drawPixmap(0, 0, self._pixmap)
             painter.restore()
+            if not self._active:
+                text = t("settings.custom_bg_light_off")
         else:
-            painter.fillPath(clip, theme.color("CARD_BG"))
-            painter.setPen(theme.color("TEXT_MUTED"))
+            text = t("settings.custom_bg_thumb_none")
+        if text:
+            painter.setPen(theme.color("TEXT" if self._pixmap is not None else "TEXT_MUTED"))
             painter.setFont(theme.font("FONT_SIZE_SM"))
-            painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), t("settings.custom_bg_thumb_none"))
+            painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), text)
         painter.setPen(QPen(theme.color("CARD_BORDER"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(clip)
