@@ -13,12 +13,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap,
+    QAction, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget,
     QProgressBar, QSizePolicy, QStyle, QStyleOptionComboBox,
-    QSystemTrayIcon, QToolTip, QVBoxLayout, QWidget, QWidgetAction,
+    QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from dstools import __version__
@@ -45,9 +45,9 @@ from dstools.qt.widgets import (
 )
 from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, COLOR_SCHEMES, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
-    get_connect_code_use_ip, get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
-    get_hide_local_saves, get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
-    set_connect_code_use_ip, set_creation_wizard_size, set_hide_local_saves, set_lite_mode_enabled, set_lite_mode_prompted, set_minimize_on_close,
+    get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
+    get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
+    set_connect_code_use_ip, set_creation_wizard_size, set_hide_local_saves, set_lite_mode_enabled, set_lite_mode_prompted,
     set_window_ornaments_enabled, set_window_position, set_window_size,
 )
 from dstools.shared.resource_paths import bundled_resource_dir
@@ -198,7 +198,7 @@ class TitleBar(QWidget):
 
 
 class MenuStrip(QWidget):
-    """标题栏下方的文字菜单条：文件 / 主题 / 设置。
+    """标题栏下方的文字菜单条：文件 / 主题 / 设置 / 关于。设置和关于直接打开窗口，不带子菜单。
 
     切换语言不重建菜单（重建要重新登记 F5 快捷键，容易重复），保留 QAction 引用逐个 setText()。"""
 
@@ -212,21 +212,22 @@ class MenuStrip(QWidget):
         self._buttons: dict[str, QPushButton] = {}
         self._theme_actions: dict[str, ThemeMenuItem] = {}
         self._scheme_actions: dict[str, CheckMenuItem] = {}
-        for key, builder in (("menu.file", self._file_menu), ("menu.theme", self._theme_menu),
-                             ("menu.settings", self._settings_menu)):
+        for key, builder in (("menu.file", self._file_menu), ("menu.theme", self._theme_menu)):
             button = QPushButton()
             button.setFlat(True)
             button.setFixedHeight(26)
             button.setMenu(builder())
             self._buttons[key] = button
             self._layout.addWidget(button)
-        # "关于"不需要子菜单，直接绑命令
-        about_button = QPushButton()
-        about_button.setFlat(True)
-        about_button.setFixedHeight(26)
-        about_button.clicked.connect(self._window.show_about_dialog)
-        self._buttons["menu.about"] = about_button
-        self._layout.addWidget(about_button)
+        # "设置""关于"不需要子菜单，直接打开窗口
+        for key, handler in (("menu.settings", lambda: self._window.show_settings_window()),
+                             ("menu.about", self._window.show_about_dialog)):
+            button = QPushButton()
+            button.setFlat(True)
+            button.setFixedHeight(26)
+            button.clicked.connect(handler)
+            self._buttons[key] = button
+            self._layout.addWidget(button)
         self._layout.addStretch()
         self.setFixedHeight(31)
         theme.changed.connect(self.update)
@@ -235,16 +236,11 @@ class MenuStrip(QWidget):
             self._hide_for_client_mode()
 
     def _hide_for_client_mode(self) -> None:
-        """客户端模式：「文件」菜单（刷新、清理缓存、运行库）和设置里开服相关的项都用不到，隐藏；
-        保留语言、关闭时最小化到托盘。隐藏项两侧的分隔线由菜单自动合并。"""
+        """客户端模式：「文件」菜单（刷新）用不到，隐藏；设置窗口里只有常规和外观两类。"""
         self._buttons["menu.file"].setVisible(False)
         # 「刷新全部」的 F5 登记在整个窗口上，菜单隐藏后照样能按，要一并停用
         self._window.removeAction(self._refresh_action)
         self._refresh_action.setEnabled(False)
-        for action in (self._scenario_action, self._klei_root_action, self._hide_local_action,
-                       self._defender_action, self._cache_dir_action, self._public_host_action,
-                       self._use_ip_action, self._lite_action):
-            action.setVisible(False)
 
     def paintEvent(self, _event):
         # 菜单文字下方一条主题色分隔线，左右与菜单内容边距对齐；颜色和画法跟
@@ -259,67 +255,21 @@ class MenuStrip(QWidget):
         for key, button in self._buttons.items():
             button.setText(t(key))
         self._refresh_action.setText(t("app.refresh"))
-        self._clear_cache_action.setText(t("app.clear_cache_dir"))
-        self._vcredist_action.setText(t("app.install_vcredist"))
-        self._vcredist_action.setToolTip(t("app.install_vcredist_hint"))
         for name, action in self._theme_actions.items():
             action.setText(t(f"theme.{name}"))
         for scheme, action in self._scheme_actions.items():
             action.setText(t(f"theme.scheme_{scheme}"))
-        self._ornaments_action.setText(t("theme.ornaments"))
-        self._bg_settings_action.setText(t("theme.custom_bg_settings"))
-        self._font_settings_action.setText(t("theme.font_settings"))
-        self._minimize_action.setText(t("settings.minimize_on_close_label"))
-        self._lite_action.setText(t("settings.lite_mode_label"))
-        self._scenario_action.setText(t("settings.scenario_label"))
-        self._klei_root_action.setText(t("settings.klei_root_menu"))
-        self._hide_local_action.setText(t("settings.hide_local_saves"))
-        self._public_host_action.setText(t("settings.public_host_menu"))
-        self._use_ip_action.setText(t("settings.connect_code_use_ip"))
-        self._use_ip_action.setToolTip(t("settings.connect_code_use_ip_hint"))
-        self._defender_action.setText(t("settings.defender_label"))
-        self._cache_dir_action.setText(t("settings.cache_dir_menu"))
-        self._lang_menu.setTitle(t("settings.language_label"))
-        self._lang_actions["zh"].setText(t("menu.lang_zh"))
-        self._lang_actions["en"].setText(t("menu.lang_en"))
-        self._switch_mode_action.setText(self._switch_mode_text())
+        self._more_appearance_action.setText(t("settings.more_appearance"))
 
     def _file_menu(self) -> QMenu:
         menu = FrostedMenu(self)
-        # "安装运行库"的用途提示：不走 Qt 默认的悬停延迟（鼠标稍动就重新计时，
-        # 时有时无），悬停到这一项时立即显示，移到别的项或关闭菜单时收起。
-        menu.hovered.connect(self._on_file_menu_hovered)
-        menu.aboutToHide.connect(QToolTip.hideText)
         refresh = QAction(t("app.refresh"), self)
         refresh.setShortcut(QKeySequence(Qt.Key.Key_F5))
         refresh.triggered.connect(self._window.refresh_all)
         menu.addAction(refresh)
         self._window.addAction(refresh)  # 让 F5 在整个窗口内生效
         self._refresh_action = refresh
-
-        # 跟"刷新全部"一样不依赖当前选没选存档，随时能点——清空的是图标/解析/翻译
-        # 这些按需自动重建的缓存，不影响存档数据，不需要重启。
-        clear_cache = QAction(t("app.clear_cache_dir"), self)
-        clear_cache.triggered.connect(self._window.clear_cache_dir)
-        menu.addAction(clear_cache)
-        self._clear_cache_action = clear_cache
-
-        # 手动入口：Mod 页会自动探测缺运行库并提示，这里兜底漏检的情况
-        vcredist = QAction(t("app.install_vcredist"), self)
-        vcredist.setToolTip(t("app.install_vcredist_hint"))
-        vcredist.triggered.connect(self._window.install_vcredist)
-        menu.addAction(vcredist)
-        self._vcredist_action = vcredist
         return menu
-
-    def _on_file_menu_hovered(self, action: QAction) -> None:
-        if action is self._vcredist_action:
-            menu = self.sender()
-            # 提示显示在这一项的右侧，跟菜单项同一高度。
-            rect = menu.actionGeometry(action)
-            QToolTip.showText(menu.mapToGlobal(rect.topRight()) + QPoint(8, 0), action.toolTip(), menu)
-        else:
-            QToolTip.hideText()
 
     def _theme_menu(self) -> QMenu:
         menu = FrostedMenu(self)
@@ -342,106 +292,10 @@ class MenuStrip(QWidget):
                 lambda s=scheme: theme.set_color_scheme(s),
                 lambda s=scheme: theme.color_scheme == s))
         menu.addSeparator()
-        # 下面几项也用同款自绘项：原生 QAction 有勾选列，文字起点跟主题项对不齐。
-        # 点缀图案随主题，这里是总开关
-        self._ornaments_action = add_item(CheckMenuItem(
-            menu, t("theme.ornaments"),
-            lambda: self._window.set_ornaments_enabled(not get_window_ornaments_enabled()),
-            _ornaments_effective))
-        # 背景图/字体样式是跟颜色主题解耦的全局设置，点开只弹设置窗口，不切主题。
-        self._bg_settings_action = add_item(CheckMenuItem(
-            menu, t("theme.custom_bg_settings"), self._window.show_custom_bg_dialog))
-        self._font_settings_action = add_item(CheckMenuItem(
-            menu, t("theme.font_settings"), self._window.show_font_settings_dialog))
+        # 点缀、背景图、字体都在设置窗口的「外观」里；也用同款自绘项，文字起点跟主题项对齐
+        self._more_appearance_action = add_item(CheckMenuItem(
+            menu, t("settings.more_appearance"), lambda: self._window.show_settings_window("appearance")))
         return menu
-
-    def _settings_menu(self) -> QMenu:
-        menu = FrostedMenu(self)
-        lang_menu = FrostedMenu(t("settings.language_label"), self)
-        lang_group = QActionGroup(self)
-        self._lang_actions: dict[str, QAction] = {}
-        for code, key in (("zh", "menu.lang_zh"), ("en", "menu.lang_en")):
-            action = QAction(t(key), self, checkable=True)
-            action.setChecked(get_lang() == code)
-            action.triggered.connect(lambda _checked=False, c=code: self._window.switch_language(c))
-            lang_group.addAction(action)
-            lang_menu.addAction(action)
-            self._lang_actions[code] = action
-        menu.addMenu(lang_menu)
-        self._lang_menu = lang_menu
-        menu.addSeparator()
-        scenario = QAction(t("settings.scenario_label"), self)
-        scenario.triggered.connect(self._window.show_scenario_dialog)
-        menu.addAction(scenario)
-        self._scenario_action = scenario
-        klei_root = QAction(t("settings.klei_root_menu"), self)
-        klei_root.triggered.connect(self._window.show_klei_root_dialog)
-        menu.addAction(klei_root)
-        self._klei_root_action = klei_root
-        hide_local = QAction(t("settings.hide_local_saves"), self, checkable=True)
-        hide_local.setChecked(get_hide_local_saves())
-        hide_local.triggered.connect(self._set_hide_local_saves)
-        menu.addAction(hide_local)
-        self._hide_local_action = hide_local
-        defender = QAction(t("settings.defender_label"), self)
-        defender.triggered.connect(self._window.show_defender_dialog)
-        menu.addAction(defender)
-        self._defender_action = defender
-        cache_dir = QAction(t("settings.cache_dir_menu"), self)
-        cache_dir.triggered.connect(self._window.show_cache_dir_dialog)
-        menu.addAction(cache_dir)
-        self._cache_dir_action = cache_dir
-        public_host = QAction(t("settings.public_host_menu"), self)
-        public_host.triggered.connect(self._window.show_public_host_dialog)
-        menu.addAction(public_host)
-        self._public_host_action = public_host
-        use_ip = QAction(t("settings.connect_code_use_ip"), self, checkable=True)
-        use_ip.setToolTip(t("settings.connect_code_use_ip_hint"))
-        use_ip.setChecked(get_connect_code_use_ip())
-        use_ip.triggered.connect(self._set_connect_code_use_ip)
-        menu.addAction(use_ip)
-        menu.setToolTipsVisible(True)  # 这一项要靠悬停说明取舍
-        self._use_ip_action = use_ip
-        menu.addSeparator()
-        minimize = QAction(t("settings.minimize_on_close_label"), self, checkable=True)
-        minimize.setChecked(get_minimize_on_close())
-        minimize.triggered.connect(lambda checked: set_minimize_on_close(bool(checked)))
-        menu.addAction(minimize)
-        self._minimize_action = minimize
-        lite = QAction(t("settings.lite_mode_label"), self, checkable=True)
-        lite.setChecked(get_lite_mode_enabled())
-        lite.triggered.connect(lambda checked: self._window.set_lite_mode(bool(checked)))
-        menu.addAction(lite)
-        self._lite_action = lite
-        menu.addSeparator()
-        switch_mode = QAction(self._switch_mode_text(), self)
-        switch_mode.triggered.connect(self._window.switch_app_mode)
-        menu.addAction(switch_mode)
-        self._switch_mode_action = switch_mode
-        return menu
-
-    def _switch_mode_text(self) -> str:
-        return t("app_mode.switch_to_full" if self._window.client_mode else "app_mode.switch_to_client")
-
-    def _set_hide_local_saves(self, checked: bool) -> None:
-        ctx = self._window.ctx
-        selected = ctx.selected_cluster()
-        # 选中的本地存档要被隐藏（切走）时，先处理未保存的改动；取消就恢复勾选
-        if (checked and selected is not None and selected.source == SaveSource.LOCAL
-                and not ctx.cluster_running(selected) and not ctx.confirm_unsaved()):
-            self._hide_local_action.setChecked(False)
-            return
-        set_hide_local_saves(bool(checked))
-        ctx.local_saves_visibility_changed()
-
-    def _set_connect_code_use_ip(self, checked: bool) -> None:
-        set_connect_code_use_ip(bool(checked))
-        # 本地服务器页据此重新生成穿透连接代码
-        self._window.ctx.public_connect_host_changed.emit()
-
-    def sync_lite_mode_check(self) -> None:
-        """轻量模式在菜单外（启动提醒）被改时同步勾选状态；setChecked 不触发 triggered。"""
-        self._lite_action.setChecked(get_lite_mode_enabled())
 
 
 class _RefreshingCombo(QComboBox):
@@ -1033,6 +887,36 @@ class MainWindow(QWidget):
         else:
             dialogs.show_error(self, t("app.install_vcredist"), t("mod.vcredist_installer_missing"))
 
+    def show_settings_window(self, category: str = "general") -> None:
+        """「设置」窗口；category 指定打开时选中的分类（如主题菜单的「更多外观设置」打开外观）。"""
+        from dstools.qt.settings_window import SettingsWindow
+
+        SettingsWindow(self, category).exec()
+
+    def show_unattended_dialog(self) -> None:
+        from dstools.qt.server.unattended_dialog import UnattendedSettingsDialog
+
+        UnattendedSettingsDialog(self).exec()
+
+    def app_mode_switch_text(self) -> str:
+        return t("app_mode.switch_to_full" if self.client_mode else "app_mode.switch_to_client")
+
+    def set_hide_local_saves(self, checked: bool) -> bool:
+        """隐藏/显示存档下拉里的本地存档。选中的本地存档要被隐藏（切走）时先处理未保存的改动，取消则返回 False。"""
+        ctx = self.ctx
+        selected = ctx.selected_cluster()
+        if (checked and selected is not None and selected.source == SaveSource.LOCAL
+                and not ctx.cluster_running(selected) and not ctx.confirm_unsaved()):
+            return False
+        set_hide_local_saves(bool(checked))
+        ctx.local_saves_visibility_changed()
+        return True
+
+    def set_connect_code_use_ip(self, checked: bool) -> None:
+        set_connect_code_use_ip(bool(checked))
+        # 本地服务器页据此重新生成穿透连接代码
+        self.ctx.public_connect_host_changed.emit()
+
     def show_custom_bg_dialog(self) -> None:
         from dstools.qt.settings_dialogs import BackgroundImageDialog
 
@@ -1271,7 +1155,6 @@ class MainWindow(QWidget):
     def set_lite_mode(self, enabled: bool) -> None:
         """切换轻量模式并立即生效：背景图、文字描边和点缀随之卸下或恢复；动画和启动预热从下一次起按新设置。"""
         set_lite_mode_enabled(enabled)
-        self.menu_strip.sync_lite_mode_check()
         self.background.reload()
         self.text_halo.refresh()
         self._ornaments.set_enabled(_ornaments_effective())
