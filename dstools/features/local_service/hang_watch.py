@@ -6,6 +6,9 @@
 依据（2026-12-10 离线专服实测）：空服暂停（Sim paused）时控制台命令照常执行，0.1 秒内回显，
 所以没人在线也能探测；Lua 死循环等卡住主线程时命令不执行。
 两次检查间隔过长（电脑睡眠后唤醒、界面线程被别的事卡住）时重新计时，不拿这段时间算无响应。
+
+只有至少回应过一次心跳的进程才参与判定：从没回应过，说明这个环境下心跳本身不可用（例如有 Mod 改写了
+全局 print，或专服不执行 DSTCamp 发去的控制台命令），这时"没回音"不代表卡死，强杀只会反复踢掉玩家。
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ class HangDetector:
         self.last_check = now
         self.seq = 0
         self.unanswered = 0
+        self.armed = False  # 收到过回音才判定卡死（见模块说明）
 
     def check(self, now: float, *, interval: float = HEARTBEAT_INTERVAL,
               timeout: float = HANG_TIMEOUT) -> tuple[bool, bool]:
@@ -46,8 +50,13 @@ class HangDetector:
         if now - self.last_check > max(_GAP_RESET, interval * 3):
             self.last_reply, self.unanswered = now, 0
         self.last_check = now
-        hung = self.unanswered >= HANG_MIN_UNANSWERED and now - self.last_reply >= timeout
+        hung = self.armed and self.unanswered >= HANG_MIN_UNANSWERED and now - self.last_reply >= timeout
         return now - self.last_sent >= interval, hung
+
+    @property
+    def unsupported(self) -> bool:
+        """已发了 HANG_MIN_UNANSWERED 次心跳却一次回音都没有：这个进程探测不了卡死。"""
+        return not self.armed and self.unanswered >= HANG_MIN_UNANSWERED
 
     def sent(self, now: float) -> int:
         self.last_sent = now
@@ -56,6 +65,9 @@ class HangDetector:
         return self.seq
 
     def replied(self, at: float) -> None:
+        """at 为进程最近一次心跳回音的时刻（没有过为 0）。"""
+        if at > 0:
+            self.armed = True
         if at > self.last_reply:
             self.last_reply = at
             self.unanswered = 0

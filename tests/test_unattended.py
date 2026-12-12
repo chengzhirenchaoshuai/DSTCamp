@@ -71,7 +71,8 @@ def test_loaded_version_prefers_newer_files() -> None:
 
 
 def test_hang_detector() -> None:
-    """连续 3 次心跳没回音且超过 5 分钟才判卡死；有回音就清零；检查间隔过长（睡眠唤醒）重新计时。"""
+    """连续 3 次心跳没回音且超过 5 分钟才判卡死；有回音就清零；检查间隔过长（睡眠唤醒）重新计时；
+    从没回应过心跳的进程（心跳在这个环境下不可用）不判卡死。"""
     from dstools.features.local_service.hang_watch import HangDetector, heartbeat_command, parse_heartbeat
     from dstools.features.local_service.player_commands import is_query_output
 
@@ -93,10 +94,20 @@ def test_hang_detector() -> None:
     assert hung and 119.5 + 300 <= now <= 119.5 + 300 + 70, now
 
     det = HangDetector(0.0)
-    for moment in (0.0, 60.0, 120.0):
+    det.replied(0.5)
+    for moment in (60.0, 120.0, 180.0):
         det.check(moment)
         det.sent(moment)
     assert not det.check(1000.0)[1], "两次检查隔了很久（电脑睡眠唤醒）不算无响应"
+
+    det = HangDetector(0.0)
+    for moment in range(0, 1200, 60):
+        send, hung = det.check(float(moment))
+        assert not hung, "从没回应过心跳的不判卡死"
+        if send:
+            det.sent(float(moment))
+        det.replied(0.0)
+    assert det.unsupported
 
 
 if __name__ == "__main__":

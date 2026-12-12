@@ -20,6 +20,7 @@ class HangMonitor:
         self._controller = controller
         self._detectors: dict[object, HangDetector] = {}  # 进程对象 -> 心跳状态（重新开服是新的进程对象）
         self._reported: set[object] = set()                 # 已提醒过卡死、但不处理的进程
+        self._unsupported: set[object] = set()              # 已记过"探测不了卡死"的进程
 
     def poll(self) -> None:
         now = time.monotonic()
@@ -30,6 +31,7 @@ class HangMonitor:
         for proc in [proc for proc in self._detectors if proc not in alive]:
             del self._detectors[proc]
         self._reported &= alive
+        self._unsupported &= alive
         for proc in running:
             detector = self._detectors.get(proc)
             if detector is None:
@@ -38,7 +40,14 @@ class HangMonitor:
             send, hung = detector.check(now)
             if hung:
                 self._on_hung(proc, detector, now)
-            elif send:
+                continue
+            if detector.unsupported and proc not in self._unsupported:
+                self._unsupported.add(proc)
+                cluster = self._page._cluster_for_running_process(proc, None)
+                if cluster is not None:
+                    self._controller._log(cluster, f"{proc.shard_name} 一直没有回应心跳（可能有 Mod 改写了 print，"
+                                                   "或专服不执行 DSTCamp 发去的控制台命令），这次运行不做卡死探测")
+            if send:
                 proc.send_command(heartbeat_command(detector.sent(now)))
 
     def _on_hung(self, proc, detector: HangDetector, now: float) -> None:
