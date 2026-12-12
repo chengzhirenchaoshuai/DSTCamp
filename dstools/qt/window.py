@@ -209,8 +209,8 @@ class MenuStrip(QWidget):
         self._window = window
         self._layout = QHBoxLayout(self)
         # 底部留 3px 给主题色分隔线（见 paintEvent），菜单项之间拉开一点间距。
-        # 左边距让「设置」的文字（按钮自带 8px 内边距）与下方存档栏的文字左边缘对齐，不贴窗口边
-        self._layout.setContentsMargins(16, 0, 6, 3)
+        # 左边距让「设置」的文字（按钮自带 8px 内边距）与标题栏图标右边的标题文字左边缘对齐，不贴窗口边
+        self._layout.setContentsMargins(28, 0, 6, 3)
         self._layout.setSpacing(10)
         self._buttons: dict[str, QPushButton] = {}
         for key, handler in (("menu.settings", lambda: self._window.show_settings_window()),
