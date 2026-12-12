@@ -1124,23 +1124,24 @@ class LocalServicePage(Page):
         # 横向 Fixed、宽度取 sizeHint：随字号自适应，不随窗口拉伸（写死宽度在大字号下会溢出）
         for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._net_check_btn):
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        for button in buttons:
+        # 左边是控制服务器的启停按钮，右边是工具（获取日志、网络体检），中间留空分开两组
+        for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn):
             btn_row.addWidget(button)
         btn_row.addStretch()
+        for button in (self._logs_btn, self._net_check_btn):
+            btn_row.addWidget(button)
         layout.addLayout(btn_row)
 
         # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
         auto_row = QHBoxLayout()
-        auto_row.setSpacing(8)
-        self._unattended_btn = dialogs.style_button(QPushButton(t("local.unattended_settings_btn")), "secondary")
+        self._unattended_btn = QPushButton(t("local.unattended_settings_btn"))
+        self._unattended_btn.setFlat(True)
         self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
-        self._unattended_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._unattended_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._unattended_btn.setToolTip(t("local.unattended_entry_tip"))
         self._unattended_btn.clicked.connect(self._open_unattended_settings)
-        self._unattended_summary = QLabel()
-        self._unattended_summary.setProperty("muted", True)
-        self._unattended_summary.setFont(theme.font("FONT_SIZE_SM"))
         auto_row.addWidget(self._unattended_btn)
-        auto_row.addWidget(self._unattended_summary, 1)
+        auto_row.addStretch()
         layout.addLayout(auto_row)
         self._console_banner = Banner()
         self._console_banner.set_clickable(True)
@@ -1179,13 +1180,10 @@ class LocalServicePage(Page):
         self._extra_args_edit.editingFinished.connect(self._save_extra_args)
         extra_row.addWidget(self._extra_args_edit)
         extra_row.addStretch()
-        layout.addLayout(extra_row)
-
-        layout.addStretch()
 
         self._connect_row = QWidget()
         connect_layout = QVBoxLayout(self._connect_row)
-        connect_layout.setContentsMargins(0, 4, 0, 0)
+        connect_layout.setContentsMargins(0, 8, 0, 0)
         self._lan_row = _ConnectRow(t("local.lan_connect_label"), t("local.lan_connect_hint"), self._copy_lan_connect)
         self._public_row = _ConnectRow(t("local.public_connect_label"), t("local.public_connect_hint"), self._copy_public_connect)
         self._nat_row = _ConnectRow(t("local.nat_connect_label"), t("local.nat_connect_hint"), self._copy_nat_connect)
@@ -1200,12 +1198,36 @@ class LocalServicePage(Page):
         connect_layout.addWidget(self._remote_hint)
         layout.addWidget(self._connect_row)
         self._connect_row.setVisible(False)
+
+        # 不常用的额外启动参数收进「高级选项」；已经填了参数时默认展开，免得忘了它在生效
+        self._advanced_btn = QPushButton()
+        self._advanced_btn.setFlat(True)
+        self._advanced_btn.setFont(theme.font("FONT_SIZE_SM"))
+        self._advanced_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._advanced_btn.clicked.connect(lambda: self._set_advanced_open(not self._extra_box.isVisibleTo(left)))
+        advanced_row = QHBoxLayout()
+        advanced_row.setContentsMargins(0, 6, 0, 0)
+        advanced_row.addWidget(self._advanced_btn)
+        advanced_row.addStretch()
+        layout.addLayout(advanced_row)
+        self._extra_box = QWidget(left)
+        self._extra_box.setLayout(extra_row)
+        extra_row.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._extra_box)
+        layout.addStretch()
+        self._set_advanced_open(bool(self._extra_args_edit.text().strip()))
         # 在「好友直连」页签开关房间后，回来时穿透行和提示要跟着变
         self.ctx.netbridge_host.changed.connect(self._on_netbridge_changed)
         # 切字号后重算三行列宽，避免大/特大字号下直连代码文字被固定宽度裁剪。
         theme.changed.connect(self._update_connect_widths)
         self._apply_connect_titles()  # 按开服场景定名称，内含列宽计算
         return left
+
+    def _set_advanced_open(self, opened: bool) -> None:
+        self._extra_box.setVisible(opened)
+        self._advanced_btn.setText(f"{'▾' if opened else '▸'} {t('local.advanced_toggle')}")
+        if opened:
+            QTimer.singleShot(0, self._align_extra_args_width)  # 展开后才有位置可量
 
     def _update_connect_widths(self) -> None:
         """切字号后重新计算三行直连代码的标题/状态列宽，避免大字号下文字被裁剪。"""
@@ -1301,16 +1323,15 @@ class LocalServicePage(Page):
     def _refresh_unattended_summary(self) -> None:
         c = self.unattended_cluster()
         if c is None:
-            self._unattended_summary.setText("")
-            return
+            text = f"{t('local.unattended_settings_btn')}  ›"
+        else:
+            def state(enabled: bool) -> str:
+                return t("local.unattended_on") if enabled else t("local.unattended_off")
 
-        def state(enabled: bool) -> str:
-            return t("local.unattended_on") if enabled else t("local.unattended_off")
-
-        self._unattended_summary.setText(t(
-            "local.unattended_summary",
-            crash=state(get_auto_restart_enabled(str(c.path))),
-            update=state(get_update_restart_enabled(str(c.path)))))
+            text = t("local.unattended_entry", crash=state(get_auto_restart_enabled(str(c.path))),
+                     update=state(get_update_restart_enabled(str(c.path))))
+        if self._unattended_btn.text() != text:
+            self._unattended_btn.setText(text)
 
     def _open_unattended_settings(self) -> None:
         self.window().show_settings_window("unattended")
@@ -4613,3 +4634,4 @@ class LocalServicePage(Page):
 
     def retranslate(self) -> None:
         self.on_cluster_changed(self.get_cluster())
+        self._set_advanced_open(self._extra_box.isVisibleTo(self))  # 带箭头的文字不在对照表里
