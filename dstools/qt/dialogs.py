@@ -85,6 +85,12 @@ def style_button(button: QPushButton, variant: str, risky: bool = False) -> QPus
     return button
 
 
+def set_variant(button: QPushButton, variant: str, risky: bool = False) -> None:
+    """按状态切换按钮外观（如「开启映射」与「关闭映射」轮流当主按钮）：没变就不重设，轮询里反复调用不重算样式。"""
+    if button.property("variant") != variant or bool(button.property("risky")) != risky:
+        style_button(button, variant, risky)
+
+
 # ── 消息框 ──────────────────────────────────────────────────────────────
 
 # 图标：底色键（None 表示固定色）、固定色、符号。警告用固定琥珀色，各主题里都醒目。

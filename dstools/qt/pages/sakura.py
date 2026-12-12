@@ -204,11 +204,11 @@ class _FrpcRecoveryDialog(dialogs.Dialog):
         self._status_label = self.text_label("")
         self.body.addWidget(self._status_label)
         row = QHBoxLayout()
-        open_security = QPushButton(t("sakura.frpc_recovery_open_security"))
+        open_security = dialogs.style_button(QPushButton(t("sakura.frpc_recovery_open_security")), "secondary")
         open_security.clicked.connect(self._open_security)
-        open_folder = QPushButton(t("sakura.frpc_recovery_open_folder"))
+        open_folder = dialogs.style_button(QPushButton(t("sakura.frpc_recovery_open_folder")), "secondary")
         open_folder.clicked.connect(self._open_folder)
-        copy_path = QPushButton(t("sakura.frpc_recovery_copy_path"))
+        copy_path = dialogs.style_button(QPushButton(t("sakura.frpc_recovery_copy_path")), "secondary")
         copy_path.clicked.connect(self._copy_path)
         recheck = QPushButton(t("sakura.frpc_recovery_recheck"))
         recheck.clicked.connect(self._recheck)
@@ -290,6 +290,7 @@ class _SakuraMappingPanel(QWidget):
         self._adoptable_tunnels: list[dict] = []  # 最近一次加载时列给用户选的已有隧道（含在线、不能勾的）
         self._extra_tunnels_by_key: dict[tuple[str, str], list[dict]] = {}  # 世界挂着的非主隧道
         self._any_mapped = False
+        self._sync_button_tiers()
         self._offline = False  # 最近一次加载樱花接口失败，分片行按本机映射记录显示
         self._frpc_health: SakuraFrpcHealth | None = None
 
@@ -309,10 +310,10 @@ class _SakuraMappingPanel(QWidget):
         self._token_label.setFont(theme.font("FONT_SIZE_SM"))
         self._token_label.setStyleSheet(f"font-family: Consolas; color: {theme.hex('TEXT')};")
         row1.addWidget(self._token_label)
-        change_btn = QPushButton(t("token.change"))
+        change_btn = dialogs.style_button(QPushButton(t("token.change")), "secondary")
         change_btn.clicked.connect(self._change_token)
         row1.addWidget(change_btn)
-        dashboard_btn = QPushButton(t("sakura.open_dashboard_btn"))
+        dashboard_btn = dialogs.style_button(QPushButton(t("sakura.open_dashboard_btn")), "secondary")
         dashboard_btn.clicked.connect(lambda: webbrowser.open("https://www.natfrp.com/user/"))
         row1.addWidget(dashboard_btn)
         row1.addStretch()
@@ -321,10 +322,10 @@ class _SakuraMappingPanel(QWidget):
         form.addWidget(QLabel(t("sakura.node_label")), 1, 0)
         row2 = QHBoxLayout()
         row2.setSpacing(8)
-        self._node_btn = QPushButton(t("sakura.node_none_selected"))
+        self._node_btn = dialogs.style_button(QPushButton(t("sakura.node_none_selected")), "secondary")
         self._node_btn.clicked.connect(self._open_node_picker)
         row2.addWidget(self._node_btn)
-        refresh_btn = QPushButton(t("sakura.node_refresh_btn"))
+        refresh_btn = dialogs.style_button(QPushButton(t("sakura.node_refresh_btn")), "secondary")
         refresh_btn.clicked.connect(self._reload_async)
         row2.addWidget(refresh_btn)
         row2.addStretch()
@@ -558,6 +559,7 @@ class _SakuraMappingPanel(QWidget):
         mapped = self._mapped_shards(cluster) if cluster and cluster.shards else []
         if not mapped:
             self._any_mapped = False
+            self._sync_button_tiers()
             self._frpc_row.setVisible(False)
             self._render_shard_placeholders(empty_text)
             if cluster:
@@ -576,6 +578,7 @@ class _SakuraMappingPanel(QWidget):
                 label.setProperty("muted", True)
             self._shards_grid.addWidget(label, row, 1)
         self._any_mapped = True
+        self._sync_button_tiers()
         self._action_btn.setVisible(True)
         self._action_btn.setText(t("sakura.disable_btn"))
         self._action_btn.setEnabled(True)
@@ -698,7 +701,7 @@ class _SakuraMappingPanel(QWidget):
                 port_label.setToolTip("\n".join(tips))
                 self._shards_grid.addWidget(port_label, row, 2)
                 is_master = self._is_master_shard(shard)
-                copy_btn = QPushButton(t("sakura.copy_connect_btn"))
+                copy_btn = dialogs.style_button(QPushButton(t("sakura.copy_connect_btn")), "secondary")
                 copy_btn.setEnabled(is_master)
                 copy_btn.clicked.connect(lambda _c=False, tuns=group: self._copy_connect_string(tuns))
                 if not is_master:
@@ -712,6 +715,7 @@ class _SakuraMappingPanel(QWidget):
         self._action_btn.setVisible(True)
         self._action_btn.setText(t("sakura.disable_btn") if any_mapped else t("sakura.enable_btn"))
         self._any_mapped = any_mapped
+        self._sync_button_tiers()
         if any_mapped:
             self._frpc_health = inspect_sakura_frpc()
             self._frpc_row.setVisible(True)
@@ -866,6 +870,17 @@ class _SakuraMappingPanel(QWidget):
         else:
             button_text = t("sakura.frpc_stop_btn" if running else "sakura.frpc_start_btn")
         self._frpc_toggle_btn.setText(button_text)
+        self._sync_button_tiers()
+
+    def _sync_button_tiers(self) -> None:
+        """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），
+        frpc 没在运行时「启动」（或「下载」）是下一步、为主按钮，运行中「停止」为次要。"""
+        if not hasattr(self, "_frpc_toggle_btn") or not hasattr(self, "_action_btn"):
+            return  # 构造早期按钮还没建好
+        mapped = bool(getattr(self, "_any_mapped", False))
+        running = bool(getattr(self, "_frpc_shown_running", False))
+        dialogs.set_variant(self._action_btn, "secondary" if mapped else "primary", risky=mapped)
+        dialogs.set_variant(self._frpc_toggle_btn, "primary" if mapped and not running else "secondary")
 
     def _frpc_hints(self, cluster) -> str:
         hints = []

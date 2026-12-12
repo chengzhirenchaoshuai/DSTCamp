@@ -202,10 +202,10 @@ class _NodeSettingsDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        auth_btn = QPushButton(t("selfhost.ssh_auth_btn"))
+        auth_btn = dialogs.style_button(QPushButton(t("selfhost.ssh_auth_btn")), "secondary")
         auth_btn.clicked.connect(panel._open_ssh_auth_dialog)
         actions.addWidget(auth_btn)
-        self._conn_settings_btn = QPushButton(t("selfhost.conn_settings_btn"))
+        self._conn_settings_btn = dialogs.style_button(QPushButton(t("selfhost.conn_settings_btn")), "secondary")
         self._conn_settings_btn.clicked.connect(self._on_conn_settings_clicked)
         actions.addWidget(self._conn_settings_btn)
         self._deploy_btn = QPushButton(t("selfhost.ssh_deploy_btn"))
@@ -284,14 +284,14 @@ class _ConnectionSettingsDialog(dialogs.Dialog):
 
         tools = QHBoxLayout()
         tools.setSpacing(8)
-        self._read_btn = QPushButton(t("selfhost.read_from_server_btn"))
+        self._read_btn = dialogs.style_button(QPushButton(t("selfhost.read_from_server_btn")), "secondary")
         self._read_btn.setAutoDefault(False)
         self._read_btn.setEnabled(ssh_conn is not None)
         self._read_btn.setToolTip(t("selfhost.read_from_server_hint") if ssh_conn else t("selfhost.deploy_needs_auth_hint"))
         self._read_btn.clicked.connect(self._read_from_server)
         tools.addWidget(self._read_btn)
         # 只填进输入框，点保存才生效；新 Token 还要重新部署写到服务器，见按钮提示
-        regen_btn = QPushButton(t("selfhost.regen_token_btn"))
+        regen_btn = dialogs.style_button(QPushButton(t("selfhost.regen_token_btn")), "secondary")
         regen_btn.setToolTip(t("selfhost.regen_token_hint"))
         regen_btn.setAutoDefault(False)
         regen_btn.clicked.connect(lambda: self._token_edit.setText(deploy.generate_token()))
@@ -371,10 +371,10 @@ class _LobbySettingsDialog(QDialog):
         self._mihomo_path_label.setWordWrap(True)
         layout.addWidget(self._mihomo_path_label)
         mihomo_row = QHBoxLayout()
-        download_btn = QPushButton(t("selfhost.lobby_accel_download_mihomo"))
+        download_btn = dialogs.style_button(QPushButton(t("selfhost.lobby_accel_download_mihomo")), "secondary")
         download_btn.clicked.connect(panel._open_mihomo_download)
         mihomo_row.addWidget(download_btn)
-        select_btn = QPushButton(t("selfhost.lobby_accel_select_mihomo"))
+        select_btn = dialogs.style_button(QPushButton(t("selfhost.lobby_accel_select_mihomo")), "secondary")
         select_btn.clicked.connect(self._on_select_mihomo)
         mihomo_row.addWidget(select_btn)
         mihomo_row.addStretch()
@@ -434,6 +434,7 @@ class SelfHostPanel(QWidget):
         self._diagnostic_busy = False
         self._current_cluster = None
         self._any_mapped = False
+        self._sync_button_tiers()
         self._last_status: probe.ServerStatus | None = None
         self._probing = False
         self._probe_cycle_started = False
@@ -460,10 +461,10 @@ class SelfHostPanel(QWidget):
         status_heading.setFont(theme.font("FONT_SIZE_BASE", bold=True))
         status_row.addWidget(status_heading)
         status_row.addStretch()
-        self._probe_btn = QPushButton(t("selfhost.probe_now_btn"))
+        self._probe_btn = dialogs.style_button(QPushButton(t("selfhost.probe_now_btn")), "secondary")
         self._probe_btn.clicked.connect(self._run_probe_manual)
         status_row.addWidget(self._probe_btn)
-        self._manage_btn = QPushButton(t("selfhost.node_manage_btn"))
+        self._manage_btn = dialogs.style_button(QPushButton(t("selfhost.node_manage_btn")), "secondary")
         self._manage_btn.clicked.connect(self._open_node_settings)
         status_row.addWidget(self._manage_btn)
         status_layout.addLayout(status_row)
@@ -538,7 +539,7 @@ class SelfHostPanel(QWidget):
         self._action_btn = QPushButton(t("selfhost.enable_btn"))
         self._action_btn.clicked.connect(self._on_action_btn)
         action_row.addWidget(self._action_btn)
-        self._conn_check_btn = QPushButton(t("selfhost.conn_check_btn"))
+        self._conn_check_btn = dialogs.style_button(QPushButton(t("selfhost.conn_check_btn")), "secondary")
         self._conn_check_btn.clicked.connect(self._check_connectivity)
         action_row.addWidget(self._conn_check_btn)
         # frpc 状态和启停按钮放在操作行的下一行，跟樱花映射面板一致。
@@ -590,10 +591,10 @@ class SelfHostPanel(QWidget):
         self._lobby_status_label = QLabel(t("selfhost.lobby_accel_status_stopped"))
         row.addWidget(self._lobby_status_label)
         row.addStretch()
-        self._diag_btn = QPushButton(t("selfhost.lobby_diag_btn"))
+        self._diag_btn = dialogs.style_button(QPushButton(t("selfhost.lobby_diag_btn")), "secondary")
         self._diag_btn.clicked.connect(self._start_lobby_diagnostic)
         row.addWidget(self._diag_btn)
-        self._lobby_settings_btn = QPushButton(t("selfhost.lobby_settings_btn"))
+        self._lobby_settings_btn = dialogs.style_button(QPushButton(t("selfhost.lobby_settings_btn")), "secondary")
         self._lobby_settings_btn.clicked.connect(self._open_lobby_settings)
         row.addWidget(self._lobby_settings_btn)
         layout.addLayout(row)
@@ -942,7 +943,7 @@ class SelfHostPanel(QWidget):
                 self._shards_grid.addWidget(mapped_label, row, 1)
                 self._shards_grid.addWidget(QLabel(t("sakura.port_display", remote=remote_port)), row, 2)
                 is_master = self._is_master_shard(shard)
-                copy_btn = QPushButton(t("sakura.copy_connect_btn"))
+                copy_btn = dialogs.style_button(QPushButton(t("sakura.copy_connect_btn")), "secondary")
                 copy_btn.setEnabled(is_master)
                 copy_btn.clicked.connect(lambda _c=False, s=shard, p=remote_port: self._copy_connect_string(s, p))
                 if not is_master:
@@ -956,6 +957,7 @@ class SelfHostPanel(QWidget):
         self._action_btn.setVisible(True)
         self._action_btn.setText(t("selfhost.disable_btn") if any_mapped else t("selfhost.enable_btn"))
         self._any_mapped = any_mapped
+        self._sync_button_tiers()
         self._action_btn.setEnabled(any_mapped or bool(server))
         self._action_btn.setToolTip("" if (any_mapped or server) else t("selfhost.server_not_configured"))
         self._conn_check_btn.setVisible(True)
@@ -1271,6 +1273,17 @@ class SelfHostPanel(QWidget):
         self._frpc_toggle_btn.setText(t("sakura.frpc_download_btn") if self._frpc_shown_download_failed
                                       else t("selfhost.frpc_blocked_btn") if self._frpc_shown_blocked
                                       else t("sakura.frpc_stop_btn") if running else t("sakura.frpc_start_btn"))
+        self._sync_button_tiers()
+
+    def _sync_button_tiers(self) -> None:
+        """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），
+        frpc 没在运行时「启动」（或「下载」）是下一步、为主按钮，运行中「停止」为次要。"""
+        if not hasattr(self, "_frpc_toggle_btn") or not hasattr(self, "_action_btn"):
+            return  # 构造早期按钮还没建好
+        mapped = bool(getattr(self, "_any_mapped", False))
+        running = bool(getattr(self, "_frpc_shown_running", False))
+        dialogs.set_variant(self._action_btn, "secondary" if mapped else "primary", risky=mapped)
+        dialogs.set_variant(self._frpc_toggle_btn, "primary" if mapped and not running else "secondary")
 
     def _on_frpc_toggle(self) -> None:
         cluster = self._current_cluster

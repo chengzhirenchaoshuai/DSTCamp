@@ -90,6 +90,7 @@ class LoliaPanel(QWidget):
         self.frpc = FrpcManager()
         self._current_cluster = None
         self._any_mapped = False
+        self._sync_button_tiers()
         self._nodes: dict[int, dict] = {}
         self._node_choices: list[NodeChoice] = []
         self._selected_node_id: int | None = None
@@ -123,10 +124,10 @@ class LoliaPanel(QWidget):
         row1.setSpacing(8)
         self._account_label = QLabel(t("lolia.not_logged_in"))
         row1.addWidget(self._account_label)
-        self._login_btn = QPushButton(t("lolia.login_btn"))
+        self._login_btn = dialogs.style_button(QPushButton(t("lolia.login_btn")), "secondary")
         self._login_btn.clicked.connect(self._on_login_btn)
         row1.addWidget(self._login_btn)
-        dashboard_btn = QPushButton(t("lolia.open_dashboard_btn"))
+        dashboard_btn = dialogs.style_button(QPushButton(t("lolia.open_dashboard_btn")), "secondary")
         dashboard_btn.clicked.connect(lambda: webbrowser.open(lolia_config.DASHBOARD_URL))
         row1.addWidget(dashboard_btn)
         # 内置 OAuth 应用失效时的兜底入口，只在未登录时显示
@@ -141,10 +142,10 @@ class LoliaPanel(QWidget):
         row2 = QHBoxLayout(self._node_row)
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(8)
-        self._node_btn = QPushButton(t("lolia.node_none"))
+        self._node_btn = dialogs.style_button(QPushButton(t("lolia.node_none")), "secondary")
         self._node_btn.clicked.connect(self._open_node_picker)
         row2.addWidget(self._node_btn)
-        self._refresh_btn = QPushButton(t("sakura.node_refresh_btn"))
+        self._refresh_btn = dialogs.style_button(QPushButton(t("sakura.node_refresh_btn")), "secondary")
         self._refresh_btn.clicked.connect(self._reload_async)
         row2.addWidget(self._refresh_btn)
         row2.addStretch()
@@ -402,7 +403,7 @@ class LoliaPanel(QWidget):
                 self._shards_grid.addWidget(mapped_label, row, 1)
                 self._shards_grid.addWidget(QLabel(t("sakura.port_display", remote=mapping["remote_port"])), row, 2)
                 is_master = self._is_master_shard(shard)
-                copy_btn = QPushButton(t("sakura.copy_connect_btn"))
+                copy_btn = dialogs.style_button(QPushButton(t("sakura.copy_connect_btn")), "secondary")
                 copy_btn.setEnabled(is_master)
                 copy_btn.clicked.connect(lambda _c=False, m=mapping: self._copy_connect_string(m))
                 if not is_master:
@@ -418,11 +419,13 @@ class LoliaPanel(QWidget):
                 source_label = QLabel(self._source_text(source))
                 source_label.setProperty("muted", source is None)
                 self._shards_grid.addWidget(source_label, row, 2)
-                paste_btn = QPushButton(t("lolia.repaste_btn") if source else t("lolia.paste_btn"))
+                paste_btn = dialogs.style_button(QPushButton(t("lolia.repaste_btn") if source else t("lolia.paste_btn")), "secondary")
                 paste_btn.clicked.connect(lambda _c=False, s=shard: self._paste_source(s))
                 self._shards_grid.addWidget(paste_btn, row, 3)
 
         self._any_mapped = any_mapped
+
+        self._sync_button_tiers()
         self._action_btn.setVisible(True)
         self._action_btn.setText(t("sakura.disable_btn") if any_mapped else t("lolia.enable_btn"))
         self._frpc_row.setVisible(any_mapped)
@@ -732,6 +735,17 @@ class LoliaPanel(QWidget):
         self._frpc_toggle_btn.setText(t("sakura.frpc_download_btn") if self._frpc_shown_download_failed
                                       else t("selfhost.frpc_blocked_btn") if self._frpc_shown_blocked
                                       else t("sakura.frpc_stop_btn") if running else t("sakura.frpc_start_btn"))
+        self._sync_button_tiers()
+
+    def _sync_button_tiers(self) -> None:
+        """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），
+        frpc 没在运行时「启动」（或「下载」）是下一步、为主按钮，运行中「停止」为次要。"""
+        if not hasattr(self, "_frpc_toggle_btn") or not hasattr(self, "_action_btn"):
+            return  # 构造早期按钮还没建好
+        mapped = bool(getattr(self, "_any_mapped", False))
+        running = bool(getattr(self, "_frpc_shown_running", False))
+        dialogs.set_variant(self._action_btn, "secondary" if mapped else "primary", risky=mapped)
+        dialogs.set_variant(self._frpc_toggle_btn, "primary" if mapped and not running else "secondary")
 
     def _on_frpc_toggle(self) -> None:
         cluster = self._current_cluster
