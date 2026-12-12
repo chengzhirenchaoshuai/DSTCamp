@@ -272,6 +272,11 @@ def _show_not_found_warning(parent, wanted_kind: RuntimeKind) -> None:
     dialogs.show_warning(parent, t("local.install_title"), t(body), min_width=720)
 
 
+def _label_colon() -> str:
+    """代码里拼接的标签冒号：中文界面用全角，与文案里的标签一致。"""
+    return "：" if get_lang() == "zh" else ":"
+
+
 class _LinkLabel(QLabel):
     """可点击的一行富文本（无人值守状态条）：左键点击发 clicked，悬停有浅色底。
     QPushButton 的文字不能分段上色，所以用标签。"""
@@ -299,7 +304,7 @@ class _ShardRow(QWidget):
         self.page = page
         self.shard = shard
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
         self.name_label = QLabel(shard.name)
         self.name_label.setFixedWidth(90)
@@ -803,7 +808,7 @@ class _ConnectRow(QWidget):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)
-        self._title = QLabel(title + ":")
+        self._title = QLabel(title + _label_colon())
         self._title.setProperty("muted", True)
         self._title.setFixedWidth(90)
         self._hint = hint
@@ -833,7 +838,7 @@ class _ConnectRow(QWidget):
         self._hint = hint
 
     def set_title(self, title: str) -> None:
-        self._title.setText(title + ":")
+        self._title.setText(title + _label_colon())
 
     def _value_width(self) -> int:
         fm = QFontMetrics(self._value.font())
@@ -1154,6 +1159,7 @@ class LocalServicePage(Page):
         # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
         auto_row = QHBoxLayout()
         self._unattended_btn = _LinkLabel()
+        self._unattended_btn.setProperty("link", True)
         self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
         self._unattended_btn.setToolTip(t("local.unattended_entry_tip"))
         theme.changed.connect(self._refresh_unattended_summary)  # 开、关的颜色跟着主题换
@@ -1180,6 +1186,7 @@ class LocalServicePage(Page):
         self._wegame_detect_text.setPlainText(t("local.wegame_detect_placeholder"))
 
         self._shard_list_layout = QVBoxLayout()
+        self._shard_list_layout.setContentsMargins(0, 0, 0, 0)
         shard_list_widget = QWidget()
         shard_list_widget.setLayout(self._shard_list_layout)
         layout.addWidget(shard_list_widget)
@@ -1216,7 +1223,7 @@ class LocalServicePage(Page):
         connect_layout.addWidget(self._remote_hint)
         # 不常用的额外启动参数收进「高级选项」；已经填了参数时默认展开，免得忘了它在生效
         self._advanced_btn = QPushButton()
-        self._advanced_btn.setFlat(True)
+        self._advanced_btn.setProperty("link", True)
         self._advanced_btn.setFont(theme.font("FONT_SIZE_SM"))
         self._advanced_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._advanced_btn.clicked.connect(lambda: self._set_advanced_open(not self._extra_box.isVisibleTo(left)))
@@ -1352,10 +1359,6 @@ class LocalServicePage(Page):
             # 文案本身不含 HTML 特殊字符，开关状态是上面拼好的带色片段
             text = t("local.unattended_entry", crash=state(get_auto_restart_enabled(str(c.path))),
                      update=state(get_update_restart_enabled(str(c.path))))
-        style = (f"QLabel {{ border-radius: 5px; padding: 2px 8px; }}"
-                 f"QLabel:hover {{ background: {theme.hex('PRIMARY_LIGHT')}; }}")
-        if self._unattended_btn.styleSheet() != style:
-            self._unattended_btn.setStyleSheet(style)
         if self._unattended_btn.text() != text:
             self._unattended_btn.setText(text)
 

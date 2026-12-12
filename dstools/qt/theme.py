@@ -784,6 +784,10 @@ class Theme(QObject):
                 border-radius: 5px; padding: 2px 8px; }}
             QPushButton[flat="true"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
             QPushButton[flat="true"]::menu-indicator {{ width: 0px; image: none; }}
+            /* 链接式入口（无人值守状态条、高级选项折叠）：没有底色和左右内边距，文字与上下内容左对齐，悬停变强调色 */
+            QPushButton[link="true"], QLabel[link="true"] {{ background: transparent; border: none; padding: 2px 0px; }}
+            QPushButton[link="true"] {{ color: {c['TEXT']}; font-weight: normal; text-align: left; }}
+            QPushButton[link="true"]:hover, QLabel[link="true"]:hover {{ color: {c['ACCENT']}; }}
             QComboBox {{ background: {_rgba(c['INPUT_BG'], 200)}; border: 1px solid {c['CARD_BORDER']};
                 border-radius: 8px; padding: 4px 10px; color: {c['TEXT']}; min-height: 22px; }}
             QComboBox:hover {{ border-color: {c['ACCENT']}; }}
