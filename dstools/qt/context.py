@@ -192,6 +192,17 @@ class AppContext(QObject):
     def cluster_running(self, cluster: Cluster) -> bool:
         return any(str(proc.cluster_path) == str(cluster.path) for proc in self.manager.running())
 
+    def workshop_registry_blockers(self) -> tuple[list, bool]:
+        """修复 Mod 登记前的检查：返回 (本程序启动、带 -ugc_directory 仍在运行的专服进程, 是否有别处启动的专服)。
+
+        专服关服时会把开服时读到的工坊清单写回磁盘（12-10 实测），运行中修好的登记一关服就被改回去，
+        所以有专服在跑时不能修。别处启动的专服读不到命令行，只要有就算；只在本程序的都停了时才扫进程。"""
+        procs = [proc for proc in self.manager.running() if proc.ugc_directory]
+        if procs:
+            return procs, False
+        from dstools.features.mod.legacy_v1 import is_dst_server_running
+        return [], is_dst_server_running()
+
     def local_save_play_state(self, cluster: Cluster) -> str:
         """改本地存档设置前的检测：本地服务器页正开着它返回 LOCAL_SAVE_HOSTED（专服关服时按自己读到的设置回写
         shardindex，运行中改的会被冲掉），否则按游戏客户端检测。会跑 tasklist/netstat，须在后台线程调用。"""

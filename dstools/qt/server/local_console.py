@@ -208,8 +208,9 @@ class _FailedModsDialog(dialogs.Dialog):
         buttons = QVBoxLayout()
         buttons.setSpacing(6)
         if unregistered:
+            # 这个列表只在专服运行时出现：修复要先停服（关服会把清单写回），按钮直接写明
             fix_btn = dialogs.style_button(QPushButton(t(
-                "local.missing_mods_steamcmd_btn" if self._steamcmd else "local.unregistered_mods_fix_btn")),
+                "local.mods_failed_fix_steamcmd_btn" if self._steamcmd else "local.mods_failed_fix_btn")),
                 "primary")
             fix_btn.clicked.connect(lambda _checked=False, m=mod_id: self._fix(m))
             buttons.addWidget(fix_btn)

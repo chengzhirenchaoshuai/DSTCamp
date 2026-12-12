@@ -467,6 +467,10 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     from dstools.features.mod.legacy_v1 import legacy_extras_log_path
 
     _add_file(files, legacy_extras_log_path(), "DSTCamp/v1_extras.log")
+    # 未登记 Mod 的修复记录：用户说"修了还是不行"时看修没修过、修完清单里有没有
+    from dstools.features.mod.resubscribe_log import resubscribe_log_path
+
+    _add_file(files, resubscribe_log_path(), "DSTCamp/resubscribe.log")
     # 好友直连玩家侧（「加入房间」）的桥接日志：房主自己也常去别人房间，一并收录
     from dstools.shared.frpc_log import player_bridge_log_path
 
@@ -544,6 +548,8 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
             manifest.append("DSTCamp/frpc.log：没有记录（本存档没由 DSTCamp 启动过 frpc，或只接管过遗留的 frpc 进程）")
         if network_report is None:
             manifest.append("DSTCamp/network_check.txt：最近 3 天没做过网络体检")
+        if not any(arcname == "DSTCamp/resubscribe.log" for _source, arcname in files):
+            manifest.append("DSTCamp/resubscribe.log：没有记录（没在 DSTCamp 里修复过未登记的 Mod）")
         if not client_tails:
             manifest.append("Client/：本机没有与服务器日志同一时段的客户端日志")
         manifest += [

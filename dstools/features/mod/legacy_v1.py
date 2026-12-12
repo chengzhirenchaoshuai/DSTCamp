@@ -591,6 +591,11 @@ def is_dst_client_running() -> bool:
     return any(name in _CLIENT_PROCESS_NAMES for name in running_dst_processes())
 
 
+def is_dst_server_running() -> bool:
+    """有专服进程在运行（不论是谁启动的）。"""
+    return any(name in _SERVER_PROCESS_NAMES for name in running_dst_processes())
+
+
 def _safe_extract(package: zipfile.ZipFile, stage: Path) -> None:
     for entry in package.infolist():
         normalized = entry.filename.replace("\\", "/")

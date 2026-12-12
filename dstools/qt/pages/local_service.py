@@ -845,6 +845,21 @@ def _analyze_sounds(cluster_path, ids, content_root, mods_root, install_dir):
     return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders, registered)
 
 
+def _registered_after(ids) -> set[int] | None:
+    """修完后立即读一次专服用的工坊清单（Steam 重订后 1 秒内写盘，已实测）；读不到返回 None。"""
+    from dstools.features.mod.parser import find_shared_ugc_directory
+    from dstools.features.mod.workshop_acf import read_acf_installed_ids
+
+    ugc_directory = find_shared_ugc_directory()
+    return read_acf_installed_ids(Path(ugc_directory) / "content" / "322330" if ugc_directory else None)
+
+
+def _registration_after(ids) -> str:
+    from dstools.features.mod.resubscribe_log import registration_summary
+
+    return registration_summary(ids, _registered_after(ids))
+
+
 class LocalServicePage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -2887,15 +2902,21 @@ class LocalServicePage(Page):
             self.window(), t("local.missing_mods_title"), message, choices,
             default="subscribe" if missing.workshop_ids else "cancel", danger_values=("start",))
         if choice == "subscribe":
-            if steamcmd:
-                # SteamCMD 没有订阅，直接下载到它的工坊目录；完成后由用户重新点启动
-                from dstools.qt.mod.steamcmd_mods import run_steamcmd_mod_update
-                run_steamcmd_mod_update(self.window(),
-                                        list(missing.workshop_ids) + list(missing.unregistered_ids),
-                                        on_finished=self.ctx.workshop_mods_changed.emit)
-            else:
-                self._subscribe_missing_mods(list(missing.workshop_ids) + list(missing.unregistered_ids),
-                                             resubscribe_ids=list(missing.unregistered_ids))
+            all_ids = list(missing.workshop_ids) + list(missing.unregistered_ids)
+
+            def fix(source: str = "开服前检查（缺失）") -> None:
+                if steamcmd:
+                    # SteamCMD 没有订阅，直接下载到它的工坊目录；完成后由用户重新点启动
+                    from dstools.qt.mod.steamcmd_mods import run_steamcmd_mod_update
+                    run_steamcmd_mod_update(self.window(), all_ids,
+                                            on_finished=self.ctx.workshop_mods_changed.emit)
+                else:
+                    self._subscribe_missing_mods(all_ids, resubscribe_ids=list(missing.unregistered_ids),
+                                                 source=source)
+
+            # 新订阅的登记同样会被运行中专服关服时写回的旧清单抹掉
+            if self._registry_fix_allowed(all_ids, "开服前检查（缺失）", lambda: fix("开服前检查（缺失，停服后）")):
+                fix()
             return False
         return choice == "start"
 
@@ -2988,19 +3009,87 @@ class LocalServicePage(Page):
               count=len(ids), mods="\n".join(shown)),
             choices, default="fix", danger_values=("start",))
         if choice == "fix":
-            self._fix_unregistered_mods(ids)
+            self._fix_unregistered_mods(ids, source="开服前检查")
             return False
         return choice == "start"
 
-    def _fix_unregistered_mods(self, ids: list[str]) -> None:
-        """修复"文件在、Steam 清单没登记"的 Mod（``ids`` 为纯数字 ID）：开服前检查和控制台加载失败列表共用。"""
+    def _fix_unregistered_mods(self, ids: list[str], source: str = "控制台加载失败列表") -> None:
+        """修复"文件在、Steam 清单没登记"的 Mod（``ids`` 为纯数字 ID）：开服前检查和控制台加载失败列表共用。
+
+        专服关服时会把开服时读到的工坊清单写回磁盘，运行中修好的登记一关服就被改回去（用户 12-12 日志包：
+        清单修改时间与四个世界关服同一秒），所以有专服在跑时先停服再修；停不了的只说明原因、不修。
+        ``source`` 只写进修复记录，说明是从哪里点的。"""
+        from dstools.features.mod.resubscribe_log import record_registration_fix
+
+        if not self._registry_fix_allowed(
+                ids, source, lambda: self._fix_unregistered_mods(ids, source=f"{source}（停服后）")):
+            return
         if get_backend() is SteamBackend.STEAMCMD:
             # SteamCMD 没有订阅，重新下载一遍就会把条目写回清单
             from dstools.qt.mod.steamcmd_mods import run_steamcmd_mod_update
-            run_steamcmd_mod_update(self.window(), list(ids),
-                                    on_finished=self.ctx.workshop_mods_changed.emit)
+
+            def finished() -> None:
+                record_registration_fix(source, ids, "SteamCMD 重新下载；修完清单：" + _registration_after(ids))
+                self.ctx.workshop_mods_changed.emit()
+
+            run_steamcmd_mod_update(self.window(), list(ids), on_finished=finished)
         else:
-            self._subscribe_missing_mods(list(ids), resubscribe_ids=list(ids))
+            self._subscribe_missing_mods(list(ids), resubscribe_ids=list(ids), source=source)
+
+    def _registry_fix_allowed(self, ids, source: str, retry) -> bool:
+        """改工坊清单（订阅、重新订阅、SteamCMD 下载）前的检查：没有专服在运行时返回 True。
+
+        有专服在跑时，关服会把开服时读到的清单写回，现在登记的条目会被抹掉。本程序启动的问用户是否先停服，
+        同意则停服后调用 ``retry``；别处启动的或正在重启的只说明原因。这两种情况都返回 False 并写修复记录。"""
+        from dstools.features.mod.resubscribe_log import record_registration_fix
+
+        procs, external = self.ctx.workshop_registry_blockers()
+        if not procs and not external:
+            return True
+        worlds = [f"{proc.cluster_name} / {proc.shard_name}" for proc in procs]
+        if external:
+            worlds.append(t("local.registry_fix_external_servers"))
+        restarting = any((str(proc.cluster_path), proc.shard_name) in self._restarting_keys for proc in procs)
+        text = t("local.registry_fix_servers_running", worlds="\n".join(worlds))
+        if external or restarting:
+            # 别处启动的专服本程序停不了；正在重启的等它起来再说
+            dialogs.show_warning(self.window(), t("local.registry_fix_servers_title"),
+                                 text + "\n\n" + t("local.registry_fix_stop_yourself"))
+            record_registration_fix(source, ids, "没修：有专服在运行（" + "、".join(worlds) + "），请用户先停服")
+            return False
+        choice = dialogs.ask_choice(
+            self.window(), t("local.registry_fix_servers_title"),
+            text + "\n\n" + t("local.registry_fix_stop_ask"),
+            [(t("dlg.cancel_btn"), "cancel"), (t("local.registry_fix_stop_btn"), "stop")], default="stop")
+        if choice == "stop":
+            self._stop_servers_then(procs, retry)
+        else:
+            record_registration_fix(source, ids, "没修：有专服在运行（" + "、".join(worlds) + "），用户取消")
+        return False
+
+    def _stop_servers_then(self, procs, on_all_done) -> None:
+        """按手动停止的方式（取消自动重启、开机不恢复、停对应 frpc）停掉这些专服，全部停下后在界面线程回调。"""
+        remaining = len(procs)
+
+        def one_stopped(cluster) -> None:
+            nonlocal remaining
+            if cluster is not None:
+                self._on_stop_done(cluster)
+            remaining -= 1
+            if remaining == 0:
+                on_all_done()
+
+        for proc in procs:
+            cluster = self._cluster_for_running_process(proc, self.get_cluster())
+            shard = next((s for s in cluster.shards if s.name == proc.shard_name), None) if cluster else None
+            if cluster is None or shard is None:
+                # 存档已在外面删掉或改名：只停进程
+                self.manager.stop(proc.cluster_path, proc.shard_name,
+                                  on_done=lambda _p: post_to_ui(lambda _a: one_stopped(None)))
+                continue
+            self._auto_restart.cancel(cluster)
+            set_resume_shard(str(cluster.path), shard.name, False)
+            self._stop_and_then(cluster, shard, lambda c=cluster: one_stopped(c))
 
     def _unregistered_failed_mods(self, proc, mod_ids) -> tuple[str, ...]:
         """控制台加载失败列表里属于"Steam 清单没登记"的 Mod；只有 Steam 存档能这样修复。"""
@@ -3086,11 +3175,13 @@ class LocalServicePage(Page):
             return False
         return choice == "start"
 
-    def _subscribe_missing_mods(self, ids: list[str], *, resubscribe_ids: list[str] | None = None) -> None:
+    def _subscribe_missing_mods(self, ids: list[str], *, resubscribe_ids: list[str] | None = None,
+                                source: str = "开服前检查（缺失）") -> None:
         """以当前 Steam 账号订阅缺失的 Mod 并等待下载完成；完成后由用户重新点启动。
 
         ``resubscribe_ids`` 是"文件在、Steam 清单没登记"的那批：Steam 认为它们已经订阅，再订阅一次不会
-        重新登记，所以先取消订阅、等 Steam 清掉订阅记录，再走同一套订阅并下载的流程。"""
+        重新登记，所以先取消订阅、等 Steam 清掉订阅记录，再走同一套订阅并下载的流程。
+        修完立即读一次清单，结果显示在进度窗口里并和每一步的出错一起写进修复记录（``source`` 为入口）。"""
         target_ids = {str(wid) for wid in ids}
         retarget = [str(wid) for wid in (resubscribe_ids or []) if str(wid) in target_ids]
         title_key = "local.unregistered_mods_title" if retarget and len(retarget) == len(ids) \
@@ -3107,6 +3198,7 @@ class LocalServicePage(Page):
                 update_workshop_items,
             )
             ok_ids: list[int] = []
+            notes: list[str] = []  # 写进修复记录的经过（固定中文，与界面语言无关）
             if retarget:
                 # 这批 Steam 认为已订阅，必须先取消订阅、等记录清掉才会重新登记；订阅也由它完成，
                 # 不能再并进后面那次 subscribe，否则会重复订阅并把同一条错误打印两遍
@@ -3116,10 +3208,13 @@ class LocalServicePage(Page):
                     on_wait_start=lambda: emit(t("local.unregistered_mods_waiting_release")))
                 for wid, error in repaired.unsubscribe_errors.items():
                     emit(t("local.unregistered_mods_unsubscribe_failed_line", id=wid, error=error))
+                    notes.append(f"workshop-{wid} 取消订阅失败：{error}")
                 for wid in repaired.still_subscribed:
                     emit(t("local.unregistered_mods_wait_timeout", id=wid))
+                    notes.append(f"workshop-{wid} 等清理订阅记录超时")
                 for wid, error in repaired.subscribe_errors.items():
                     emit(t("local.missing_mods_subscribe_failed_line", id=wid, error=error))
+                    notes.append(f"workshop-{wid} 重新订阅失败：{error}")
                 ok_ids += [int(w) for w in retarget if int(w) not in repaired.subscribe_errors]
                 emit(t("local.unregistered_mods_resubscribed", count=len(ok_ids)))
             rest = [wid for wid in ids if wid not in set(retarget)]
@@ -3132,22 +3227,38 @@ class LocalServicePage(Page):
                 for wid, error in subscribed.items():
                     if error:
                         emit(t("local.missing_mods_subscribe_failed_line", id=wid, error=error))
-            if not ok_ids:
-                return 0
-            emit(t("local.missing_mods_downloading", count=len(ok_ids)))
-            batch = update_workshop_items(ok_ids, on_item_complete=lambda current, total, result: emit(
-                f"[{current}/{total}] workshop-{result.workshop_id}: "
-                + (t("local.missing_mods_item_ok") if result.completed
-                   else (result.error or t("local.missing_mods_item_failed")))))
-            return batch.succeeded
+                        notes.append(f"workshop-{wid} 订阅失败：{error}")
+            ready = 0
+            if ok_ids:
+                emit(t("local.missing_mods_downloading", count=len(ok_ids)))
+                batch = update_workshop_items(ok_ids, on_item_complete=lambda current, total, result: emit(
+                    f"[{current}/{total}] workshop-{result.workshop_id}: "
+                    + (t("local.missing_mods_item_ok") if result.completed
+                       else (result.error or t("local.missing_mods_item_failed")))))
+                ready = batch.succeeded
+                notes.append(f"下载完成 {ready}/{len(ok_ids)}")
+            return ready, notes, _registered_after(ids)
 
-        def done(ready: int) -> None:
+        def done(result) -> None:
+            from dstools.features.mod.resubscribe_log import record_registration_fix, registration_summary
+
+            ready, notes, installed = result
             log_dialog.append(t("local.missing_mods_done", ready=ready, total=len(ids)))
+            if installed is not None:
+                missing_after = [f"workshop-{wid}" for wid in ids if int(wid) not in installed]
+                log_dialog.append(t("local.registry_fix_still_unregistered", mods="、".join(missing_after))
+                                  if missing_after else t("local.registry_fix_registered"))
+            kind = "重新订阅" if retarget else "订阅"
+            record_registration_fix(source, ids, "；".join(
+                [kind, *notes, "修完清单：" + registration_summary(ids, installed)]))
             log_dialog.finish()
             self.ctx.workshop_mods_changed.emit()
 
         def error(exc: Exception) -> None:
+            from dstools.features.mod.resubscribe_log import record_registration_fix
+
             log_dialog.append(t("local.missing_mods_error", detail=f"{type(exc).__name__}: {exc}"))
+            record_registration_fix(source, ids, f"出错：{type(exc).__name__}: {exc}")
             log_dialog.finish()
             # 中途出错时可能已有部分 Mod 订阅、下载成功
             self.ctx.workshop_mods_changed.emit()

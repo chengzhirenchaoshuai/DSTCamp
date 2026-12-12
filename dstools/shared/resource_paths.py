@@ -26,7 +26,7 @@
         tools               按需下载或从工具包导入的工具
         frpc_config、frp_selfhost_config、lolia_frpc_config                 三种穿透的 frpc 配置
         mod_config_memory   Mod 配置记忆与覆盖前的游戏配置备份
-        mod_repair          V1 Mod 目录多余文件的清理记录（日志包会收录）
+        mod_repair          V1 Mod 目录多余文件的清理记录、未登记 Mod 的修复记录（日志包会收录）
         crash_log           DSTCamp 自身的未捕获异常与进程崩溃记录（日志包会收录）
         network_check       最近一次网络体检结果（日志包会收录）
     security/       凭据与主机信任

@@ -7,6 +7,7 @@
 import html
 import os
 import time
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -728,7 +729,20 @@ class WorkshopUpdateDialog(QDialog):
     def _resubscribe_one(self, wid: str) -> None:
         """修复"文件在、Steam 清单没登记"：Steam 认为它已订阅，直接更新不会重新登记，
         必须先取消订阅、等记录清掉再订阅，然后把文件重新下载回来。"""
+        from dstools.features.mod.resubscribe_log import record_registration_fix, registration_summary
+
         if wid in self._cleanup_running:
+            return
+        # 专服关服时会把开服时读到的工坊清单写回，运行中修好的登记一关服就被改回去：先停服再修
+        procs, external = self.page.ctx.workshop_registry_blockers()
+        if procs or external:
+            worlds = [f"{proc.cluster_name} / {proc.shard_name}" for proc in procs]
+            if external:
+                worlds.append(t("local.registry_fix_external_servers"))
+            dialogs.show_warning(self, t("local.registry_fix_servers_title"),
+                                 t("local.registry_fix_servers_running", worlds="\n".join(worlds))
+                                 + "\n\n" + t("local.registry_fix_stop_yourself"))
+            record_registration_fix("Mod 页", [wid], "没修：有专服在运行（" + "、".join(worlds) + "），请用户先停服")
             return
         if not dialogs.ask_yes_no(self, t("mod.update_resubscribe_title"),
                                   t("mod.update_resubscribe_confirm", name=self._name_for(wid))):
@@ -741,28 +755,51 @@ class WorkshopUpdateDialog(QDialog):
         def work(emit):
             from dstools.features.mod.workshop_api import resubscribe_workshop_items, update_workshop_items
 
+            from dstools.features.mod.parser import find_shared_ugc_directory
+            from dstools.features.mod.workshop_acf import read_acf_installed_ids
+
             outcome = resubscribe_workshop_items(
                 [int(wid)], on_wait_start=lambda: emit(t("mod.update_resubscribe_waiting")))
+            downloaded = None
             if not outcome.subscribe_errors:
                 # 取消订阅时 Steam 会删掉文件，必须重新下载回来才算修复完成
                 emit(t("mod.update_resubscribe_downloading"))
-                update_workshop_items([int(wid)])
-            return outcome
+                downloaded = update_workshop_items([int(wid)]).succeeded
+            # 修完立即读一次清单，写进修复记录
+            ugc_directory = find_shared_ugc_directory()
+            installed = read_acf_installed_ids(
+                Path(ugc_directory) / "content" / "322330" if ugc_directory else None)
+            return outcome, downloaded, installed
 
-        def done(outcome) -> None:
+        def done(result) -> None:
+            outcome, downloaded, installed = result
             self._cleanup_running.discard(wid)
+            notes = ["重新订阅"]
+            for mod_id, error in outcome.unsubscribe_errors.items():
+                notes.append(f"取消订阅失败：{error}")
+            for mod_id, error in outcome.subscribe_errors.items():
+                notes.append(f"重新订阅失败：{error}")
             for mod_id, error in {**outcome.unsubscribe_errors, **outcome.subscribe_errors}.items():
                 progress.append(t("mod.update_resubscribe_failed", id=mod_id, error=error))
             if outcome.still_subscribed:
                 progress.append(t("mod.update_resubscribe_wait_timeout"))
+                notes.append("等清理订阅记录超时")
+            if downloaded is not None:
+                notes.append(f"下载完成 {downloaded}/1")
             if not (outcome.unsubscribe_errors or outcome.subscribe_errors):
                 progress.append(t("mod.update_resubscribe_done"))
+            if installed is not None:
+                progress.append(t("local.registry_fix_registered") if int(wid) in installed
+                                else t("local.registry_fix_still_unregistered", mods=f"workshop-{wid}"))
+            notes.append("修完清单：" + registration_summary([wid], installed))
+            record_registration_fix("Mod 页", [wid], "；".join(notes))
             progress.finish()
             self._reload(force=True)
 
         def error(exc: Exception) -> None:
             self._cleanup_running.discard(wid)
             progress.append(t("mod.update_resubscribe_error", detail=f"{type(exc).__name__}: {exc}"))
+            record_registration_fix("Mod 页", [wid], f"出错：{type(exc).__name__}: {exc}")
             progress.finish()
             self._reload(force=True)
 
