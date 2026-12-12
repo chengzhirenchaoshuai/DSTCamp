@@ -273,7 +273,9 @@ def _show_not_found_warning(parent, wanted_kind: RuntimeKind) -> None:
 
 
 class _ShardRow(QWidget):
-    """世界启动器的一行：世界名字 + 状态 + 启动/停止/重启按钮。"""
+    """世界启动器的一行：世界名字 + 带圆点的状态 + 启动/停止（同一个按钮按状态切换）+ 重启（只在运行时出现）。
+
+    以前启动、停止、重启三个按钮常驻，总有两个是灰的，开服停服时整排按钮像在换色。"""
 
     def __init__(self, page: "LocalServicePage", cluster, shard):
         super().__init__()
@@ -281,28 +283,46 @@ class _ShardRow(QWidget):
         self.shard = shard
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(3)
+        layout.setSpacing(6)
         self.name_label = QLabel(shard.name)
         self.name_label.setFixedWidth(90)
         self.status_label = QLabel()
-        self.status_label.setFixedWidth(70)
-        self.start_btn = dialogs.style_button(QPushButton(t("local.start_btn")), "secondary")
-        self.stop_btn = dialogs.style_button(QPushButton(t("local.stop_btn")), "secondary")
+        metrics = self.status_label.fontMetrics()
+        self.status_label.setFixedWidth(8 + max(metrics.horizontalAdvance(f"● {t(key)}")
+                                                for key in STATUS_TEXT_KEYS.values()))
+        self.toggle_btn = dialogs.style_button(QPushButton(t("local.start_btn")), "secondary")
         self.restart_btn = dialogs.style_button(QPushButton(t("local.restart_btn")), "secondary")
-        # 与上方批量按钮统一字号
-        for button in (self.start_btn, self.stop_btn, self.restart_btn):
+        # 与上方批量按钮统一字号；切换按钮按两种文字里较宽的定宽，换字时不左右跳
+        for button in (self.toggle_btn, self.restart_btn):
             button.setFont(theme.font("FONT_SIZE_SM"))
-        self.start_btn.clicked.connect(lambda: page.start_shard(page.get_cluster(), shard))
-        self.stop_btn.clicked.connect(lambda: page.stop_shard(page.get_cluster(), shard))
+        self.toggle_btn.setMinimumWidth(max(self._hint_width(t("local.start_btn")),
+                                            self._hint_width(t("local.stop_btn"))))
+        # 不运行时隐藏「重启」但保留占位：行宽不变，「额外启动参数」按它的右端对齐
+        policy = self.restart_btn.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.restart_btn.setSizePolicy(policy)
+        self._running = False
+        self.toggle_btn.clicked.connect(self._on_toggle)
         self.restart_btn.clicked.connect(lambda: page.restart_shard(page.get_cluster(), shard))
         layout.addWidget(self.name_label)
         layout.addWidget(self.status_label)
-        layout.addWidget(self.start_btn)
-        layout.addWidget(self.stop_btn)
+        layout.addWidget(self.toggle_btn)
         layout.addWidget(self.restart_btn)
         layout.addStretch()
         self.cluster_path = cluster.path
         self.update_state()
+
+    def _hint_width(self, text: str) -> int:
+        probe = dialogs.style_button(QPushButton(text), "secondary")
+        probe.setFont(self.toggle_btn.font())
+        return probe.sizeHint().width()
+
+    def _on_toggle(self) -> None:
+        cluster = self.page.get_cluster()
+        if self._running:
+            self.page.stop_shard(cluster, self.shard)
+        else:
+            self.page.start_shard(cluster, self.shard)
 
     def update_state(self) -> None:
         manager = self.page.ctx.manager
@@ -310,7 +330,7 @@ class _ShardRow(QWidget):
         key = (str(self.cluster_path), self.shard.name)
         status = proc.status if proc else (
             ServerStatus.STARTING if key in self.page._launching_keys else ServerStatus.STOPPED)
-        text, style = t(STATUS_TEXT_KEYS[status]), f"color: {status_color(status)};"
+        text, style = f"● {t(STATUS_TEXT_KEYS[status])}", f"color: {status_color(status)};"
         # 轮询频繁调用：只在变化时写入，重设样式表会触发样式重算和重绘
         if self.status_label.text() != text:
             self.status_label.setText(text)
@@ -318,12 +338,19 @@ class _ShardRow(QWidget):
             self.status_label.setStyleSheet(style)
         running = status in RUNNING_LIKE
         restarting = key in self.page._restarting_keys
-        cluster = self.page.get_cluster()
-        is_wegame = bool(cluster and cluster.platform == Platform.WEGAME)
-        locked = (not running) and is_wegame
-        block_reason = self.page._start_block_reason(cluster)
-        _set_button_state(self.start_btn, not (running or locked or restarting or block_reason), block_reason)
-        self.stop_btn.setEnabled(running and not restarting)
+        self._running = running
+        label = t("local.stop_btn") if running else t("local.start_btn")
+        if self.toggle_btn.text() != label:
+            self.toggle_btn.setText(label)
+        if running:
+            _set_button_state(self.toggle_btn, not restarting)
+        else:
+            cluster = self.page.get_cluster()
+            locked = bool(cluster and cluster.platform == Platform.WEGAME)
+            block_reason = self.page._start_block_reason(cluster)
+            _set_button_state(self.toggle_btn, not (locked or restarting or block_reason), block_reason)
+        if self.restart_btn.isHidden() == running:
+            self.restart_btn.setHidden(not running)
         self.restart_btn.setEnabled(status == ServerStatus.RUNNING and not restarting)
 
 
