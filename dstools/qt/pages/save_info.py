@@ -70,11 +70,11 @@ class SaveInfoPage(Page):
         title_row.addWidget(self._basic_title)
         title_row.addStretch()
         # "打包存档"直接放标题行；立即备份/备份策略/恢复统一收进"备份管理"菜单
-        self._bundle_button = QPushButton()
+        self._bundle_button = dialogs.style_button(QPushButton(), "secondary")
         self._bundle_button.clicked.connect(self._on_bundle)
-        # "备份管理"保持主题色按钮外观；展开菜单用假透明底。按钮和菜单取两者
+        # "备份管理"用次要按钮外观（实心主按钮留给"复制为服务器存档"）；展开菜单用假透明底。按钮和菜单取两者
         # 自然宽度的较大值、两边设成同宽（见 _sync_manage_width），菜单文字不被挤占。
-        self._manage_button = QPushButton()
+        self._manage_button = dialogs.style_button(QPushButton(), "secondary")
         self._manage_menu = FrostedMenu(self._manage_button)
         # 菜单项文字居中：QMenu 原生菜单项改不了对齐，用自绘的 MenuTextItem。
         self._backup_now_item = MenuTextItem(self._manage_menu, "", self._on_backup_now)
@@ -105,10 +105,11 @@ class SaveInfoPage(Page):
         self._copy_to_server = QPushButton()
         self._copy_to_server.clicked.connect(self._on_copy_to_server)
         # "打开位置"挪到了顶部存档选择栏（"创建服务器存档"左侧），这里换成"删除存档"。
-        self._delete_button = QPushButton()
+        # 删除、重置世界有后果，用次要样式、悬停显出红色
+        self._delete_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._delete_button.clicked.connect(self._on_delete)
         self._delete_running = False
-        self._reset_button = QPushButton()
+        self._reset_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._reset_button.clicked.connect(self._on_reset_world)
         self._reset_running = False
         overview_row.addWidget(self._copy_to_server, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -132,7 +133,7 @@ class SaveInfoPage(Page):
         # 第 4 行是"还有旧会话/索引没指向会话"的提示，旁边放"切回旧会话"（只在有别的会话时显示）
         extra_row = QHBoxLayout()
         extra_row.addWidget(self._session_lines[3])
-        self._switch_button = QPushButton()
+        self._switch_button = dialogs.style_button(QPushButton(), "secondary")
         self._switch_button.clicked.connect(self._on_switch_session)
         self._switch_button.setVisible(False)
         self._switch_running = False
@@ -364,7 +365,7 @@ class SaveInfoPage(Page):
                 f"   {t('save.stat_temperature')}: {fmt(player.temperature)}"))
         row_layout.addLayout(body, 1)
 
-        open_path = QPushButton(t("save.player_open_path"))
+        open_path = dialogs.style_button(QPushButton(t("save.player_open_path")), "secondary")
         open_path.setEnabled(bool(player.save_file))
         open_path.clicked.connect(lambda _c=False, p=player.save_file: self._open_path(p.parent if p else None))
         row_layout.addWidget(open_path, 0, Qt.AlignmentFlag.AlignVCenter)

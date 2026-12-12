@@ -80,9 +80,10 @@ class IdListPanel(QWidget):
         self._list.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._list.itemSelectionChanged.connect(self._sync_remove_state)
         row = QHBoxLayout()
+        # 「添加」是这块的主按钮；移除悬停显出红色
         self._add = QPushButton()
-        self._remove = QPushButton()
-        self._pick = QPushButton()
+        self._remove = dialogs.style_button(QPushButton(), "secondary", risky=True)
+        self._pick = dialogs.style_button(QPushButton(), "secondary")
         self._add.clicked.connect(self._on_add)
         self._remove.clicked.connect(self._on_remove)
         self._pick.clicked.connect(self._on_pick)
@@ -214,8 +215,11 @@ class TokenPanel(QWidget):
         self._display.setFont(theme.font("FONT_SIZE_SM"))
         self._display.setFixedHeight(self._display.fontMetrics().lineSpacing() * 3 + 18)
         row = QHBoxLayout()
-        self._show, self._copy = QPushButton(), QPushButton()
-        self._change, self._apply = QPushButton(), QPushButton()
+        # 令牌面板都是辅助操作，一律次要样式
+        self._show, self._copy = (dialogs.style_button(QPushButton(), "secondary"),
+                                  dialogs.style_button(QPushButton(), "secondary"))
+        self._change, self._apply = (dialogs.style_button(QPushButton(), "secondary"),
+                                     dialogs.style_button(QPushButton(), "secondary"))
         self._show.clicked.connect(self._toggle)
         self._copy.clicked.connect(self._on_copy)
         self._change.clicked.connect(self._on_change)
@@ -226,7 +230,7 @@ class TokenPanel(QWidget):
         row.addWidget(self._apply)
         # 全局令牌池：所有存档共享，"复制为服务器存档"新建存档时自动取第一个填上
         pool_row = QHBoxLayout()
-        self._pool = QPushButton()
+        self._pool = dialogs.style_button(QPushButton(), "secondary")
         self._pool.clicked.connect(self._on_pool)
         pool_row.addWidget(self._pool)
         pool_row.addStretch()

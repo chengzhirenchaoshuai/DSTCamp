@@ -113,9 +113,9 @@ class WorldSettingsPage(Page):
         self._shard_combo.setMinimumWidth(180)
         self._shard_combo.activated.connect(self._on_shard_picked)
         # 新增、管理两个按钮只对专服存档显示（本地存档由游戏前端管理世界），见 on_cluster_changed
-        self._add_shard_button = QPushButton()
+        self._add_shard_button = dialogs.style_button(QPushButton(), "secondary")
         self._add_shard_button.clicked.connect(self._on_add_shard)
-        self._manage_button = QPushButton()
+        self._manage_button = dialogs.style_button(QPushButton(), "secondary")
         self._manage_button.clicked.connect(self._on_manage_worlds)
         shard_row.addWidget(self._shard_label)
         shard_row.addWidget(self._shard_combo)
@@ -159,19 +159,20 @@ class WorldSettingsPage(Page):
         layout.addWidget(self._stack, 1)
 
         # 预设按钮读写游戏的自定义世界预设，与保存按钮同一行；加载完成前不可用（见 _load_world）
-        self._apply_preset_button = QPushButton()
+        self._apply_preset_button = dialogs.style_button(QPushButton(), "secondary")
         self._apply_preset_button.setEnabled(False)
         self._apply_preset_button.clicked.connect(self._on_apply_preset)
-        self._save_preset_button = QPushButton()
+        self._save_preset_button = dialogs.style_button(QPushButton(), "secondary")
         self._save_preset_button.setEnabled(False)
         self._save_preset_button.clicked.connect(self._on_save_preset)
-        self._builtin_preset_button = QPushButton()
+        self._builtin_preset_button = dialogs.style_button(QPushButton(), "secondary")
         self._builtin_preset_button.setEnabled(False)
         self._builtin_preset_button.clicked.connect(self._on_apply_builtin_preset)
         self._save_button = QPushButton()
         self._save_button.setEnabled(False)
         self._save_button.clicked.connect(self._on_save)
-        self._discard_button = QPushButton()
+        # 「保存」是这一页唯一的实心主按钮；放弃修改会丢掉改动，悬停显出红色
+        self._discard_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._discard_button.setEnabled(False)
         self._discard_button.clicked.connect(self._discard_changes)
         # 跟 Mod 页一致：预设按钮在左下角，保存类按钮居中；左栏与右侧空白等宽，保证中间按钮真正居中
