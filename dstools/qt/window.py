@@ -198,9 +198,10 @@ class TitleBar(QWidget):
 
 
 class MenuStrip(QWidget):
-    """标题栏下方的文字菜单条：文件 / 主题 / 设置 / 关于。设置和关于直接打开窗口，不带子菜单。
+    """标题栏下方的文字菜单条：主题 / 设置 / 关于。设置和关于直接打开窗口，不带子菜单。
+    「刷新全部」在存档栏有按钮，另登记 F5 快捷键（客户端模式没有存档栏，不登记）。
 
-    切换语言不重建菜单（重建要重新登记 F5 快捷键，容易重复），保留 QAction 引用逐个 setText()。"""
+    切换语言不重建菜单，保留菜单项引用逐个 setText()。"""
 
     def __init__(self, window: "MainWindow"):
         super().__init__()
@@ -212,13 +213,12 @@ class MenuStrip(QWidget):
         self._buttons: dict[str, QPushButton] = {}
         self._theme_actions: dict[str, ThemeMenuItem] = {}
         self._scheme_actions: dict[str, CheckMenuItem] = {}
-        for key, builder in (("menu.file", self._file_menu), ("menu.theme", self._theme_menu)):
-            button = QPushButton()
-            button.setFlat(True)
-            button.setFixedHeight(26)
-            button.setMenu(builder())
-            self._buttons[key] = button
-            self._layout.addWidget(button)
+        theme_button = QPushButton()
+        theme_button.setFlat(True)
+        theme_button.setFixedHeight(26)
+        theme_button.setMenu(self._theme_menu())
+        self._buttons["menu.theme"] = theme_button
+        self._layout.addWidget(theme_button)
         # "设置""关于"不需要子菜单，直接打开窗口
         for key, handler in (("menu.settings", lambda: self._window.show_settings_window()),
                              ("menu.about", self._window.show_about_dialog)):
@@ -231,16 +231,12 @@ class MenuStrip(QWidget):
         self._layout.addStretch()
         self.setFixedHeight(31)
         theme.changed.connect(self.update)
+        self._refresh_action = QAction(t("app.refresh"), self)
+        self._refresh_action.setShortcut(QKeySequence(Qt.Key.Key_F5))
+        self._refresh_action.triggered.connect(self._window.refresh_all)
+        if not window.client_mode:
+            self._window.addAction(self._refresh_action)  # 让 F5 在整个窗口内生效
         self.retranslate()
-        if window.client_mode:
-            self._hide_for_client_mode()
-
-    def _hide_for_client_mode(self) -> None:
-        """客户端模式：「文件」菜单（刷新）用不到，隐藏；设置窗口里只有常规和外观两类。"""
-        self._buttons["menu.file"].setVisible(False)
-        # 「刷新全部」的 F5 登记在整个窗口上，菜单隐藏后照样能按，要一并停用
-        self._window.removeAction(self._refresh_action)
-        self._refresh_action.setEnabled(False)
 
     def paintEvent(self, _event):
         # 菜单文字下方一条主题色分隔线，左右与菜单内容边距对齐；颜色和画法跟
@@ -260,16 +256,6 @@ class MenuStrip(QWidget):
         for scheme, action in self._scheme_actions.items():
             action.setText(t(f"theme.scheme_{scheme}"))
         self._more_appearance_action.setText(t("settings.more_appearance"))
-
-    def _file_menu(self) -> QMenu:
-        menu = FrostedMenu(self)
-        refresh = QAction(t("app.refresh"), self)
-        refresh.setShortcut(QKeySequence(Qt.Key.Key_F5))
-        refresh.triggered.connect(self._window.refresh_all)
-        menu.addAction(refresh)
-        self._window.addAction(refresh)  # 让 F5 在整个窗口内生效
-        self._refresh_action = refresh
-        return menu
 
     def _theme_menu(self) -> QMenu:
         menu = FrostedMenu(self)
@@ -572,6 +558,7 @@ class ClusterBar(QWidget):
         self._open_location.setText(t("env.open_location"))
         self._create_save.setText(t("save.create_server_save"))
         self._refresh.setText(t("save.refresh"))
+        self._refresh.setToolTip(f"{t('app.refresh')} (F5)")
         # "刷新"至少跟本地服务器页"更换路径"按钮一样宽（约 4 个字）
         self._refresh.setMinimumWidth(QPushButton(t("local.install_change_btn")).sizeHint().width())
 

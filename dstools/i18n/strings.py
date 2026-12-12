@@ -57,7 +57,6 @@ STRINGS = {
         "app_mode.switch_to_client_confirm": "切换到客户端模式后，DSTCamp 会重启，界面只显示「加入好友房间」。\n· 有专服正在运行时会先询问是否停止；\n· 存档、Mod 和各项设置都不会改动，之后可以在「设置」里切换回来。\n\n确定切换吗？",
         "app_mode.switch_to_full_confirm": "切换到完整模式后，DSTCamp 会重启，显示开服、Mod、世界设置、存档管理等全部功能。\n· 正在连接的好友房间会断开，游戏里会掉线。\n\n确定切换吗？",
         # 菜单
-        "menu.file": "文件",
         "menu.lang_zh": "中文",
         "menu.lang_en": "English",
         "menu.theme": "主题",
@@ -2646,7 +2645,6 @@ STRINGS = {
         "app_mode.switch_to_client_confirm": "DSTCamp will restart in client mode and only show \"Join a Friend's Room\".\n· If servers are running, you'll be asked whether to stop them first;\n· Saves, Mods and settings are not changed, and you can switch back in Settings.\n\nSwitch now?",
         "app_mode.switch_to_full_confirm": "DSTCamp will restart in full mode with hosting, Mods, world settings, save management and everything else.\n· The current connection to your friend's room will be closed, and you'll be disconnected in game.\n\nSwitch now?",
         # 菜单
-        "menu.file": "File",
         "menu.lang_zh": "中文",
         "menu.lang_en": "English",
         "menu.theme": "Theme",

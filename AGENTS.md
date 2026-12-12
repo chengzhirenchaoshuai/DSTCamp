@@ -18,7 +18,8 @@ DSTCamp：Windows 上的《饥荒：联机版》存档、Mod、世界、专服�
 
 ```text
 dstools/qt/           界面基础设施：app.py 装配与入口、window.py 主窗口、pages/ 各页签、dialogs.py 通用弹窗、
-                      widgets.py 通用控件（含 clear_layout）、theme.py 主题与字体、threads.py 后台任务
+                      widgets.py 通用控件（含 clear_layout）、theme.py 主题与字体、threads.py 后台任务、
+                      settings_window.py 统一的设置窗口（全局设置都放这里，按分类；客户端模式只有常规和外观）
   mod/ world/         Mod 与世界相关的弹窗、面板（创建向导在 world/）
   tunnel/             三种内网穿透面板、节点选择、frpc 后台下载
   server/             专服控制台与无人值守调度（崩溃/更新自动重启、Mod 过期与卡死探测、开机恢复开服）
