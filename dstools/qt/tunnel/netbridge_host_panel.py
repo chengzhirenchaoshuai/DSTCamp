@@ -78,6 +78,14 @@ def _local_world_ports(clusters) -> set[int]:
     return ports
 
 
+def _center_frame_at(window: QWidget, center) -> None:
+    """把窗口（含标题栏和边框）的中心摆到 center。move() 摆的是带边框的整个窗口，
+    不能拿只含内容区的 rect().center() 去减：每次都会往下偏约半个标题栏高，反复重算时越挪越低。"""
+    frame = window.frameGeometry()
+    frame.moveCenter(center)
+    window.move(frame.topLeft())
+
+
 def _label(muted: bool = False, wrap: bool = True) -> QLabel:
     label = QLabel()
     label.setWordWrap(wrap)
@@ -435,8 +443,7 @@ class HostPanel(QWidget):
         self._scan_bridges()                       # 后台查三种穿透上这个存档留下的牵线隧道
         self._settings_dialog.adjustSize()
         # 弹窗只建一次、尺寸随内容变：每次打开都按当前尺寸摆到主窗口正中（Qt 只在第一次显示时居中）
-        dialog, owner = self._settings_dialog, self.window()
-        dialog.move(owner.frameGeometry().center() - dialog.rect().center())
+        _center_frame_at(self._settings_dialog, self.window().frameGeometry().center())
         self._settings_dialog.open()
         QTimer.singleShot(0, self._fit_settings_dialog)   # 显示后按实际宽度再算一次高度
 
@@ -518,7 +525,7 @@ class HostPanel(QWidget):
         height = layout.totalHeightForWidth(dialog.width()) if layout.hasHeightForWidth() else -1
         if height > 0:
             dialog.resize(dialog.width(), max(height, layout.totalMinimumSize().height()))
-        dialog.move(center - dialog.rect().center())
+        _center_frame_at(dialog, center)
 
     def _release_tunnel(self) -> None:
         """一起删掉这个存档留下的牵线隧道（三种穿透上查到的全部；开着房时不动正在用的那条），腾出名额。
