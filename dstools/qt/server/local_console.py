@@ -268,13 +268,13 @@ class _FailedModsDialog(dialogs.Dialog):
 
 
 # 世界页签外边距（逻辑像素），与 theme.py 中 #consoleTabs QTabBar::tab 的 margin 一致：
-# 上方留给压在页签右上角的关闭角标；右边距即相邻页签的间隔。
+# 上方是页签条与上方内容的间距；右边距即相邻页签的间隔。
 TAB_MARGIN_TOP = 6
 TAB_MARGIN_RIGHT = 2
 
 
 class TabCloseButton(QAbstractButton):
-    """压在世界页签右上角的关闭角标：平时淡灰色圆底灰 ×，悬停变红色圆底白 ×。"""
+    """世界页签里文字右侧的关闭角标：平时淡灰色圆底灰 ×，悬停变红色圆底白 ×。"""
 
     _SIZE = 16
 
@@ -320,7 +320,8 @@ class TabCloseButton(QAbstractButton):
 
 
 class _ConsoleTabBar(QTabBar):
-    """世界页签条：关闭角标手动摆到页签右上角（setTabButton 只能放在文字左右），布局变化时重新定位。"""
+    """世界页签条：关闭角标手动摆在页签内右侧、垂直居中（页签右内边距为它留了位置），布局变化时重新定位。
+    以前压在页签右上角、一半伸出页签外，看起来像飘着。"""
 
     def place_close_buttons(self) -> None:
         alive = set()
@@ -329,11 +330,10 @@ class _ConsoleTabBar(QTabBar):
             if not isinstance(button, TabCloseButton):
                 continue
             alive.add(button)
-            # tabRect 含 QSS 外边距，扣掉后才是页签本体；角标压在页签右上角，右缘越过页签 5px，
-            # 中心在上边往下 2px 处（再往上会超出页签条顶部被裁掉）。
+            # tabRect 含 QSS 外边距，扣掉后才是页签本体；角标在页签内右侧，离右缘 6px，垂直居中
             pill = self.tabRect(index).adjusted(0, TAB_MARGIN_TOP, -TAB_MARGIN_RIGHT, 0)
-            half = button.width() / 2
-            button.move(round(pill.right() + 1 + 5 - button.width()), round(pill.top() + 2 - half))
+            button.move(round(pill.right() + 1 - 6 - button.width()),
+                        round(pill.top() + (pill.height() - button.height()) / 2))
             button.raise_()
             button.show()
         # 页签被移除/清空后，tabData 里不再引用的角标一并释放。
@@ -341,11 +341,6 @@ class _ConsoleTabBar(QTabBar):
             if button not in alive:
                 button.hide()
                 button.deleteLater()
-
-    def sizeHint(self) -> QSize:
-        # 角标越过最后一个页签右缘 3px，页签条加宽一点免得被裁掉
-        hint = super().sizeHint()
-        return QSize(hint.width() + 4, hint.height())
 
     def tabLayoutChange(self) -> None:
         super().tabLayoutChange()

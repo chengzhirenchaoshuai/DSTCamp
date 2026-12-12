@@ -824,7 +824,7 @@ class Theme(QObject):
             QTabWidget#consoleTabs::pane {{ top: -1px; }}
             QTabWidget#consoleTabs::tab-bar {{ left: 12px; }}
             QTabWidget#consoleTabs QTabBar::tab {{ margin: 6px 2px 0 0; border-radius: 0;
-                border-top-left-radius: 4px; border-top-right-radius: 4px; }}
+                padding: 4px 30px 4px 14px; border-top-left-radius: 4px; border-top-right-radius: 4px; }}
             QDialog {{ background: {c['BG_SOFT']}; }}
             QListWidget, QPlainTextEdit, QTextEdit {{ background: {_rgba(c['INPUT_BG'], 200)}; color: {c['TEXT']};
                 border: 1px solid {c['CARD_BORDER']}; border-radius: 8px; padding: 4px; }}
