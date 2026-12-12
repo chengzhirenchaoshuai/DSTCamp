@@ -87,6 +87,17 @@ _NOISE_MARKERS = (
 )
 
 
+# 专服写不进 Klei 存档目录（游戏启动时的写入检查）。2026-12-12 用户实例：Windows「受控文件夹访问」保护着
+# 「文档」目录，拦截了开服程序，日志里是 key = CONFIG_DIR_WRITE_PERMISSION 和
+# Please make sure you have permissions for your Klei save folder；在安全中心允许后重新开服即正常
+_SAVE_DIR_WRITE_MARKERS = (
+    "config_dir_write_permission",
+    "permissions for your klei save folder",
+    "unable to write to config directory",
+    "check for write access: false",
+)
+
+
 @dataclass(frozen=True)
 class DiagnosticReport:
     category: str
@@ -446,10 +457,17 @@ def diagnose_server_failure(
             _evidence(lines, ("address already", "bind", "端口")), related_mods,
         )
 
+    # 要在一般的权限错误之前认出来：提示里要明确指向受控文件夹访问，用户才知道去哪里放行
+    if any(marker in lower for marker in _SAVE_DIR_WRITE_MARKERS):
+        return DiagnosticReport(
+            "save_dir_blocked", t("diag.save_dir_blocked.title"),
+            t("diag.save_dir_blocked.summary", shard=shard_name), _tips("save_dir_blocked"),
+            _evidence(lines, _SAVE_DIR_WRITE_MARKERS), (),
+        )
+
     if any(token in lower for token in (
         "access is denied", "permission denied", "拒绝访问", "permissionerror",
-        "unable to write to config directory", "config_dir_write_permission",
-        "check for write access: false", "check for read access: false",
+        "check for read access: false",
     )):
         return DiagnosticReport(
             "permission", t("diag.permission.title"), t("diag.permission.summary"), _tips("permission"),

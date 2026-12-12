@@ -24,7 +24,10 @@ def test_server_failure_diagnostics() -> None:
         ]),
         ("runtime", ["The code execution cannot proceed because VCRUNTIME140.dll was not found."]),
         ("permission", ["PermissionError: [WinError 5] Access is denied."]),
-        ("permission", ["Check for write access: FALSE", "Unable to write to config directory."]),
+        ("save_dir_blocked", ["Check for write access: FALSE", "Unable to write to config directory."]),
+        # 2026-12-12 受控文件夹访问拦截开服程序时的日志原文
+        ("save_dir_blocked", ["Please make sure you have permissions for your Klei save folder.",
+                              "key = CONFIG_DIR_WRITE_PERMISSION"]),
         ("world_generation", ["DoLuaFile Error: Must specify the task set for a level!"]),
         ("mod_conflict", ["Lua Error: stack traceback", "@../mods/workshop-456/main.lua:12"]),
         ("unknown", ["Server failed to start!", "Unexpected startup failure"]),

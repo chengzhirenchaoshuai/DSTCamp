@@ -34,6 +34,7 @@ from dstools.qt import dialogs
 from dstools.qt.mod.mod_panel import _DEFAULT_ICON_PATH
 from dstools.qt.widgets import Card
 from dstools.qt.theme import theme
+from dstools.shared import folder_access
 from dstools.shared.clipboard import copy_file_to_clipboard
 
 _COMMAND_HISTORY_LIMIT = 100
@@ -810,7 +811,14 @@ class ConsolePane(QWidget):
         actions = ()
         if self._diagnostic_category == "token_conflict" and self._token_conflict_actions is not None:
             actions = self._token_conflict_actions(self.proc)
+        elif self._diagnostic_category == "save_dir_blocked":
+            actions = ((t("diag.save_dir_blocked.open_security_btn"), self._open_security_center),)
         self._detail_dialog.show_detail(self._diagnostic_detail_title, self._diagnostic_detail, actions)
+
+    def _open_security_center(self) -> None:
+        if not folder_access.open_ransomware_protection():
+            dialogs.show_warning(self.window(), t("diag.save_dir_blocked.title"),
+                                 t("diag.save_dir_blocked.open_failed"))
 
     def _show_report(self, report) -> None:
         """把诊断结果写到横幅和详情，并自动弹出一次详情窗。"""
