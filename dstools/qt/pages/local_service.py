@@ -1247,8 +1247,8 @@ class LocalServicePage(Page):
             self._auto_restart.updates.cancel(cluster)
 
     def _open_unattended_settings(self) -> None:
-        from dstools.qt.server.unattended_dialog import UnattendedSettingsDialog
-        UnattendedSettingsDialog(self.window()).exec()
+        # 全局的无人值守选项在设置窗口的「开服」分类里
+        self.window().show_settings_window("hosting")
 
     def _refresh_shard_rows(self, cluster) -> None:
         if cluster is None:

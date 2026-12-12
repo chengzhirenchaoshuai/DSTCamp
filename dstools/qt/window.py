@@ -893,11 +893,6 @@ class MainWindow(QWidget):
 
         SettingsWindow(self, category).exec()
 
-    def show_unattended_dialog(self) -> None:
-        from dstools.qt.server.unattended_dialog import UnattendedSettingsDialog
-
-        UnattendedSettingsDialog(self).exec()
-
     def app_mode_switch_text(self) -> str:
         return t("app_mode.switch_to_full" if self.client_mode else "app_mode.switch_to_client")
 
@@ -916,16 +911,6 @@ class MainWindow(QWidget):
         set_connect_code_use_ip(bool(checked))
         # 本地服务器页据此重新生成穿透连接代码
         self.ctx.public_connect_host_changed.emit()
-
-    def show_custom_bg_dialog(self) -> None:
-        from dstools.qt.settings_dialogs import BackgroundImageDialog
-
-        BackgroundImageDialog(self).exec()
-
-    def show_font_settings_dialog(self) -> None:
-        from dstools.qt.settings_dialogs import FontSettingsDialog
-
-        FontSettingsDialog(self).exec()
 
     def show_defender_dialog(self) -> None:
         from dstools.qt.settings_dialogs import WindowsDefenderDialog
@@ -964,11 +949,6 @@ class MainWindow(QWidget):
         from dstools.qt.settings_dialogs import KleiRootDialog
 
         KleiRootDialog(self).exec()
-
-    def show_public_host_dialog(self) -> None:
-        from dstools.qt.settings_dialogs import PublicHostDialog
-
-        PublicHostDialog(self).exec()
 
     def show_cache_dir_dialog(self) -> None:
         from dstools.qt.settings_dialogs import CacheDirDialog

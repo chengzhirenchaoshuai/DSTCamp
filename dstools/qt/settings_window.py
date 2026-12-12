@@ -2,22 +2,28 @@
 
 分类：常规、外观、开服、联机、存储与系统；客户端模式只有常规和外观。
 跟当前存档、当前页面绑定的设置（各存档的自动重启开关、内网穿透面板里的节点设置、SteamCMD 设置）
-留在原处，不放进这里。流程较复杂的项（服务器存档目录、缓存目录、Defender 排除项等）沿用原来的
-弹窗，这里放入口按钮和当前值。
+留在原处，不放进这里。流程较复杂的项（开服场景、服务器存档目录、缓存目录、Defender 排除项）
+沿用原来的弹窗，这里放入口按钮和当前值；背景图、字体、无人值守、公网直连地址直接在页面里设置。
 """
 
-from PySide6.QtCore import QSize, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QFont, QIntValidator, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
 from dstools.i18n import get_lang, t
 from dstools.qt import dialogs
-from dstools.qt.theme import THEME_NAMES, theme
+from dstools.features.local_service.connect_address import check_public_host
+from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared import app_settings
+from dstools.shared.custom_background import clear_custom_bg_image, get_custom_bg_path, set_custom_bg_image
 from dstools.shared.discovery import auto_klei_root
+from dstools.shared.font_styles import FONT_FAMILY_BY_STYLE, FONT_STYLE_NAMES
 from dstools.shared.resource_paths import cache_root_dir
 
 CATEGORIES = ("general", "appearance", "hosting", "network", "system")
@@ -32,6 +38,7 @@ class SettingsWindow(dialogs.Dialog):
         self._window = window
         self._categories = CLIENT_CATEGORIES if window.client_mode else CATEGORIES
         self._value_refreshers: list = []  # 从子弹窗回来后刷新显示的当前值
+        self._on_close: list = []  # 关窗口前要做的事（输入框可能还没触发 editingFinished）
 
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -55,7 +62,9 @@ class SettingsWindow(dialogs.Dialog):
     # ── 搭建 ────────────────────────────────────────────────────────────
     def _build(self, category: str) -> None:
         """（重新）生成全部分类页；切换语言后整体重建，保持当前分类。"""
+        self._flush()
         self._value_refreshers.clear()
+        self._on_close.clear()
         self._nav.blockSignals(True)
         self._nav.clear()
         while self._stack.count():
@@ -176,6 +185,37 @@ class SettingsWindow(dialogs.Dialog):
         for refresh in self._value_refreshers:
             refresh()
 
+    def _flush(self) -> None:
+        for action in self._on_close:
+            action()
+
+    def done(self, result: int) -> None:
+        self._flush()
+        super().done(result)
+
+    def _number(self, layout: QVBoxLayout, label: str, hint: str, value: int, value_range: tuple[int, int],
+                save, default: int) -> QLineEdit:
+        """一行数字输入：编辑完成（回车、失焦、关窗口）时保存，越界的值夹到合法范围并回显实际值。"""
+        row = QHBoxLayout()
+        row.addWidget(self.text_label(label, size_key="FONT_SIZE_BASE", wrap=False))
+        row.addStretch()
+        edit = QLineEdit(str(value))
+        edit.setFixedWidth(90)
+        edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        edit.setValidator(QIntValidator(*value_range))
+
+        def commit() -> None:
+            text = edit.text().strip()
+            edit.setText(str(save(int(text) if text.isdigit() else default)))
+
+        edit.editingFinished.connect(commit)
+        self._on_close.append(commit)
+        row.addWidget(edit)
+        layout.addLayout(row)
+        if hint:
+            self._hint(layout, hint)
+        return edit
+
     # ── 各分类 ──────────────────────────────────────────────────────────
     def _fill_general(self, page: QVBoxLayout) -> None:
         card, layout = section_card()
@@ -221,10 +261,108 @@ class SettingsWindow(dialogs.Dialog):
         card, layout = section_card()
         self._switch(layout, t("theme.ornaments"), t("settings.ornaments_hint"),
                      app_settings.get_window_ornaments_enabled(), self._set_ornaments)
-        self._button(layout, t("settings.custom_bg_label"), "", t("settings.open_btn"),
-                     self._window.show_custom_bg_dialog)
-        self._button(layout, t("settings.font_label"), "", t("settings.open_btn"),
-                     self._window.show_font_settings_dialog)
+        page.addWidget(card)
+        self._fill_background(page)
+        self._fill_font(page)
+
+    def _fill_background(self, page: QVBoxLayout) -> None:
+        """背景图与颜色主题解耦：选图、清除、拖不透明度都立刻生效。"""
+        card, layout = section_card(t("settings.custom_bg_label"))
+        path = get_custom_bg_path()
+        status = self.text_label(path.name if path else t("settings.custom_bg_none"), size_key="FONT_SIZE_BASE")
+        layout.addWidget(status)
+        if app_settings.get_lite_mode_enabled():
+            # 轻量模式不加载背景图，这里照常可选，关掉轻量模式后才显示
+            self._hint(layout, t("settings.custom_bg_lite_hint"))
+
+        def choose() -> None:
+            path_str, _ = QFileDialog.getOpenFileName(
+                self, t("settings.custom_bg_choose"), "",
+                f"{t('settings.custom_bg_filetypes')} (*.png *.jpg *.jpeg *.bmp *.gif)")
+            if path_str:
+                set_custom_bg_image(Path(path_str))
+                status.setText(Path(path_str).name)
+                self._reload_background()
+
+        def clear() -> None:
+            clear_custom_bg_image()
+            status.setText(t("settings.custom_bg_none"))
+            self._reload_background()
+
+        buttons = QHBoxLayout()
+        choose_btn = QPushButton(t("settings.custom_bg_choose"))
+        choose_btn.setAutoDefault(False)
+        choose_btn.clicked.connect(choose)
+        clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
+        clear_btn.setAutoDefault(False)
+        clear_btn.clicked.connect(clear)
+        buttons.addWidget(choose_btn)
+        buttons.addWidget(clear_btn)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+
+        opacity_row = QHBoxLayout()
+        opacity_row.addWidget(self.text_label(t("settings.custom_bg_opacity_label"), size_key="FONT_SIZE_BASE",
+                                              wrap=False))
+        slider = _JumpSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(round(app_settings.get_custom_bg_opacity() * 100))
+        slider.setFixedWidth(200)
+
+        def save_opacity() -> None:
+            app_settings.set_custom_bg_opacity(slider.value() / 100)
+
+        def opacity_changed(value: int) -> None:
+            # 绘制时现读 opacity，无需节流；松开滑块时再持久化
+            self._window.background.opacity = value / 100
+            self._window.text_halo.refresh()  # 拉到 0 时卸掉文字描边，跨过明暗临界点时整窗换深浅字
+            self._window.update()
+            if not slider.isSliderDown():  # 点击、键盘直接改值时立即持久化，拖动中等松开
+                save_opacity()
+
+        slider.valueChanged.connect(opacity_changed)
+        slider.sliderReleased.connect(save_opacity)
+        opacity_row.addWidget(slider)
+        opacity_row.addStretch()
+        layout.addLayout(opacity_row)
+        page.addWidget(card)
+
+    def _reload_background(self) -> None:
+        self._window.background.reload()
+        self._window.text_halo.refresh()
+        self._window.update()
+
+    def _fill_font(self, page: QVBoxLayout) -> None:
+        """字体样式做成同样大小的卡片，卡片里直接用该字体渲染（所见即所选），点了立即生效。"""
+        card, layout = section_card(t("settings.font_label"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        cards: dict[str, _FontChoiceCard] = {}
+        # 字体引擎只能在启动时选（像素字体用 FreeType，其它用系统 DirectWrite），当前
+        # 样式与引擎不匹配时提示重启，见 app.py。
+        restart_hint = self.text_label(t("settings.font_restart_hint"), muted=True, size_key="FONT_SIZE_XS")
+
+        def pick(style: str) -> None:
+            theme.set_font_style(style)
+            for name, choice in cards.items():
+                choice.set_selected(name == style)
+            restart_hint.setVisible((theme.font_style == "pixel") != freetype_engine_active())
+
+        for column, style in enumerate(FONT_STYLE_NAMES):
+            choice = _FontChoiceCard(style)
+            choice.set_selected(style == theme.font_style)
+            choice.clicked.connect(pick)
+            grid.addWidget(choice, 0, column)
+            grid.setColumnStretch(column, 1)  # 卡片等宽
+            cards[style] = choice
+        layout.addLayout(grid)
+        layout.addWidget(restart_hint)
+        restart_hint.setVisible((theme.font_style == "pixel") != freetype_engine_active())
+        layout.addSpacing(4)
+        # 字体大小档位：缩放系数作用于全部字体样式，像素字体接近 12 整数倍物理像素时再吸附。
+        self._choice_buttons(layout, t("settings.font_size_label"),
+                             [(key, t(f"settings.font_size_{key}")) for key, _scale in FONT_SIZE_LEVELS],
+                             lambda: theme.font_size_level, theme.set_font_size_level)
         page.addWidget(card)
 
     def _fill_hosting(self, page: QVBoxLayout) -> None:
@@ -237,16 +375,91 @@ class SettingsWindow(dialogs.Dialog):
                      app_settings.get_hide_local_saves(), self._window.set_hide_local_saves)
         page.addWidget(card)
 
-        card, layout = section_card()
-        self._button(layout, t("local.unattended_settings_btn"), t("settings.unattended_hint"),
-                     t("settings.open_btn"), self._window.show_unattended_dialog)
+        self._fill_unattended(page)
+
+    def _fill_unattended(self, page: QVBoxLayout) -> None:
+        """崩溃/更新自动重启的全局选项；每个存档要不要自动重启在本地服务器页上设置。"""
+        card, layout = section_card(t("unattended.update_section"))
+        low, high = app_settings.UPDATE_COUNTDOWN_MINUTES_RANGE
+        self._number(layout, t("unattended.countdown_label"), t("unattended.countdown_hint", low=low, high=high),
+                     app_settings.get_update_countdown_minutes(), app_settings.UPDATE_COUNTDOWN_MINUTES_RANGE,
+                     app_settings.set_update_countdown_minutes, app_settings.UPDATE_COUNTDOWN_MINUTES_DEFAULT)
+        wait_minutes: list[QLineEdit] = []
+
+        def wait_empty_toggled(enabled: bool) -> None:
+            app_settings.set_update_wait_empty(enabled)
+            for edit in wait_minutes:
+                edit.setEnabled(enabled)
+
+        self._switch(layout, t("unattended.wait_empty_label"), "", app_settings.get_update_wait_empty(),
+                     wait_empty_toggled)
+        low, high = app_settings.UPDATE_WAIT_EMPTY_MINUTES_RANGE
+        edit = self._number(layout, t("unattended.wait_empty_minutes_label"),
+                            t("unattended.wait_empty_hint", low=low, high=high),
+                            app_settings.get_update_wait_empty_minutes(), app_settings.UPDATE_WAIT_EMPTY_MINUTES_RANGE,
+                            app_settings.set_update_wait_empty_minutes,
+                            app_settings.UPDATE_WAIT_EMPTY_MINUTES_DEFAULT)
+        edit.setEnabled(app_settings.get_update_wait_empty())
+        wait_minutes.append(edit)
+        page.addWidget(card)
+
+        card, layout = section_card(t("unattended.hang_section"))
+        self._switch(layout, t("unattended.hang_label"), t("unattended.hang_hint"),
+                     app_settings.get_hang_restart_enabled(), app_settings.set_hang_restart_enabled)
+        page.addWidget(card)
+
+        card, layout = section_card(t("unattended.boot_section"))
+        self._switch(layout, t("unattended.keep_awake_label"), t("unattended.keep_awake_hint"),
+                     app_settings.get_keep_awake_enabled(), app_settings.set_keep_awake_enabled)
+        self._switch(layout, t("unattended.autostart_label"), t("unattended.autostart_hint"),
+                     app_settings.get_autostart_enabled(), self._set_autostart)
         page.addWidget(card)
 
     def _fill_network(self, page: QVBoxLayout) -> None:
+        card, layout = section_card(t("settings.public_host_row"))
+        self._hint(layout, t("settings.public_host_hint"))
+        row = QHBoxLayout()
+        edit = QLineEdit(app_settings.get_public_connect_host())
+        edit.setPlaceholderText(t("local.public_host_placeholder"))
+        save_btn = QPushButton(t("dlg.unsaved_save_btn"))
+        save_btn.setAutoDefault(False)
+        auto_btn = dialogs.style_button(QPushButton(t("local.public_host_auto_btn")), "secondary")
+        auto_btn.setAutoDefault(False)
+        row.addWidget(edit, 1)
+        row.addWidget(save_btn)
+        row.addWidget(auto_btn)
+        layout.addLayout(row)
+        error = self.error_label()
+        error.hide()
+        layout.addWidget(error)
+
+        def save(value: str) -> None:
+            value = value.strip()
+            problem = check_public_host(value) if value else None  # 留空等于恢复自动检测
+            error.setVisible(problem is not None)
+            if problem:
+                error.setText(t(f"local.public_host_err_{problem}"))
+                return
+            edit.setText(value)
+            if value != app_settings.get_public_connect_host():
+                app_settings.set_public_connect_host(value)
+                self._window.ctx.public_connect_host_changed.emit()
+            dialogs.show_toast(self, t("dlg.save_ok"), near=save_btn)
+
+        save_btn.clicked.connect(lambda: save(edit.text()))
+        edit.returnPressed.connect(lambda: save(edit.text()))
+        auto_btn.clicked.connect(lambda: save(""))
+
+        def show_toggled(enabled: bool) -> None:
+            app_settings.set_show_public_connect(enabled)
+            self._window.ctx.public_connect_host_changed.emit()
+
+        layout.addSpacing(4)
+        self._switch(layout, t("local.public_host_show_check"), t("local.public_host_show_note"),
+                     app_settings.get_show_public_connect(), show_toggled)
+        page.addWidget(card)
+
         card, layout = section_card()
-        self._button(layout, t("settings.public_host_row"), t("settings.public_host_hint"), t("settings.open_btn"),
-                     self._window.show_public_host_dialog,
-                     value=lambda: app_settings.get_public_connect_host() or t("settings.public_host_auto"))
         self._switch(layout, t("settings.connect_code_use_ip"), t("settings.connect_code_use_ip_hint"),
                      app_settings.get_connect_code_use_ip(), self._window.set_connect_code_use_ip)
         page.addWidget(card)
@@ -274,10 +487,118 @@ class SettingsWindow(dialogs.Dialog):
         self._window.switch_language(lang)
         self._build(category)
 
+    def _set_autostart(self, enabled: bool) -> bool:
+        """写开机启动项；注册表写不进去时开关退回并说明原因。"""
+        from dstools.features.local_service.autostart import set_registered
+        if set_registered(enabled):
+            app_settings.set_autostart_enabled(enabled)
+            return True
+        dialogs.show_warning(self, t("unattended.autostart_label"), t("unattended.autostart_failed"))
+        return False
+
     def _set_ornaments(self, enabled: bool):
         """轻量模式下点缀不显示，主窗口会弹提示并不保存，开关退回。"""
         self._window.set_ornaments_enabled(enabled)
         return app_settings.get_window_ornaments_enabled() == enabled
+
+
+class _JumpSlider(QSlider):
+    """点击滑槽直接跳到点击位置并可接着拖动（默认只按页步进一点）。"""
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            option = QStyleOptionSlider()
+            self.initStyleOption(option)
+            style = self.style()
+            groove = style.subControlRect(QStyle.ComplexControl.CC_Slider, option,
+                                          QStyle.SubControl.SC_SliderGroove, self)
+            handle = style.subControlRect(QStyle.ComplexControl.CC_Slider, option,
+                                          QStyle.SubControl.SC_SliderHandle, self)
+            if not handle.contains(event.position().toPoint()):
+                span = groove.width() - handle.width()
+                pos = round(event.position().x()) - groove.x() - handle.width() // 2
+                self.setValue(QStyle.sliderValueFromPosition(
+                    self.minimum(), self.maximum(), pos, max(1, span), option.upsideDown))
+        super().mousePressEvent(event)  # 此时手柄已在指针下，交给默认处理即开始拖动
+
+
+class _FontChoiceCard(QWidget):
+    """字体选择卡片：上面用该字体写字体名，下面用该字体写一行示例；选中时主题色描边 + 右上角勾，
+    悬停时浅色底。三张卡片同样大小。"""
+
+    clicked = Signal(str)
+
+    _SAMPLE = "饥荒 Aa 123"
+
+    def __init__(self, style: str):
+        super().__init__()
+        self._style = style
+        theme.ensure_font_registered(style)  # 预览要用该字体绘制，启动时只注册了当前样式的字体
+        self._selected = False
+        self._hover = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setMinimumSize(150, 86)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self.update()
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self._style)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        background = theme.color("PRIMARY_LIGHT") if (self._selected or self._hover) else theme.color("CARD_BG")
+        if not self._selected and self._hover:
+            background.setAlpha(140)
+        painter.setBrush(background)
+        painter.setPen(QPen(theme.color("PRIMARY" if self._selected else "CARD_BORDER"), 2 if self._selected else 1))
+        painter.drawRoundedRect(rect, 10, 10)
+
+        family = FONT_FAMILY_BY_STYLE[self._style]
+        # 雅黑、麦圆体在 DirectWrite 默认 hinting 下笔画粗细不均，与 theme.apply_style_hints() 一致禁用。
+        hinting = (QFont.HintingPreference.PreferNoHinting if self._style in ("default", "cute")
+                   else QFont.HintingPreference.PreferDefaultHinting)
+        name_font = QFont(family, theme.palette["FONT_SIZE_MD"])
+        name_font.setHintingPreference(hinting)
+        name_font.setBold(True)
+        painter.setFont(name_font)
+        painter.setPen(theme.color("TEXT"))
+        painter.drawText(rect.adjusted(12, 10, -28, -rect.height() / 2),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                         t(f"settings.font_style_{self._style}"))
+        sample_font = QFont(family, theme.palette["FONT_SIZE_BASE"])
+        sample_font.setHintingPreference(hinting)
+        painter.setFont(sample_font)
+        painter.setPen(theme.color("TEXT_MUTED"))
+        painter.drawText(rect.adjusted(12, rect.height() / 2, -12, -8),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._SAMPLE)
+        if self._selected:
+            badge = QRectF(rect.right() - 24, rect.top() + 8, 16, 16)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme.color("PRIMARY"))
+            painter.drawEllipse(badge)
+            pen = QPen(theme.color("ON_PRIMARY"), 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawPolyline([QPointF(badge.left() + 4, badge.center().y()),
+                                  QPointF(badge.left() + 7, badge.bottom() - 4.5),
+                                  QPointF(badge.right() - 3.5, badge.top() + 5)])
 
 
 def _klei_root_text() -> str:

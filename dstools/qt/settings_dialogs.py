@@ -1,302 +1,30 @@
-"""菜单触发的次级设置/信息弹窗：背景图、字体样式、Windows Defender 排除项、缓存目录、公网直连地址、关于。"""
+"""设置窗口与菜单触发的次级弹窗：Windows Defender 排除项、缓存目录、服务器存档目录、手动更新、关于。"""
 
 import os
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QFont, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
-    QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
-)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from dstools import __version__
 from dstools.i18n import t
 from dstools.qt import dialogs
-from dstools.qt.theme import FONT_SIZE_LEVELS, freetype_engine_active, theme
+from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import ToggleSwitch, section_card
+from dstools.qt.widgets import ToggleSwitch
 from dstools.shared.discovery import auto_klei_root, list_clusters
-from dstools.features.local_service.connect_address import check_public_host
 from dstools.shared.app_settings import (
-    get_custom_bg_opacity, get_klei_root_override, get_lite_mode_enabled, get_public_connect_host,
-    get_remind_update_enabled, get_show_public_connect,
-    set_cache_dir_override,
-    set_klei_root_override,
-    set_custom_bg_opacity, set_public_connect_host, set_remind_update_enabled, set_show_public_connect,
-)
-from dstools.shared.custom_background import (
-    clear_custom_bg_image, get_custom_bg_path, set_custom_bg_image,
+    get_klei_root_override, get_remind_update_enabled, set_cache_dir_override, set_klei_root_override,
+    set_remind_update_enabled,
 )
 from dstools.shared import tool_store
-from dstools.shared.font_styles import FONT_FAMILY_BY_STYLE, FONT_STYLE_NAMES
 from dstools.shared.resource_paths import cache_root_dir, default_cache_root_dir, validate_cache_root
 from dstools.shared.update_check import check_latest_release, is_newer_version
 from dstools.shared.windows_defender import (
     DefenderState, change_defender_exclusion, check_defender_exclusion,
     check_defender_exclusion_elevated, defender_target_is_safe, resolve_defender_targets,
 )
-
-_PREVIEW_FONT_SIZE = 12  # 预览行文字偏长，固定字号，不跟随当前字体样式的放大系数
-
-
-class BackgroundImageDialog(dialogs.Dialog):
-    """背景图是跟颜色主题解耦的全局功能：选完图片后不管当前是哪套颜色主题都会
-    叠加显示。选图/清除/拖不透明度都是选完/拖完立刻生效，不需要额外的"保存"。"""
-
-    def __init__(self, window):
-        super().__init__(window, t("settings.custom_bg_title"), 360)
-        self._window = window
-        path = get_custom_bg_path()
-        self._status = self.text_label(path.name if path else t("settings.custom_bg_none"))
-        self.body.addWidget(self._status)
-        if get_lite_mode_enabled():
-            # 轻量模式不加载背景图，这里照常可选，关掉轻量模式后才显示
-            self.body.addWidget(self.text_label(t("settings.custom_bg_lite_hint"), muted=True))
-
-        row1 = QHBoxLayout()
-        choose_btn = QPushButton(t("settings.custom_bg_choose"))
-        choose_btn.clicked.connect(self._on_choose)
-        clear_btn = dialogs.style_button(QPushButton(t("settings.custom_bg_clear")), "secondary")
-        clear_btn.clicked.connect(self._on_clear)
-        row1.addWidget(choose_btn)
-        row1.addWidget(clear_btn)
-        row1.addStretch()
-        self.body.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        row2.addWidget(self.text_label(t("settings.custom_bg_opacity_label")))
-        self._slider = _JumpSlider(Qt.Orientation.Horizontal)
-        self._slider.setRange(0, 100)
-        self._slider.setValue(round(get_custom_bg_opacity() * 100))
-        self._slider.setFixedWidth(160)
-        self._slider.valueChanged.connect(self._on_opacity_change)
-        self._slider.sliderReleased.connect(self._on_opacity_release)
-        row2.addWidget(self._slider)
-        row2.addStretch()
-        self.body.addLayout(row2)
-
-        self.add_buttons()
-
-    def _on_choose(self) -> None:
-        path_str, _ = QFileDialog.getOpenFileName(
-            self, t("settings.custom_bg_choose"), "",
-            f"{t('settings.custom_bg_filetypes')} (*.png *.jpg *.jpeg *.bmp *.gif)")
-        if not path_str:
-            return
-        set_custom_bg_image(Path(path_str))
-        self._status.setText(Path(path_str).name)
-        self._refresh_bg()
-
-    def _on_clear(self) -> None:
-        clear_custom_bg_image()
-        self._status.setText(t("settings.custom_bg_none"))
-        self._refresh_bg()
-
-    def _on_opacity_change(self, value: int) -> None:
-        # 绘制时现读 opacity，无需节流；松开滑块时再持久化
-        self._window.background.opacity = value / 100
-        self._window.text_halo.refresh()  # 拉到 0 时卸掉文字描边，跨过明暗临界点时整窗换深浅字
-        self._window.update()
-        if not self._slider.isSliderDown():  # 点击、键盘直接改值时立即持久化，拖动中等松开
-            self._on_opacity_release()
-
-    def _on_opacity_release(self) -> None:
-        set_custom_bg_opacity(self._slider.value() / 100)
-
-    def _refresh_bg(self) -> None:
-        self._window.background.reload()
-        self._window.text_halo.refresh()
-        self._window.update()
-
-
-class _JumpSlider(QSlider):
-    """点击滑槽直接跳到点击位置并可接着拖动（默认只按页步进一点）。"""
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            option = QStyleOptionSlider()
-            self.initStyleOption(option)
-            style = self.style()
-            groove = style.subControlRect(QStyle.ComplexControl.CC_Slider, option,
-                                          QStyle.SubControl.SC_SliderGroove, self)
-            handle = style.subControlRect(QStyle.ComplexControl.CC_Slider, option,
-                                          QStyle.SubControl.SC_SliderHandle, self)
-            if not handle.contains(event.position().toPoint()):
-                span = groove.width() - handle.width()
-                pos = round(event.position().x()) - groove.x() - handle.width() // 2
-                self.setValue(QStyle.sliderValueFromPosition(
-                    self.minimum(), self.maximum(), pos, max(1, span), option.upsideDown))
-        super().mousePressEvent(event)  # 此时手柄已在指针下，交给默认处理即开始拖动
-
-
-class _FontChoiceCard(QWidget):
-    """字体选择卡片：上面用该字体写字体名，下面用该字体写一行示例；选中时主题色描边 + 右上角勾，
-    悬停时浅色底。三张卡片同样大小。"""
-
-    clicked = Signal(str)
-
-    _SAMPLE = "饥荒 Aa 123"
-
-    def __init__(self, style: str):
-        super().__init__()
-        self._style = style
-        theme.ensure_font_registered(style)  # 预览要用该字体绘制，启动时只注册了当前样式的字体
-        self._selected = False
-        self._hover = False
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setMinimumSize(150, 86)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def set_selected(self, selected: bool) -> None:
-        self._selected = selected
-        self.update()
-
-    def enterEvent(self, event):
-        self._hover = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover = False
-        self.update()
-        super().leaveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit(self._style)
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        background = theme.color("PRIMARY_LIGHT") if (self._selected or self._hover) else theme.color("CARD_BG")
-        if not self._selected and self._hover:
-            background.setAlpha(140)
-        painter.setBrush(background)
-        painter.setPen(QPen(theme.color("PRIMARY" if self._selected else "CARD_BORDER"), 2 if self._selected else 1))
-        painter.drawRoundedRect(rect, 10, 10)
-
-        family = FONT_FAMILY_BY_STYLE[self._style]
-        # 雅黑、麦圆体在 DirectWrite 默认 hinting 下笔画粗细不均，与 theme.apply_style_hints() 一致禁用。
-        hinting = (QFont.HintingPreference.PreferNoHinting if self._style in ("default", "cute")
-                   else QFont.HintingPreference.PreferDefaultHinting)
-        name_font = QFont(family, theme.palette["FONT_SIZE_MD"])
-        name_font.setHintingPreference(hinting)
-        name_font.setBold(True)
-        painter.setFont(name_font)
-        painter.setPen(theme.color("TEXT"))
-        painter.drawText(rect.adjusted(12, 10, -28, -rect.height() / 2),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         t(f"settings.font_style_{self._style}"))
-        sample_font = QFont(family, theme.palette["FONT_SIZE_BASE"])
-        sample_font.setHintingPreference(hinting)
-        painter.setFont(sample_font)
-        painter.setPen(theme.color("TEXT_MUTED"))
-        painter.drawText(rect.adjusted(12, rect.height() / 2, -12, -8),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._SAMPLE)
-        if self._selected:
-            badge = QRectF(rect.right() - 24, rect.top() + 8, 16, 16)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(theme.color("PRIMARY"))
-            painter.drawEllipse(badge)
-            pen = QPen(theme.color("ON_PRIMARY"), 2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.drawPolyline([QPointF(badge.left() + 4, badge.center().y()),
-                                  QPointF(badge.left() + 7, badge.bottom() - 4.5),
-                                  QPointF(badge.right() - 3.5, badge.top() + 5)])
-
-
-class FontSettingsDialog(dialogs.Dialog):
-    """字体设置：三种字体样式做成同样大小的卡片，卡片里直接用该字体渲染（所见即所选）。
-    点卡片立即生效便于对比；"取消"恢复成打开窗口前的字体，"确定"保留当前选择。"""
-
-    def __init__(self, window):
-        super().__init__(window, t("settings.font_settings_title"), "md")
-        self._original_style = theme.font_style
-        self._original_level = theme.font_size_level
-        self._cards: dict[str, _FontChoiceCard] = {}
-        self.body.addWidget(self.heading_label(t("settings.font_choose_label")))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        for column, style in enumerate(FONT_STYLE_NAMES):
-            card = _FontChoiceCard(style)
-            card.set_selected(style == theme.font_style)
-            card.clicked.connect(self._on_select)
-            grid.addWidget(card, 0, column)
-            grid.setColumnStretch(column, 1)  # 三张卡片等宽
-            self._cards[style] = card
-        self.body.addLayout(grid)
-        # 字体引擎只能在启动时选（像素字体用 FreeType，其它用系统 DirectWrite），当前
-        # 样式与引擎不匹配时提示重启，见 app.py。
-        self._restart_hint = self.text_label(t("settings.font_restart_hint"), muted=True, size_key="FONT_SIZE_XS")
-        self.body.addWidget(self._restart_hint)
-        self._refresh_restart_hint()
-
-        # 字体大小档位：缩放系数作用于全部字体样式，像素字体接近 12 整数倍物理像素时再吸附。
-        self.body.addWidget(self.heading_label(t("settings.font_size_label")))
-        level_row = QHBoxLayout()
-        self._level_buttons: dict[str, QPushButton] = {}
-        for level_key, _scale in FONT_SIZE_LEVELS:
-            btn = QPushButton(t(f"settings.font_size_{level_key}"))
-            btn.setCheckable(True)
-            btn.setChecked(level_key == theme.font_size_level)
-            # 选中档位用实心 PRIMARY、未选中用 secondary 透明描边，一眼看出当前大小。
-            btn.setProperty("variant", "" if level_key == theme.font_size_level else "secondary")
-            btn.clicked.connect(lambda _checked, key=level_key: self._on_select_level(key))
-            level_row.addWidget(btn)
-            self._level_buttons[level_key] = btn
-        self.body.addLayout(level_row)
-
-        preview_card, preview_layout = section_card(t("settings.font_preview_title"))
-        self._preview = QLabel(t("settings.font_preview_text"))
-        self._preview.setWordWrap(True)
-        preview_layout.addWidget(self._preview)
-        self._refresh_preview()
-        self.body.addSpacing(4)
-        self.body.addWidget(preview_card)
-
-        self.add_buttons()
-
-    def _on_select(self, style: str) -> None:
-        theme.set_font_style(style)
-        for name, card in self._cards.items():
-            card.set_selected(name == style)
-        self._refresh_preview()
-        self._refresh_restart_hint()
-
-    def _refresh_restart_hint(self) -> None:
-        self._restart_hint.setVisible((theme.font_style == "pixel") != freetype_engine_active())
-
-    def _on_select_level(self, level_key: str) -> None:
-        theme.set_font_size_level(level_key)
-        for key, btn in self._level_buttons.items():
-            btn.setChecked(key == level_key)
-            btn.setProperty("variant", "" if key == level_key else "secondary")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        self._refresh_preview()
-
-    def _refresh_preview(self) -> None:
-        if theme.font_style == "pixel":
-            # 像素字体要按 12 整数倍吸附并配套抗锯齿策略，用正文字号预览才与实际一致。
-            self._preview.setFont(theme.font("FONT_SIZE_BASE"))
-            return
-        px = max(6, round(_PREVIEW_FONT_SIZE * theme.font_size_scale))
-        font = QFont(theme.font_family, px)
-        theme.apply_style_hints(font)
-        self._preview.setFont(font)
-
-    def reject(self) -> None:
-        # 取消：恢复打开窗口时的字体与字号档位
-        if theme.font_style != self._original_style:
-            theme.set_font_style(self._original_style)
-        if theme.font_size_level != self._original_level:
-            theme.set_font_size_level(self._original_level)
-        super().reject()
 
 
 _DEFENDER_TARGET_LABEL_KEYS = {
@@ -695,51 +423,6 @@ class KleiRootDialog(dialogs.Dialog):
                                  t("settings.klei_root_not_found", path=str(current or "")))
             return
         os.startfile(str(current))
-
-
-class PublicHostDialog(dialogs.Dialog):
-    """公网直连代码的地址：填固定公网 IP 或 DDNS 域名，或恢复自动检测（所有存档共用）；
-    另有「在主页显示公网直连代码」开关（本机开服默认不显示）。保存后发 ctx.public_connect_host_changed，本地服务器页据此重新生成公网直连代码。"""
-
-    def __init__(self, window):
-        super().__init__(window, t("local.public_host_title"), "md")
-        self._window = window
-        self.body.addWidget(self.text_label(t("local.public_host_prompt")))
-        self._edit = QLineEdit(get_public_connect_host())
-        self._edit.setPlaceholderText(t("local.public_host_placeholder"))
-        self._edit.returnPressed.connect(self.accept_if_valid)
-        self.body.addWidget(self._edit)
-        self._error = self.error_label()
-        self.body.addWidget(self._error)
-        self._show_check = QCheckBox(t("local.public_host_show_check"))
-        self._show_check.setChecked(get_show_public_connect())
-        self.body.addWidget(self._show_check)
-        self.body.addWidget(self.text_label(t("local.public_host_show_note"), muted=True))
-        auto_btn = dialogs.style_button(QPushButton(t("local.public_host_auto_btn")), "secondary")
-        auto_btn.setAutoDefault(False)
-        auto_btn.clicked.connect(lambda: self._save(""))
-        cancel_btn = dialogs.style_button(QPushButton(t("dlg.cancel_btn")), "secondary")
-        cancel_btn.setAutoDefault(False)
-        cancel_btn.clicked.connect(self.reject)
-        save_btn = QPushButton(t("dlg.confirm_btn"))
-        save_btn.setDefault(True)
-        save_btn.clicked.connect(self.accept_if_valid)
-        self.add_footer([auto_btn], [cancel_btn, save_btn])
-        self._edit.setFocus()
-
-    def accept_if_valid(self) -> None:
-        value = self._edit.text().strip()
-        error = check_public_host(value) if value else None  # 留空等于恢复自动检测
-        if error:
-            self._error.setText(t(f"local.public_host_err_{error}"))
-            return
-        self._save(value)
-
-    def _save(self, value: str) -> None:
-        set_public_connect_host(value)
-        set_show_public_connect(self._show_check.isChecked())
-        self._window.ctx.public_connect_host_changed.emit()
-        self.accept()
 
 
 class ManualUpdateDialog(dialogs.Dialog):
