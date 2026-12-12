@@ -438,7 +438,7 @@ class SaveInfoPage(Page):
         def failed(exc: Exception) -> None:
             finish()
             self.ctx.refresh_env()
-            dialogs.show_error(self._window(), title, t("save.delete_failed", error=str(exc)))
+            dialogs.show_error(self._window(), title, t("save.delete_failed", error=str(exc)), exc=exc)
 
         run_async(work, done, failed)
 
@@ -480,7 +480,7 @@ class SaveInfoPage(Page):
         def failed(exc: Exception) -> None:
             finish()
             self.load()
-            dialogs.show_error(self._window(), title, t("save.reset_world_failed", error=str(exc)))
+            dialogs.show_error(self._window(), title, t("save.reset_world_failed", error=str(exc)), exc=exc)
 
         run_async(work, done, failed)
 
@@ -515,7 +515,7 @@ class SaveInfoPage(Page):
         try:
             plan = session_switch.plan_switch(cluster.path, self._shard, chosen.session_id)
         except (OSError, ShardIndexError) as exc:
-            dialogs.show_error(self._window(), title, t("save.switch_session_failed", error=str(exc)))
+            dialogs.show_error(self._window(), title, t("save.switch_session_failed", error=str(exc)), exc=exc)
             return
         if cluster.source == SaveSource.LOCAL:
             # 本地存档：游戏客户端开着时缓存了存档设置，要回到开始页面才重读（检测会跑 tasklist，放后台）
@@ -565,7 +565,7 @@ class SaveInfoPage(Page):
         def failed(exc: Exception) -> None:
             finish()
             self.load()
-            dialogs.show_error(self._window(), title, t("save.switch_session_failed", error=str(exc)))
+            dialogs.show_error(self._window(), title, t("save.switch_session_failed", error=str(exc)), exc=exc)
 
         run_async(work, done, failed)
 
@@ -613,7 +613,7 @@ class SaveInfoPage(Page):
         try:
             extra = shards_missing_from_backup(cluster.path, backup)
         except (OSError, zipfile.BadZipFile) as exc:
-            dialogs.show_error(self._window(), title, t("save.restore_failed", error=str(exc)))
+            dialogs.show_error(self._window(), title, t("save.restore_failed", error=str(exc)), exc=exc)
             return
         confirm = t("save.restore_confirm")
         if extra:

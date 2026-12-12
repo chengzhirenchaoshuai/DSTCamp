@@ -829,7 +829,7 @@ class CreationWizardDialog(QDialog):
             user_presets.save_preset(user_dir, dialog.name, dialog.description, settings_base, worldgen_base,
                                      settings, worldgen, dialog.playstyle)
         except (OSError, ValueError, user_presets.UserPresetError) as exc:
-            dialogs.show_error(self, title, str(exc))
+            dialogs.show_error(self, title, str(exc), exc=exc)
             return
         dialogs.show_info(self, title, t("world.preset_saved", name=dialog.name))
 
@@ -1023,7 +1023,7 @@ class CreationWizardDialog(QDialog):
                 default="launch", min_width=420) == "launch"
             self.accept()
         except Exception as exc:
-            dialogs.show_error(self, t("world.creation_failed_title"), str(exc))
+            dialogs.show_error(self, t("world.creation_failed_title"), str(exc), exc=exc)
 
     @property
     def created_path(self) -> Path | None:

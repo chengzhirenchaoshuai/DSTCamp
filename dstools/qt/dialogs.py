@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from dstools.features.local_service.backup_manager import get_backup_summary, is_kept_backup
 from dstools.i18n import t
 from dstools.qt.theme import theme
+from dstools.shared import folder_access
 from dstools.qt.threads import run_async
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared.app_settings import (
@@ -244,9 +245,20 @@ def show_warning(parent, title: str, text: str, min_width: int = 0) -> None:
                   size=width_tier(min_width)).ask()
 
 
-def show_error(parent, title: str, text: str, min_width: int = 0) -> None:
-    MessageDialog(parent, "error", title, text, _ok_buttons(), default=True,
-                  size=width_tier(min_width)).ask()
+def show_error(parent, title: str, text: str, min_width: int = 0, exc: BaseException | None = None) -> None:
+    """``exc`` 只在写入存档等「文档」里的文件失败时传：像是被受控文件夹访问拦截时，
+    补上处理办法和打开安全中心的按钮（Python 只报 WinError 2/5，用户看不出是被拦了）。"""
+    if not folder_access.looks_blocked(exc):
+        MessageDialog(parent, "error", title, text, _ok_buttons(), default=True,
+                      size=width_tier(min_width)).ask()
+        return
+    buttons = [(t("diag.save_dir_blocked.open_security_btn"), "open", "secondary"),
+               (t("dlg.confirm_btn"), True, "primary")]
+    text = t("folder_access.blocked_hint", detail=text)
+    if MessageDialog(parent, "error", title, text, buttons, default=True,
+                     size=width_tier(max(min_width, DIALOG_WIDTHS["md"]))).ask() == "open":
+        if not folder_access.open_ransomware_protection():
+            show_warning(parent, title, t("diag.save_dir_blocked.open_failed"))
 
 
 def ask_yes_no(parent, title: str, text: str, min_width: int = 0, danger: bool = False,

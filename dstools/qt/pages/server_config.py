@@ -659,13 +659,13 @@ class ServerConfigPage(Page):
                 save_local_server_data(cluster.path, server)
                 save_cluster_config(save_checks.build_cluster_config(cluster, values), cluster.path)
             except (OSError, ShardIndexError) as exc:
-                dialogs.show_error(self._window(), t("dlg.save_fail"), str(exc))
+                dialogs.show_error(self._window(), t("dlg.save_fail"), str(exc), exc=exc)
                 return
             self._after_cluster_saved(cluster)
 
         def failed(exc: Exception) -> None:
             self._cluster_save.setEnabled(True)
-            dialogs.show_error(self._window(), title, str(exc))
+            dialogs.show_error(self._window(), title, str(exc), exc=exc)
 
         run_async(lambda: self.ctx.local_save_play_state(cluster), done, failed)
 

@@ -293,6 +293,6 @@ class ManageWorldsDialog(dialogs.Dialog):
         def failed(exc: Exception) -> None:
             self._busy = False
             self.reload()
-            dialogs.show_error(self, t("world.manage_btn"), str(exc))
+            dialogs.show_error(self, t("world.manage_btn"), str(exc), exc=exc)
 
         run_async(work, done, failed)

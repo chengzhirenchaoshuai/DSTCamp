@@ -482,7 +482,7 @@ class WorldSettingsPage(Page):
             try:
                 state = self.ctx.local_save_play_state(self.ctx.selected_cluster())
             except Exception as exc:
-                dialogs.show_error(self.window(), title, str(exc))
+                dialogs.show_error(self.window(), title, str(exc), exc=exc)
                 return False
             if state in (LOCAL_SAVE_RUNNING, LOCAL_SAVE_HOSTED):
                 dialogs.show_warning(self.window(), title, t(
@@ -494,7 +494,7 @@ class WorldSettingsPage(Page):
         try:
             page_data.save_world_page(data, self.ctx.selected_cluster())
         except (OSError, ValueError, ShardIndexError) as exc:
-            dialogs.show_error(self.window(), title, str(exc))
+            dialogs.show_error(self.window(), title, str(exc), exc=exc)
             return False
         need_reset = self._generation_changed and page_data.generation_requires_reset(data)
         self._set_dirty(False)
@@ -558,7 +558,7 @@ class WorldSettingsPage(Page):
             user_presets.save_preset(user_dir, dialog.name, dialog.description, settings_base, worldgen_base,
                                      settings, worldgen, dialog.playstyle)
         except (OSError, ValueError, ShardIndexError, user_presets.UserPresetError) as exc:
-            dialogs.show_error(self.window(), title, str(exc))
+            dialogs.show_error(self.window(), title, str(exc), exc=exc)
             return
         dialogs.show_info(self.window(), title, t("world.preset_saved", name=dialog.name))
 
@@ -652,7 +652,7 @@ class WorldSettingsPage(Page):
         try:
             page_data.save_world_page(data, self.ctx.selected_cluster())
         except (OSError, ValueError, ShardIndexError) as exc:
-            dialogs.show_error(self.window(), title, str(exc))
+            dialogs.show_error(self.window(), title, str(exc), exc=exc)
             return
         need_reset = self._generation_changed and page_data.generation_requires_reset(data)
         self._set_dirty(False)

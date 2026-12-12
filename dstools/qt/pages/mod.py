@@ -1284,7 +1284,7 @@ class ModPage(Page):
             try:
                 state = self.ctx.local_save_play_state(c)
             except Exception as exc:
-                dialogs.show_error(self.window(), t("mod.save_btn"), str(exc))
+                dialogs.show_error(self.window(), t("mod.save_btn"), str(exc), exc=exc)
                 return False
             if state in (LOCAL_SAVE_RUNNING, LOCAL_SAVE_HOSTED):
                 dialogs.show_warning(self.window(), t("mod.save_btn"), t(
@@ -1303,7 +1303,7 @@ class ModPage(Page):
             try:
                 self._write_server_mods(c, shard)
             except OSError as exc:
-                dialogs.show_error(self.window(), t("mod.save_btn"), str(exc))
+                dialogs.show_error(self.window(), t("mod.save_btn"), str(exc), exc=exc)
                 return False
         self._set_dirty(False)
         return True
@@ -1591,7 +1591,7 @@ class ModPage(Page):
 
         def failed(exc: Exception) -> None:
             self._save_btn.setEnabled(self._dirty)
-            dialogs.show_error(self.window(), t("mod.save_btn"), str(exc))
+            dialogs.show_error(self.window(), t("mod.save_btn"), str(exc), exc=exc)
 
         run_async(lambda: self.ctx.local_save_play_state(cluster), done, failed)
 
@@ -1602,7 +1602,7 @@ class ModPage(Page):
             self._write_mod_states(overrides)
             save_shardindex_mods(index_path, overrides.mods)
         except (OSError, ShardIndexError) as exc:
-            dialogs.show_error(self.window(), t("mod.save_btn"), str(exc))
+            dialogs.show_error(self.window(), t("mod.save_btn"), str(exc), exc=exc)
             return False
         for sh in cluster.shards:
             dst = ModOverrides(path=sh.mod_overrides_path or sh.path / "modoverrides.lua")
