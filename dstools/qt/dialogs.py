@@ -17,7 +17,7 @@ from PySide6.QtGui import (
     QPainterPath, QPen, QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QToolTip, QVBoxLayout,
     QWidget,
 )
@@ -263,7 +263,20 @@ def show_error(parent, title: str, text: str, min_width: int = 0, exc: BaseExcep
     if choice == "open":
         open_security_center(parent, title)
     elif choice == "allow":
-        allow_through_folder_access(parent, title, allow_paths, t("folder_access.allow_done_retry"))
+        allow_through_folder_access(parent, title, allow_paths, on_done=lambda: _offer_restart_after_allow(parent, title))
+
+
+def _offer_restart_after_allow(parent, title: str) -> None:
+    """允许列表只在程序启动时生效（微软文档：An allowed app takes effect only when the app or service
+    starts），正在运行的 DSTCamp 要重启后才写得进去，所以问一下现在重启。"""
+    choice = ask_choice(parent, title, t("folder_access.allow_done_restart"),
+                        [(t("settings.restart_now"), "restart"), (t("folder_access.restart_later_btn"), "cancel")],
+                        default="restart", min_width=520)
+    if choice != "restart":
+        return
+    main = next((widget for widget in QApplication.topLevelWidgets() if hasattr(widget, "restart_app")), None)
+    if main is not None:
+        main.restart_app()
 
 
 def open_security_center(parent, title: str) -> None:
@@ -272,11 +285,15 @@ def open_security_center(parent, title: str) -> None:
         show_warning(parent, title, t("diag.save_dir_blocked.open_failed"))
 
 
-def allow_through_folder_access(parent, title: str, paths, done_text: str) -> None:
-    """经 UAC 把程序加入「允许应用通过受控文件夹访问」（后台等待 UAC），结束后提示结果；用户取消 UAC 时不提示。"""
+def allow_through_folder_access(parent, title: str, paths, done_text: str = "", on_done=None) -> None:
+    """经 UAC 把程序加入「允许应用通过受控文件夹访问」（后台等待 UAC），结束后提示结果；用户取消 UAC 时不提示。
+    成功时显示 done_text，或改由 on_done() 处理。"""
     def done(result) -> None:
         if result.success:
-            show_info(parent, title, done_text)
+            if on_done is not None:
+                on_done()
+            else:
+                show_info(parent, title, done_text)
         elif not result.cancelled:
             show_error(parent, title, t("folder_access.allow_failed", detail=result.detail))
 
