@@ -21,7 +21,7 @@ import webbrowser
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QTimer, Qt
+from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -270,6 +270,23 @@ def _show_not_found_warning(parent, wanted_kind: RuntimeKind) -> None:
     if wanted_kind is not RuntimeKind.CLIENT and get_backend() is SteamBackend.STEAMCMD:
         body = "local.install_dedicated_body_steamcmd"  # SteamCMD 通道直接在本页安装，不用去 Steam 客户端
     dialogs.show_warning(parent, t("local.install_title"), t(body), min_width=720)
+
+
+class _LinkLabel(QLabel):
+    """可点击的一行富文本（无人值守状态条）：左键点击发 clicked，悬停有浅色底。
+    QPushButton 的文字不能分段上色，所以用标签。"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
 
 class _ShardRow(QWidget):
@@ -1134,11 +1151,10 @@ class LocalServicePage(Page):
 
         # 各存档的崩溃/更新自动重启开关在设置窗口「无人值守」里，这里只放入口和当前存档的开关状态
         auto_row = QHBoxLayout()
-        self._unattended_btn = QPushButton(t("local.unattended_settings_btn"))
-        self._unattended_btn.setFlat(True)
+        self._unattended_btn = _LinkLabel()
         self._unattended_btn.setFont(theme.font("FONT_SIZE_SM"))
-        self._unattended_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._unattended_btn.setToolTip(t("local.unattended_entry_tip"))
+        theme.changed.connect(self._refresh_unattended_summary)  # 开、关的颜色跟着主题换
         self._unattended_btn.clicked.connect(self._open_unattended_settings)
         auto_row.addWidget(self._unattended_btn)
         auto_row.addStretch()
@@ -1323,13 +1339,21 @@ class LocalServicePage(Page):
     def _refresh_unattended_summary(self) -> None:
         c = self.unattended_cluster()
         if c is None:
-            text = f"{t('local.unattended_settings_btn')}  ›"
+            text = html.escape(f"{t('local.unattended_settings_btn')}  ›")
         else:
             def state(enabled: bool) -> str:
-                return t("local.unattended_on") if enabled else t("local.unattended_off")
+                # 开用成功色、关用淡灰，一眼看出哪项开着
+                word = t("local.unattended_on") if enabled else t("local.unattended_off")
+                color = theme.hex("SUCCESS" if enabled else "TEXT_MUTED")
+                return f'<span style="color: {color}; font-weight: bold;">{html.escape(word)}</span>'
 
+            # 文案本身不含 HTML 特殊字符，开关状态是上面拼好的带色片段
             text = t("local.unattended_entry", crash=state(get_auto_restart_enabled(str(c.path))),
                      update=state(get_update_restart_enabled(str(c.path))))
+        style = (f"QLabel {{ border-radius: 5px; padding: 2px 8px; }}"
+                 f"QLabel:hover {{ background: {theme.hex('PRIMARY_LIGHT')}; }}")
+        if self._unattended_btn.styleSheet() != style:
+            self._unattended_btn.setStyleSheet(style)
         if self._unattended_btn.text() != text:
             self._unattended_btn.setText(text)
 
