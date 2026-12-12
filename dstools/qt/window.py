@@ -18,7 +18,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget,
     QProgressBar, QSizePolicy, QStyle, QStyleOptionComboBox,
-    QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction,
+    QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from dstools import __version__
@@ -37,13 +37,13 @@ from dstools.qt.pages.sakura import SakuraPage
 from dstools.qt.pages.save_info import SaveInfoPage
 from dstools.qt.pages.server_config import ServerConfigPage
 from dstools.qt.pages.world_settings import WorldSettingsPage
-from dstools.qt.theme import THEME_NAMES, theme
+from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.self_update import SelfUpdater, is_update_available
 from dstools.qt.widgets import (
-    CheckMenuItem, FrostedMenu, PillTabBar, ThemeMenuItem, TitleButton, resize_border_result,
+    PillTabBar, TitleButton, resize_border_result,
 )
-from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, COLOR_SCHEMES, is_client_mode, set_app_mode
+from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
     get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
@@ -198,7 +198,8 @@ class TitleBar(QWidget):
 
 
 class MenuStrip(QWidget):
-    """标题栏下方的文字菜单条：主题 / 设置 / 关于。设置和关于直接打开窗口，不带子菜单。
+    """标题栏下方的文字菜单条：设置 / 关于，都直接打开窗口。主题、深浅色等都在设置窗口的「外观」里
+    （浅色、深色模式各有自己的颜色主题，菜单里直接点主题分不清改的是哪个模式，所以不设主题菜单）。
     「刷新全部」在存档栏有按钮，另登记 F5 快捷键（客户端模式没有存档栏，不登记）。
 
     切换语言不重建菜单，保留菜单项引用逐个 setText()。"""
@@ -211,15 +212,6 @@ class MenuStrip(QWidget):
         self._layout.setContentsMargins(6, 0, 6, 3)
         self._layout.setSpacing(10)
         self._buttons: dict[str, QPushButton] = {}
-        self._theme_actions: dict[str, ThemeMenuItem] = {}
-        self._scheme_actions: dict[str, CheckMenuItem] = {}
-        theme_button = QPushButton()
-        theme_button.setFlat(True)
-        theme_button.setFixedHeight(26)
-        theme_button.setMenu(self._theme_menu())
-        self._buttons["menu.theme"] = theme_button
-        self._layout.addWidget(theme_button)
-        # "设置""关于"不需要子菜单，直接打开窗口
         for key, handler in (("menu.settings", lambda: self._window.show_settings_window()),
                              ("menu.about", self._window.show_about_dialog)):
             button = QPushButton()
@@ -251,37 +243,6 @@ class MenuStrip(QWidget):
         for key, button in self._buttons.items():
             button.setText(t(key))
         self._refresh_action.setText(t("app.refresh"))
-        for name, action in self._theme_actions.items():
-            action.setText(t(f"theme.{name}"))
-        for scheme, action in self._scheme_actions.items():
-            action.setText(t(f"theme.scheme_{scheme}"))
-        self._more_appearance_action.setText(t("settings.more_appearance"))
-
-    def _theme_menu(self) -> QMenu:
-        menu = FrostedMenu(self)
-
-        def add_item(item: CheckMenuItem) -> CheckMenuItem:
-            action = QWidgetAction(menu)
-            action.setDefaultWidget(item)
-            menu.addAction(action)
-            return item
-
-        # 每个主题名用该主题自己的主色显示（QAction 设不了单独文字颜色，用自绘项）；
-        # 当前主题打勾加粗，直接现查 theme.name，不需要 QActionGroup 维护选中态。
-        for name in THEME_NAMES:
-            self._theme_actions[name] = add_item(ThemeMenuItem(menu, name, t(f"theme.{name}"), theme.set_theme))
-        menu.addSeparator()
-        # 深浅色与颜色主题正交，单独一组，当前选择打勾
-        for scheme in COLOR_SCHEMES:
-            self._scheme_actions[scheme] = add_item(CheckMenuItem(
-                menu, t(f"theme.scheme_{scheme}"),
-                lambda s=scheme: theme.set_color_scheme(s),
-                lambda s=scheme: theme.color_scheme == s))
-        menu.addSeparator()
-        # 点缀、背景图、字体都在设置窗口的「外观」里；也用同款自绘项，文字起点跟主题项对齐
-        self._more_appearance_action = add_item(CheckMenuItem(
-            menu, t("settings.more_appearance"), lambda: self._window.show_settings_window("appearance")))
-        return menu
 
 
 class _RefreshingCombo(QComboBox):

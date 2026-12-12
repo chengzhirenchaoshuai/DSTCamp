@@ -57,7 +57,6 @@ STRINGS = {
         # 菜单
         "menu.lang_zh": "中文",
         "menu.lang_en": "English",
-        "menu.theme": "主题",
         "menu.settings": "设置",
         "menu.about": "关于",
         # Themes -- switching takes effect immediately, no restart needed
@@ -86,7 +85,6 @@ STRINGS = {
         "settings.cat_hosting": "开服",
         "settings.cat_network": "联机",
         "settings.cat_system": "存储与系统",
-        "settings.more_appearance": "更多外观设置…",
         "settings.open_btn": "设置…",
         "settings.minimize_on_close_hint": "关窗口时缩到托盘，从托盘菜单退出。",
         "settings.remind_update_hint": "启动时发现新版本就提示。",
@@ -2673,7 +2671,6 @@ STRINGS = {
         # 菜单
         "menu.lang_zh": "中文",
         "menu.lang_en": "English",
-        "menu.theme": "Theme",
         "menu.settings": "Settings",
         "menu.about": "About",
         # Themes -- switching takes effect immediately, no restart needed
@@ -2702,7 +2699,6 @@ STRINGS = {
         "settings.cat_hosting": "Hosting",
         "settings.cat_network": "Connectivity",
         "settings.cat_system": "Storage & System",
-        "settings.more_appearance": "More Appearance Settings...",
         "settings.open_btn": "Configure...",
         "settings.minimize_on_close_hint": "Closing the window keeps DSTCamp in the tray.",
         "settings.remind_update_hint": "Prompt at startup when a new version is out.",
