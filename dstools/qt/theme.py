@@ -767,15 +767,17 @@ class Theme(QObject):
             QPushButton:hover {{ background: {c['PRIMARY_DARK']}; }}
             QPushButton:pressed {{ background: {c['PRIMARY_DARK']}; }}
             QPushButton:disabled {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
-            QPushButton[variant="secondary"] {{ background: transparent; color: {c['TEXT']};
-                border: 1px solid {c['CARD_BORDER']}; padding: 5px 15px; font-weight: normal; }}
-            QPushButton[variant="secondary"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
+            QPushButton[variant="secondary"] {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
+                border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
+            QPushButton[variant="secondary"]:hover {{ background: {_rgba(c['PRIMARY'], 120)}; }}
+            QPushButton[variant="secondary"]:pressed {{ background: {_rgba(c['PRIMARY'], 150)}; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
             QPushButton[variant="danger"]:disabled {{ background: {c['PRIMARY_LIGHT']}; color: {c['TEXT_MUTED']}; }}
-            QPushButton[variant="secondary"]:disabled {{ background: transparent; color: {c['TEXT_MUTED']};
-                border: 1px solid {c['CARD_BORDER']}; }}
+            /* 能不能点要一眼分清：可点的次要按钮有淡主题色底和主题色描边，不可点的没有底色、文字和描边都淡到一半 */
+            QPushButton[variant="secondary"]:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
+                border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; }}
             QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c['ERROR']};
                 border-color: {c['ERROR']}; }}
             QPushButton[flat="true"] {{ background: transparent; color: {c['TEXT']}; font-weight: normal;
