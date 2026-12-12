@@ -641,7 +641,13 @@ class HostPanel(QWidget):
         self.node_button.setVisible(selected in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA)
                                     and (not status or status.get("used") is not None))
         self.node_button.setEnabled(not self._busy and not self._picking)
-        self.desc_label.setText("\n".join(lines))
+        text = "\n".join(lines)
+        if text != self.desc_label.text():
+            self.desc_label.setText(text)
+            # 换隧道类型后说明行数会变（「仅 IPv6」那段很长）：房间设置弹窗跟着重算高度，不然文字被挤在原高度里截断
+            dialog = self._settings_dialog
+            if dialog is not None and dialog.isVisible():
+                QTimer.singleShot(0, self._fit_settings_dialog)
 
     def _retry_direct(self) -> None:
         if self._cluster is not None and self.ctx.netbridge_host.retry_direct(self._cluster):
