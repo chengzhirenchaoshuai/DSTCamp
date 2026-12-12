@@ -1,6 +1,6 @@
 """统一的「设置」窗口：左侧分类，右侧该分类的设置项，改动立即生效（不设确定/取消）。
 
-分类：常规、外观、开服、联机、存储与系统；客户端模式只有常规和外观。
+分类：常规、外观、开服、无人值守、联机、存储与系统；客户端模式只有常规和外观。
 跟当前存档、当前页面绑定的设置（各存档的自动重启开关、内网穿透面板里的节点设置、SteamCMD 设置）
 留在原处，不放进这里。流程较复杂的项（开服场景、服务器存档目录、缓存目录、Defender 排除项）
 沿用原来的弹窗，这里放入口按钮和当前值；背景图、字体、无人值守、公网直连地址直接在页面里设置。
@@ -9,7 +9,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QIntValidator, QPainter, QPen
+from PySide6.QtGui import QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
@@ -21,12 +21,14 @@ from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared import app_settings
-from dstools.shared.custom_background import clear_custom_bg_image, get_custom_bg_path, set_custom_bg_image
+from dstools.shared.custom_background import (
+    clear_custom_bg_image, effective_bg_path, get_custom_bg_path, set_custom_bg_image,
+)
 from dstools.shared.discovery import auto_klei_root
 from dstools.shared.font_styles import FONT_FAMILY_BY_STYLE, FONT_STYLE_NAMES
 from dstools.shared.resource_paths import cache_root_dir
 
-CATEGORIES = ("general", "appearance", "hosting", "network", "system")
+CATEGORIES = ("general", "appearance", "hosting", "unattended", "network", "system")
 CLIENT_CATEGORIES = ("general", "appearance")  # 客户端模式不开服，只留这两类
 _NAV_WIDTH = 150
 _WINDOW_HEIGHT = 640
@@ -229,7 +231,6 @@ class SettingsWindow(dialogs.Dialog):
         lang.activated.connect(lambda index: self._switch_language(lang.itemData(index)))
         lang_row.addWidget(lang)
         layout.addLayout(lang_row)
-        self._hint(layout, t("settings.language_hint"))
         page.addWidget(card)
 
         card, layout = section_card()
@@ -242,9 +243,13 @@ class SettingsWindow(dialogs.Dialog):
         page.addWidget(card)
 
         card, layout = section_card()
-        mode_hint = "settings.app_mode_client" if self._window.client_mode else "settings.app_mode_full"
-        self._button(layout, t("settings.app_mode_label"), t(mode_hint),
-                     self._window.app_mode_switch_text(), self._window.switch_app_mode)
+        current_mode = "client" if self._window.client_mode else "full"
+        # 两种模式并排，当前的实心；点另一个确认后重启生效，取消则保持不变
+        self._choice_buttons(layout, t("settings.app_mode_label"),
+                             [("full", t("settings.app_mode_full_btn")), ("client", t("settings.app_mode_client_btn"))],
+                             lambda: current_mode,
+                             lambda mode: mode != current_mode and self._window.switch_app_mode())
+        self._hint(layout, t("settings.app_mode_hint"))
         page.addWidget(card)
 
     def _fill_appearance(self, page: QVBoxLayout) -> None:
@@ -268,7 +273,6 @@ class SettingsWindow(dialogs.Dialog):
     def _fill_background(self, page: QVBoxLayout) -> None:
         """背景图与颜色主题解耦，浅色、深色模式各一张、各自的不透明度；选图、清除、拖滑块都立刻生效。"""
         card, layout = section_card(t("settings.custom_bg_label"))
-        self._hint(layout, t("settings.custom_bg_scheme_hint"))
         if app_settings.get_lite_mode_enabled():
             # 轻量模式不加载背景图，这里照常可选，关掉轻量模式后才显示
             self._hint(layout, t("settings.custom_bg_lite_hint"))
@@ -278,19 +282,29 @@ class SettingsWindow(dialogs.Dialog):
         page.addWidget(card)
 
     def _background_slot(self, layout: QVBoxLayout, dark: bool) -> None:
-        """一套背景图（浅色或深色模式）：名称与当前图片、选择/清除按钮、不透明度滑块。"""
+        """一套背景图（浅色或深色模式）：左边缩略图，右边名称与状态、选择/清除按钮、不透明度滑块。"""
+        slot = QHBoxLayout()
+        slot.setSpacing(12)
+        thumb = _Thumbnail()
+        slot.addWidget(thumb, 0, Qt.AlignmentFlag.AlignTop)
+        column = QVBoxLayout()
+        column.setSpacing(6)
         title = QHBoxLayout()
         title.addWidget(self.text_label(t("settings.custom_bg_dark" if dark else "settings.custom_bg_light"),
                                         size_key="FONT_SIZE_BASE", wrap=False))
         status = self.text_label("", muted=True, size_key="FONT_SIZE_SM")
         title.addWidget(status, 1)
-        layout.addLayout(title)
+        column.addLayout(title)
+        slot.addLayout(column, 1)
+        layout.addLayout(slot)
 
         def show_status() -> None:
-            path = get_custom_bg_path(dark)
-            if path is not None:
-                status.setText(path.name)
-            elif dark and get_custom_bg_path(False) is not None:
+            own = get_custom_bg_path(dark)
+            shown = effective_bg_path(dark)  # 深色没单独设时显示沿用的浅色图
+            thumb.set_image(shown, self._window.devicePixelRatioF())
+            if own is not None:
+                status.setText(own.name)
+            elif shown is not None:
                 status.setText(t("settings.custom_bg_dark_fallback"))
             else:
                 status.setText(t("settings.custom_bg_none"))
@@ -319,7 +333,9 @@ class SettingsWindow(dialogs.Dialog):
         clear_btn.clicked.connect(clear)
         row.addWidget(choose_btn)
         row.addWidget(clear_btn)
-        row.addSpacing(12)
+        row.addStretch()
+        column.addLayout(row)
+        row = QHBoxLayout()
         row.addWidget(self.text_label(t("settings.custom_bg_opacity_label"), size_key="FONT_SIZE_SM", wrap=False))
         slider = _JumpSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, 100)
@@ -341,7 +357,8 @@ class SettingsWindow(dialogs.Dialog):
         slider.sliderReleased.connect(save_opacity)
         row.addWidget(slider)
         row.addStretch()
-        layout.addLayout(row)
+        column.addLayout(row)
+        column.addStretch()
 
     def _background_changed(self) -> None:
         self._refresh_values()
@@ -386,13 +403,11 @@ class SettingsWindow(dialogs.Dialog):
         card, layout = section_card()
         self._button(layout, t("settings.scenario_row"), t("settings.scenario_hint"), t("settings.open_btn"),
                      self._window.show_scenario_dialog)
-        self._button(layout, t("settings.klei_root_label"), t("settings.klei_root_hint"), t("settings.open_btn"),
+        self._button(layout, t("settings.klei_root_label"), t("settings.klei_root_short"), t("settings.open_btn"),
                      self._window.show_klei_root_dialog, value=_klei_root_text)
         self._switch(layout, t("settings.hide_local_saves"), t("settings.hide_local_saves_hint"),
                      app_settings.get_hide_local_saves(), self._window.set_hide_local_saves)
         page.addWidget(card)
-
-        self._fill_unattended(page)
 
     def _fill_unattended(self, page: QVBoxLayout) -> None:
         """崩溃/更新自动重启的全局选项；每个存档要不要自动重启在本地服务器页上设置。"""
@@ -472,7 +487,7 @@ class SettingsWindow(dialogs.Dialog):
             self._window.ctx.public_connect_host_changed.emit()
 
         layout.addSpacing(4)
-        self._switch(layout, t("local.public_host_show_check"), t("local.public_host_show_note"),
+        self._switch(layout, t("local.public_host_show_check"), t("settings.public_show_hint"),
                      app_settings.get_show_public_connect(), show_toggled)
         page.addWidget(card)
 
@@ -616,6 +631,62 @@ class _FontChoiceCard(QWidget):
             painter.drawPolyline([QPointF(badge.left() + 4, badge.center().y()),
                                   QPointF(badge.left() + 7, badge.bottom() - 4.5),
                                   QPointF(badge.right() - 3.5, badge.top() + 5)])
+
+
+class _Thumbnail(QWidget):
+    """背景图缩略图：按物理像素居中裁剪填满，圆角描边；没有图时画占位文字。颜色在 paintEvent 里现取，跟随主题。"""
+
+    _W, _H = 128, 72
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(self._W, self._H)
+        self._pixmap: QPixmap | None = None
+
+    def set_image(self, path: Path | None, dpr: float) -> None:
+        self._pixmap = _load_thumbnail(path, self._W, self._H, dpr) if path is not None else None
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 6, 6)
+        if self._pixmap is not None:
+            painter.save()
+            painter.setClipPath(clip)
+            painter.drawPixmap(0, 0, self._pixmap)
+            painter.restore()
+        else:
+            painter.fillPath(clip, theme.color("CARD_BG"))
+            painter.setPen(theme.color("TEXT_MUTED"))
+            painter.setFont(theme.font("FONT_SIZE_SM"))
+            painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), t("settings.custom_bg_thumb_none"))
+        painter.setPen(QPen(theme.color("CARD_BORDER"), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(clip)
+
+
+def _load_thumbnail(path: Path, width: int, height: int, dpr: float) -> QPixmap | None:
+    """读图时直接按目标物理像素缩小（不把大图整张读进内存），再居中裁剪成 width×height 并设 devicePixelRatio。"""
+    phys_w, phys_h = round(width * dpr), round(height * dpr)
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and size.width() > 0 and size.height() > 0:
+        scale = max(phys_w / size.width(), phys_h / size.height())
+        reader.setScaledSize(QSize(max(phys_w, round(size.width() * scale)), max(phys_h, round(size.height() * scale))))
+    image = reader.read()
+    if image.isNull():
+        return None
+    if image.width() < phys_w or image.height() < phys_h:  # 读不到原始尺寸时退回整张缩放
+        image = image.scaled(phys_w, phys_h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                             Qt.TransformationMode.SmoothTransformation)
+    image = image.copy((image.width() - phys_w) // 2, (image.height() - phys_h) // 2, phys_w, phys_h)
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(dpr)
+    return pixmap
 
 
 def _klei_root_text() -> str:

@@ -1248,7 +1248,7 @@ class LocalServicePage(Page):
 
     def _open_unattended_settings(self) -> None:
         # 全局的无人值守选项在设置窗口的「开服」分类里
-        self.window().show_settings_window("hosting")
+        self.window().show_settings_window("unattended")
 
     def _refresh_shard_rows(self, cluster) -> None:
         if cluster is None:

@@ -880,9 +880,6 @@ class MainWindow(QWidget):
 
         SettingsWindow(self, category).exec()
 
-    def app_mode_switch_text(self) -> str:
-        return t("app_mode.switch_to_full" if self.client_mode else "app_mode.switch_to_client")
-
     def set_hide_local_saves(self, checked: bool) -> bool:
         """隐藏/显示存档下拉里的本地存档。选中的本地存档要被隐藏（切走）时先处理未保存的改动，取消则返回 False。"""
         ctx = self.ctx
