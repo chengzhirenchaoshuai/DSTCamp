@@ -372,6 +372,9 @@ class ConsoleTabWidget(QTabWidget):
         self.setTabBar(_ConsoleTabBar())
         # 页签不拉伸，页签条多出的宽度留给最后一个角标（须在 setTabBar 之后设，否则被重置）
         self.tabBar().setExpanding(False)
+        # 不画页签条底线：QTabBar 默认画一条横贯页签条的基线，这里页签直接贴着下方日志框，
+        # 它会在页签上方露出一道细线（深色模式下尤其明显）
+        self.tabBar().setDrawBase(False)
         self.setIconSize(QSize(self._DOT + 2, self._DOT + 2 + self._DOT_DROP))
         self._dot_icons: dict[tuple[str, float], QIcon] = {}
 
