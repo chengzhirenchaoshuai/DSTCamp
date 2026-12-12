@@ -112,29 +112,50 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.2.0 changes
+## 2.3.0 changes
 
 ### ✨ New features
+
+- Unattended hosting: new "Auto-restart for updates" restarts right away when Mods or the game update and nobody is online, or counts down with a warning when players are; crash restarts update outdated Mods first; adds frozen-world detection, keeping the PC from sleeping while servers run, and resuming servers after boot.
+- Dark mode: choose light, dark or Use System Setting, with separate color themes and background images for each mode.
+- A new Settings window gathers all global settings by category; the File menu is gone.
+- Friend Direct adds "IPv6 only (no tunnel)" rooms, usable directly when both sides have public IPv6, without using a tunnel slot.
+- When Windows Controlled folder access blocks writing saves, it is recognized and DSTCamp or the server program can be allowed in one click.
+
+### ✨ Improvements
+
+- Buttons are split into primary and secondary: each block keeps one primary button, and disabled buttons are easy to spot; the Local Server page layout is tidied up.
+- Log diagnosis adds "player join verification failed" (the hosting PC cannot reach Klei's verification server).
+- The self-hosted frp connectivity check skips worlds that are not running, so it finishes faster.
+
+### 🐞 Fixes
+
+- Fixing "Mod not registered by Steam" had no effect while the server was running.
+- Right after turning on tunneling, the home page's "For Friends (Tunnel)" row stayed on "Loading…".
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.2.0)</strong></summary>
+
+### 2.2.0
+
+#### ✨ New features
 
 - New "Friend Direct" tab: the host opens a room and sends the room code to friends, who paste it to join; it connects over IPv6 directly when possible, otherwise relays through a bridge tunnel (Lolia, Sakura or a self-hosted node). Hosts can see room members, remove friends and regenerate the room code; friends get a recent-rooms list and one-click launch-and-join; both sides have a connection log.
 - New "Client Mode": people who only join friends' rooms can pick it on first launch, and only "Join a Friend's Room" is shown; switch any time from Settings.
 - Settings adds "Hide Local Saves", so the save dropdown lists only server saves.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - When hosting on your own PC, the public-IP connect code is hidden by default (most home broadband has no public IP, so it showed green yet could not be joined); the home page shows direct codes only as "address:port".
 - "Collect logs" packs faster and shows progress; log bundles include each Mod's Steam registration status.
 - Network check can be stopped at any time.
 - World settings follow the Tropical Adventures remake update: adds "Isolate worldgen from mods", and the world area multiplier now defaults to 1.5.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - In multi-world saves, events such as Hallow's Nights turned on in the main world were missing in the caves.
 - frpc logs contained garbage like "□[0m".
 - The close badge on server world tabs showed a needless "Close window" tooltip on hover.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.1.2)</strong></summary>
 
 ### 2.1.2
 
