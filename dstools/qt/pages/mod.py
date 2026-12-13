@@ -237,7 +237,8 @@ class ModPage(Page):
         root.addWidget(self._bundle_banner)
         self._runtime_banner = Banner()
         self._runtime_banner.set_clickable(True)
-        self._runtime_banner.clicked.connect(lambda: self.window().install_vcredist())
+        self._runtime_banner.clicked.connect(self._on_runtime_banner_clicked)
+        self._runtime_banner_action = None  # 横幅当前对应的修复入口，随原因切换
         root.addWidget(self._runtime_banner)
         self._duplicate_banner = Banner()
         self._duplicate_banner.set_clickable(True)
@@ -991,14 +992,33 @@ class ModPage(Page):
     def _refresh_runtime_banner(self) -> None:
         self._bundle_banner.set_text(t("mod.bundle_damaged_banner") if bundled_runtime_damaged() else "")
         problem, bad_file = tex_convert.ktech_runtime_problem()
+        action = None
         if problem == "missing":
             text = t("mod.ktech_runtime_missing_banner")
+            action = self._install_vcredist
         elif problem == "broken":
             detail = t("mod.ktech_runtime_bad_file", path=bad_file) if bad_file else ""
             text = t("mod.ktech_runtime_broken_banner", detail=detail)
+            action = self._install_vcredist
         else:
-            text = ""
+            # 运行库正常但图标工具没准备好（缓存目录含中文、没写入权限、ktech 缺失等），尝试部署过才有结果
+            code, detail = tex_convert.ktools_problem()
+            text = t(f"mod.ktools_{code}_banner", detail=detail) if code else ""
+            if code in ("cache_non_ascii", "cache_unusable", "deploy_failed"):
+                action = self._open_storage_settings
+        self._runtime_banner_action = action
+        self._runtime_banner.set_clickable(action is not None)
         self._runtime_banner.set_text(text)
+
+    def _on_runtime_banner_clicked(self) -> None:
+        if self._runtime_banner_action is not None:
+            self._runtime_banner_action()
+
+    def _install_vcredist(self) -> None:
+        self.window().install_vcredist()
+
+    def _open_storage_settings(self) -> None:
+        self.window().show_settings_window("system")
 
     def _convert_icons(self, gen: int, targets: list, platform, on_done) -> None:
         """后台转换（必要时调用 ktech）并读取图标，完成后在界面线程交给 on_done。"""

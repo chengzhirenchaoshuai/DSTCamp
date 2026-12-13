@@ -3298,6 +3298,44 @@ def test_ktech_ascii_runtime_conversion():
         assert (runtime_dirs[0] / ".bundle.sha256").is_file()
 
 
+def test_ktools_unusable_cache_reported():
+    """12-13 用户缓存目录没有写入权限，图标全空却没有任何提示：要记下原因供横幅显示，并写进诊断日志。"""
+    from unittest.mock import patch
+
+    from dstools.shared import tex_convert
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source_dir = root / "tools" / "ktools"
+        source_dir.mkdir(parents=True)
+        (source_dir / "ktech.exe").write_bytes(b"fake-ktech")
+        tex_path = root / "icon.tex"
+        tex_path.write_bytes(b"fake-tex")
+        cache_root = root / "jihuang"
+        log_path = root / "icon_tool.log"
+
+        tex_convert._ktools_runtime_attempted = False
+        tex_convert._ktools_runtime_dir = None
+        try:
+            with (
+                patch.object(tex_convert, "_TOOLS_DIR", source_dir),
+                patch.object(tex_convert, "_KTECH_EXE", source_dir / "ktech.exe"),
+                patch.object(tex_convert, "cache_root_dir", return_value=cache_root),
+                patch.object(tex_convert, "validate_cache_root", return_value="not_writable"),
+                patch.object(tex_convert, "icon_tool_log_path", return_value=log_path),
+                patch.object(tex_convert, "ktech_runtime_problem", return_value=("", "")),
+                patch.object(tex_convert, "_run_ktech", side_effect=AssertionError("不应启动 ktech")),
+            ):
+                assert tex_convert.tex_to_png(tex_path, root / "out.png") is False
+                assert tex_convert.ktools_problem() == ("cache_unusable", str(cache_root))
+        finally:
+            tex_convert._ktools_runtime_attempted = False
+            tex_convert._ktools_runtime_dir = None
+            tex_convert._ktools_problem = ("", "")
+
+        assert str(cache_root) in log_path.read_text(encoding="utf-8")
+
+
 def test_connect_fetch_timeout_watchdog():
     """直连代码查询的看门狗：未到阈值不动作，超时只触发一次，公网与穿透两条互不影响
     （urllib 的 timeout 不管 DNS 解析，后台线程可能长时间不返回）。"""

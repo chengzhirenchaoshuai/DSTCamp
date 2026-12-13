@@ -29,6 +29,7 @@
         mod_repair          V1 Mod 目录多余文件的清理记录、未登记 Mod 的修复记录（日志包会收录）
         crash_log           DSTCamp 自身的未捕获异常与进程崩溃记录（日志包会收录）
         network_check       最近一次网络体检结果（日志包会收录）
+        diagnostics         Mod 图标转换工具的诊断记录（日志包会收录）
     security/       凭据与主机信任
         frp_selfhost（SSH 密钥/known_hosts）、lobby_accel_wireguard、lobby_accel_mihomo、lolia（OAuth 令牌）
 """

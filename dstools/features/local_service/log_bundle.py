@@ -480,6 +480,10 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
 
     for path in log_files():
         _add_file(files, path, f"DSTCamp/crash_log/{path.name}")
+    # Mod 图标转换工具的诊断记录：图标全空时看缓存目录能不能用、ktech 为什么失败
+    from dstools.shared.tex_convert import icon_tool_log_path
+
+    _add_file(files, icon_tool_log_path(), "DSTCamp/icon_tool.log")
     # 最近一次网络体检（本地服务器页「网络体检」），太旧的不收
     from dstools.features.local_service.network_check import recent_report_path
 

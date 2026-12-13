@@ -5,6 +5,7 @@ ktools 部署到纯 ASCII 缓存目录，ktech 只接触固定英文文件名，
 """
 
 import ctypes
+import datetime as _dt
 import hashlib
 import logging
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from dstools.shared.resource_paths import (
     cache_root_dir,
+    data_dir,
     runtime_tool_path,
     tool_binary_dir,
     validate_cache_root,
@@ -53,6 +55,53 @@ _ERROR_MODE_LOCK = threading.Lock()
 _LOADER_FAILURE_CODES = frozenset({0xC000007B, 0xC0000135, 0xC000012F, 0xC0000142})
 # 熔断：出现一次加载器级失败后本次运行不再调用 ktech，Mod 页改显示修复提示
 _runtime_broken = False
+
+# 图标工具没准备好的原因：(代码, 路径或详情)，见 ktools_problem()。只有尝试部署过才有值。
+_ktools_problem: tuple[str, str] = ("", "")
+# 诊断日志（日志包收录）：窗口版 EXE 没有 stderr，logging 的警告会被直接丢掉，图标全空时无从查起
+_DIAG_LOG_MAX_BYTES = 128 * 1024
+# 每次运行最多记这么多条单个图标的转换失败，几十个 Mod 一起失败时不刷屏
+_DIAG_CONVERT_FAILURE_LIMIT = 5
+_diag_convert_failures = 0
+_DIAG_LOCK = threading.Lock()
+
+
+def icon_tool_log_path() -> Path:
+    return data_dir("diagnostics") / "icon_tool.log"
+
+
+def _diag(message: str) -> None:
+    """追加一行诊断记录（同时写 logging）；写失败不影响转换本身。"""
+    _logger.warning(message)
+    stamp = _dt.datetime.now().isoformat(sep=" ", timespec="seconds")
+    path = icon_tool_log_path()
+    with _DIAG_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_file() and path.stat().st_size > _DIAG_LOG_MAX_BYTES:
+                # 超过上限只保留后半部分
+                kept = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                path.write_text("".join(kept[len(kept) // 2:]), encoding="utf-8", newline="\n")
+            with path.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(f"{stamp}  {message}\n")
+        except OSError:
+            pass
+
+
+def _set_ktools_problem(code: str, detail: str, message: str) -> None:
+    global _ktools_problem
+    _ktools_problem = (code, detail)
+    _diag(f"{message}（缓存目录：{cache_root_dir()}；工具目录：{_TOOLS_DIR}）")
+
+
+def ktools_problem() -> tuple[str, str]:
+    """返回图标工具没准备好的原因 (代码, 路径或详情)，正常或还没尝试过时为 ("", "")。
+
+    代码："cache_non_ascii"（缓存目录含非 ASCII 字符）、"cache_unusable"（缓存目录不是绝对路径或写不进去）、
+    "tools_missing"（随包的 ktech 缺失）、"deploy_failed"（复制到缓存目录失败）。
+    每次运行只尝试部署一次，改好后要重启 DSTCamp。
+    """
+    return _ktools_problem
 
 
 def _has_vc2013_x86_runtime(runtime_dir: Path) -> bool:
@@ -159,14 +208,19 @@ def _prepare_ktools_runtime() -> Path | None:
             return _ktools_runtime_dir
         _ktools_runtime_attempted = True
         if not _TOOLS_DIR.is_dir() or not _KTECH_EXE.is_file():
+            _set_ktools_problem("tools_missing", str(_KTECH_EXE), f"随包的 ktech 缺失：{_KTECH_EXE}")
             return None
 
         cache_root = cache_root_dir()
-        if validate_cache_root(cache_root) is not None:
+        reason = validate_cache_root(cache_root)
+        if reason is not None:
+            code = "cache_non_ascii" if reason == "non_ascii" else "cache_unusable"
+            _set_ktools_problem(code, str(cache_root), f"缓存目录不能运行 ktools（{reason}）")
             return None
         try:
             bundle_digest = _ktools_bundle_digest(_TOOLS_DIR)
-        except OSError:
+        except OSError as exc:
+            _set_ktools_problem("deploy_failed", str(exc), f"读取随包 ktools 失败：{exc}")
             return None
         runtime_parent = cache_root / "runtime" / "ktools"
         target = runtime_parent / bundle_digest
@@ -197,7 +251,7 @@ def _prepare_ktools_runtime() -> Path | None:
             _ktools_runtime_dir = target
             return target
         except OSError as exc:
-            _logger.warning("部署 ktools 运行副本失败：%s", exc)
+            _set_ktools_problem("deploy_failed", str(exc), f"部署 ktools 运行副本失败：{exc}")
             return None
         finally:
             if staging is not None and staging.exists():
@@ -329,16 +383,16 @@ def _run_ktech(exe: Path, args: list[str], cwd: Path) -> subprocess.CompletedPro
         raise
     if (proc.returncode & 0xFFFFFFFF) in _LOADER_FAILURE_CODES:
         _runtime_broken = True
-        _logger.warning("ktech 无法启动（0x%08X），运行库损坏或版本不对，本次运行不再转换图标",
-                        proc.returncode & 0xFFFFFFFF)
+        _diag(f"ktech 无法启动（0x{proc.returncode & 0xFFFFFFFF:08X}），运行库损坏或版本不对，本次运行不再转换图标")
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 def tex_to_png(tex_path: Path, out_path: Path) -> bool:
     """把单个 .tex 转成 PNG，成功返回 True；工具缺失或转换失败返回 False（视为没有图标），不抛异常。"""
     tex_path = Path(tex_path)
-    # 运行库缺失或损坏时不启动 ktech：省掉一次注定失败的进程启动，也不依赖错误模式去压系统弹框
-    if ktech_runtime_problem()[0] or not _KTECH_EXE.exists() or not tex_path.exists():
+    # 运行库缺失或损坏时不启动 ktech：省掉一次注定失败的进程启动，也不依赖错误模式去压系统弹框。
+    # ktech 是否缺失交给 _prepare_ktools_runtime() 判断，那里会记下原因供横幅和诊断日志使用
+    if ktech_runtime_problem()[0] or not tex_path.exists():
         return False
     runtime_dir = _prepare_ktools_runtime()
     if runtime_dir is None:
@@ -348,7 +402,8 @@ def tex_to_png(tex_path: Path, out_path: Path) -> bool:
     jobs_root = cache_root_dir() / "runtime" / "ktech_jobs"
     try:
         jobs_root.mkdir(parents=True, exist_ok=True)
-    except OSError:
+    except OSError as exc:
+        _diag_convert_failure(f"创建 ktech 任务目录失败：{exc}")
         return False
     # 只传 input.tex：该版 ktech 会把第二个位置参数也当输入，输出按原生规则在 cwd 生成 input.png
     with tempfile.TemporaryDirectory(prefix="job_", dir=jobs_root) as tmp_dir:
@@ -359,16 +414,29 @@ def tex_to_png(tex_path: Path, out_path: Path) -> bool:
             shutil.copy2(tex_path, staged_input)
             result = _run_ktech(runtime_dir / "ktech.exe", [staged_input.name], job_dir)
         except (OSError, subprocess.SubprocessError) as exc:
-            _logger.warning("ktech 转换启动失败：%s", exc)
+            _diag_convert_failure(f"ktech 转换启动失败：{exc}（{tex_path}）")
             return False
         if result.returncode != 0 or not staged_out.exists():
             detail = (result.stderr or result.stdout or b"").decode(
                 errors="replace"
             ).strip()
-            _logger.warning("ktech 转换失败（exit=%s）：%s", result.returncode, detail)
+            _diag_convert_failure(f"ktech 转换失败（exit={result.returncode}）：{detail[:500]}（{tex_path}）")
             return False
         try:
             shutil.move(str(staged_out), str(out_path))
-        except OSError:
+        except OSError as exc:
+            _diag_convert_failure(f"移动转换结果失败：{exc}（{out_path}）")
             return False
     return out_path.exists()
+
+
+def _diag_convert_failure(message: str) -> None:
+    """单个图标的转换失败：每次运行只记前几条。"""
+    global _diag_convert_failures
+    with _DIAG_LOCK:
+        _diag_convert_failures += 1
+        count = _diag_convert_failures
+    if count < _DIAG_CONVERT_FAILURE_LIMIT:
+        _diag(message)
+    elif count == _DIAG_CONVERT_FAILURE_LIMIT:
+        _diag(f"{message}；本次运行之后的转换失败不再逐条记录")
