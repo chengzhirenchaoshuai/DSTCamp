@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from dstools.features.cluster_config.config_manager import (
@@ -483,7 +483,9 @@ class SelfHostPanel(QWidget):
         self._ip_value_label = _muted(t("selfhost.host_pending_auth"))
         line2.addWidget(self._ip_value_label)
         self._ip_eye_btn = QPushButton("👁")
-        self._ip_eye_btn.setFixedWidth(32)
+        # 最小 32、按字号自然加宽：以前写死 32，特大字号下眼睛图标被裁
+        self._ip_eye_btn.setMinimumWidth(32)
+        self._ip_eye_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._ip_eye_btn.setProperty("flat", True)
         self._ip_eye_btn.clicked.connect(self._toggle_ip_visibility)
         line2.addWidget(self._ip_eye_btn)

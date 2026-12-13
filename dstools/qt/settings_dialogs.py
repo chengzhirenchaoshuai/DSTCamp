@@ -12,7 +12,7 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import ToggleSwitch
+from dstools.qt.widgets import ToggleSwitch, text_width
 from dstools.shared.discovery import auto_klei_root, list_clusters
 from dstools.shared.app_settings import (
     get_klei_root_override, get_remind_update_enabled, set_cache_dir_override, set_klei_root_override,
@@ -84,17 +84,22 @@ class WindowsDefenderDialog(dialogs.Dialog):
         self.body.addWidget(target_label)
         targets_layout = QVBoxLayout()
         if self._targets:
+            kind_labels = []
             for target in self._targets:
                 row = QHBoxLayout()
                 kind_label = QLabel(t(_DEFENDER_TARGET_LABEL_KEYS.get(target.kind, "settings.defender_target_file")))
                 kind_label.setFont(theme.font("FONT_SIZE_SM"))
                 kind_label.setProperty("muted", True)
-                kind_label.setFixedWidth(90)
+                kind_labels.append(kind_label)
                 path_edit = QLineEdit(str(target.path))
                 path_edit.setReadOnly(True)
                 row.addWidget(kind_label)
                 row.addWidget(path_edit, 1)
                 targets_layout.addLayout(row)
+            # 类别名列按最长的那个定宽（几行路径框左端对齐）；以前写死 90，「按需下载的工具」等放不下
+            kind_width = max(90, *(text_width(label, [label.text()]) for label in kind_labels))
+            for label in kind_labels:
+                label.setFixedWidth(kind_width)
         else:
             empty_edit = QLineEdit("—")
             empty_edit.setReadOnly(True)

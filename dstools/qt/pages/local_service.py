@@ -81,7 +81,7 @@ from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
 from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.server.hang_monitor import HangMonitor
 from dstools.qt.server.update_watch import ModOutdatedWatcher
-from dstools.qt.widgets import Banner, Card, VScrollArea
+from dstools.qt.widgets import Banner, Card, ElidedLabel, StableWidthLabel, VScrollArea, text_width
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled,
     get_autostart_enabled, get_keep_awake_enabled, get_resume_shards, set_resume_shard, get_backup_auto_enabled, get_backup_interval_minutes,
@@ -306,12 +306,10 @@ class _ShardRow(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
-        self.name_label = QLabel(shard.name)
-        self.name_label.setFixedWidth(90)
-        self.status_label = QLabel()
-        metrics = self.status_label.fontMetrics()
-        self.status_label.setFixedWidth(8 + max(metrics.horizontalAdvance(f"● {t(key)}")
-                                                for key in STATUS_TEXT_KEYS.values()))
+        # 名字列按本存档最长的世界名定宽（几行对齐），状态列按最长的状态文字定宽（换状态不跳）；
+        # 都随字体、字号重量：以前按建行时的字宽写死，运行中切到大字号后「未启动」被裁掉一截
+        self.name_label = StableWidthLabel([s.name for s in cluster.shards], shard.name, min_width=90)
+        self.status_label = StableWidthLabel([f"● {t(key)}" for key in STATUS_TEXT_KEYS.values()])
         self.toggle_btn = dialogs.style_button(QPushButton(t("local.start_btn")), "secondary")
         self.restart_btn = dialogs.style_button(QPushButton(t("local.restart_btn")), "secondary")
         # 与上方批量按钮统一字号；切换按钮按两种文字里较宽的定宽，换字时不左右跳
@@ -841,14 +839,17 @@ class _ConnectRow(QWidget):
         self._title.setText(title + _label_colon())
 
     def _value_width(self) -> int:
-        fm = QFontMetrics(self._value.font())
         texts = [self._VALUE_SAMPLE, t("local.connect_retry_in", seconds=60)] + [t(k) for k in self._STATE_TEXT_KEYS]
-        return max(fm.horizontalAdvance(text) for text in texts) + 8
+        width = text_width(self._value, texts)
+        # 标签比字宽多出的部分（内边距和字形出界的余量），省略长文字时扣掉，见 _show_display
+        self._value_pad = width - QFontMetrics(self._value.font()).horizontalAdvance(self._VALUE_SAMPLE)
+        return width + 4
 
     def _show_display(self) -> None:
         # 自定义的长域名放不下时中间省略，完整代码在悬停提示里、点击照常复制
         fm = QFontMetrics(self._value.font())
-        self._value.setText(fm.elidedText(self._shown, Qt.TextElideMode.ElideMiddle, self._value.width() - 8))
+        avail = self._value.width() - max(8, self._value_pad)
+        self._value.setText(fm.elidedText(self._shown, Qt.TextElideMode.ElideMiddle, avail))
 
     def set_value(self, display: str, original: str | None = None) -> None:
         self._display = display          # 日志包里照旧写打码后的完整代码
@@ -1074,7 +1075,8 @@ class LocalServicePage(Page):
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         label = QLabel(t("local.install_status_label"))
-        path_label = QLabel(t("local.install_not_found"))
+        # 窄窗口、大字号放不下长路径时中间省略、悬停看全文，不被后面的按钮挤掉一截
+        path_label = ElidedLabel(t("local.install_not_found"), Qt.TextElideMode.ElideMiddle)
         path_label.setProperty("muted", True)
         # 有可用更新时紧跟在路径后面显示，没有时隐藏。
         update_hint = QLabel(f"● {t('local.steam_update_available')}")
@@ -1258,15 +1260,13 @@ class LocalServicePage(Page):
     def _update_connect_widths(self) -> None:
         """切字号后重新计算三行直连代码的标题/状态列宽，避免大字号下文字被裁剪。"""
         rows = (self._lan_row, self._public_row, self._nat_row)
-        title_fm = QFontMetrics(self._lan_row._title.font())
-        title_w = max(title_fm.horizontalAdvance(r._title.text()) for r in rows) + 4
-        status_fm = QFontMetrics(self._lan_row._status.font())
+        # 按 Qt 的 sizeHint 量（含字形画出字宽外的余量），按字宽量在荆南麦圆体特大字号下会裁掉末字
+        title_w = max(text_width(r._title, [r._title.text()]) for r in rows) + 2
         # 状态列宽要按所有可能出现的状态文案计算，否则"● 疑似代理"这类长文案会被截断
         status_texts = [f"● {t(key)}" for key in (
             "local.connect_ready", "local.connect_not_ready", "local.connect_proxy_suspected")]
         status_texts += [r._status.text() for r in rows if r._status.text()]
-        status_w = max((status_fm.horizontalAdvance(t) for t in status_texts), default=0) + 12
-        status_w = max(status_w, 60)
+        status_w = max(text_width(self._lan_row._status, status_texts) + 4, 60)
         for row in rows:
             row.update_widths(title_w, status_w)
 

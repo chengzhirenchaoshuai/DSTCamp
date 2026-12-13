@@ -42,7 +42,7 @@ from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.self_update import SelfUpdater, is_update_available
 from dstools.qt.widgets import (
-    PillTabBar, TitleButton, resize_border_result,
+    ElidedLabel, PillTabBar, TitleButton, resize_border_result,
 )
 from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
@@ -220,12 +220,12 @@ class MenuStrip(QWidget):
                              ("menu.about", self._window.show_about_dialog)):
             button = QPushButton()
             button.setFlat(True)
-            button.setFixedHeight(26)
             button.clicked.connect(handler)
             self._buttons[key] = button
             self._layout.addWidget(button)
         self._layout.addStretch()
-        self.setFixedHeight(31)
+        self._fit_height()
+        theme.changed.connect(self._fit_height)
         theme.changed.connect(self.update)
         self._refresh_action = QAction(t("app.refresh"), self)
         self._refresh_action.setShortcut(QKeySequence(Qt.Key.Key_F5))
@@ -233,6 +233,14 @@ class MenuStrip(QWidget):
         if not window.client_mode:
             self._window.addAction(self._refresh_action)  # 让 F5 在整个窗口内生效
         self.retranslate()
+
+    def _fit_height(self) -> None:
+        """按钮平时高 26、菜单条 31（底部 3px 画分隔线）；默认字体、像素字体在特大字号下按钮要 29，
+        写死 26 会把文字上下裁掉一点，这时按按钮的理想高度加高。"""
+        height = max([26] + [button.sizeHint().height() for button in self._buttons.values()])
+        for button in self._buttons.values():
+            button.setFixedHeight(height)
+        self.setFixedHeight(height + 5)
 
     def paintEvent(self, _event):
         # 菜单文字下方一条主题色分隔线，左右与菜单内容边距对齐；颜色和画法跟
@@ -483,7 +491,8 @@ class ClusterBar(QWidget):
         self._cluster = _RefreshingCombo()
         self._cluster.about_to_open.connect(self.reload)
         # 按最长的存档名自适应宽度，不随窗口拉伸；窗口窄时收到最小宽度（截断存档名），不与右侧按钮重叠
-        self._cluster.setMinimumWidth(150)
+        # 窗口窄、字号大时存档下拉先收窄（文字自动省略）给按钮让位，最小 120
+        self._cluster.setMinimumWidth(120)
         self._cluster.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._cluster.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         # "创建服务器存档"作用于整个存档集合，放在全局存档选择器右侧；"打开位置"在其左侧，打开当前存档文件夹
@@ -494,6 +503,9 @@ class ClusterBar(QWidget):
         self._create_save.clicked.connect(window.open_creation_wizard)
         self._refresh = dialogs.style_button(QPushButton(), "secondary")
         self._refresh.clicked.connect(window.refresh_all)
+        # 按钮不被挤得比文字窄（以前窗口窄、字号特大时「创建服务器存档」被裁掉一截），由存档下拉收窄让位
+        for button in (self._open_location, self._create_save, self._refresh):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         row.addWidget(self._platform_label)
         row.addWidget(self._platform)
         row.addSpacing(8)
@@ -644,8 +656,8 @@ class MainWindow(QWidget):
                                  bold=True)
         self.cluster_bar = ClusterBar(ctx, self)
         self.stack = QStackedWidget()
-        self.status = QLabel()
-        # 底部状态栏是辅助信息：小一号、淡色，不与正文抢
+        # 底部状态栏是辅助信息：小一号、淡色，不与正文抢；窄窗口、大字号放不下时末尾省略、悬停看全文
+        self.status = ElidedLabel()
         self.status.setProperty("muted", True)
         self.status.setFont(theme.font("FONT_SIZE_SM"))
         self._update_notice = QLabel("")

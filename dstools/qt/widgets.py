@@ -5,7 +5,7 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QFrame, QLabel, QMenu, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QComboBox, QFrame, QLabel, QMenu, QScrollArea, QSizePolicy,
                                QStyle, QStyleOptionComboBox, QStylePainter, QToolTip, QVBoxLayout, QWidget)
 
 from dstools.i18n import t
@@ -244,6 +244,132 @@ class AutoHideLabel(QLabel):
     def setText(self, text: str) -> None:
         super().setText(text)
         self.setVisible(bool(text))
+
+
+def text_width(widget: QLabel | QAbstractButton, texts) -> int:
+    """控件按自己当前的字体与样式表放下 texts 里每条文字所需宽度的最大值（取 Qt 的 sizeHint）。
+
+    定宽不要用 horizontalAdvance 加常数：荆南麦圆体等字体的字形会画出字宽之外，Qt 的 sizeHint
+    给这部分留了余量（特大字号下比字宽多约 11px，真机实测），按字宽定宽会把最后一个字裁掉。"""
+    widget.ensurePolished()
+    old = widget.text()
+    try:
+        widths = []
+        for text in texts:
+            widget.setText(text)
+            widths.append(widget.sizeHint().width())
+    finally:
+        widget.setText(old)
+    return max(widths, default=0)
+
+
+def fit_width(base: int, texts, font=None, button: bool = False) -> int:
+    """列宽：base 放得下 texts 时就用 base（保持原有排版），大字号或英文放不下时加宽到放得下。
+    用一个临时的 QLabel（button=True 时用 QPushButton）按当前全局样式表和给定字体来量。"""
+    from PySide6.QtWidgets import QPushButton
+    probe = QPushButton() if button else QLabel()
+    if font is not None:
+        probe.setFont(font)
+    return max(base, text_width(probe, texts))
+
+
+class ElidedLabel(QLabel):
+    """单行文字：放得下时照常显示，窗口窄、字号大放不下时按 mode 省略并在悬停提示里给全文，
+    不会被布局硬裁掉一截。text() 返回全文。"""
+
+    def __init__(self, text: str = "", mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self._mode = mode
+        self._full_hint = 0
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        self._apply()
+        self.updateGeometry()
+
+    def _apply(self) -> None:
+        # 先放全文，取 Qt 的 sizeHint（含内边距与字形出界的余量），放不下时扣掉这部分余量再省略
+        QLabel.setText(self, self._full)
+        self._full_hint = QLabel.sizeHint(self).width()
+        if self._full_hint <= self.width() or not self._full:
+            self.setToolTip("")
+            return
+        fm = self.fontMetrics()
+        pad = self._full_hint - fm.horizontalAdvance(self._full)
+        QLabel.setText(self, fm.elidedText(self._full, self._mode, max(0, self.width() - pad)))
+        self.setToolTip(self._full)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._full_hint, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(min(self._full_hint, 40), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._apply()
+            self.updateGeometry()
+
+
+class StableWidthLabel(QLabel):
+    """在几种文字之间切换的标签：宽度取其中最宽那条所需的宽度，换字时右边的控件不左右跳。
+
+    字体、字号或样式表变了（含运行中切换字体与字号）自动重量，不用写死 setFixedWidth；
+    min_width 是最小宽度（几行对齐用）。"""
+
+    def __init__(self, texts=(), text: str = "", min_width: int = 0, parent=None):
+        super().__init__(text, parent)
+        self._texts = list(texts)
+        self._min_width = min_width
+        self._width: int | None = None
+        self._measuring = False
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+
+    def set_texts(self, texts) -> None:
+        self._texts = list(texts)
+        self._invalidate()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        if not self._measuring and text not in self._texts:
+            self._invalidate()  # 候选以外的文字可能更宽
+
+    def _invalidate(self) -> None:
+        self._width = None
+        self.updateGeometry()
+
+    def _stable_width(self) -> int:
+        if self._width is None:
+            self._measuring = True
+            try:
+                self._width = max(self._min_width, text_width(self, [*self._texts, self.text()]))
+            finally:
+                self._measuring = False
+        return self._width
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        return size if self._measuring else QSize(self._stable_width(), size.height())
+
+    def minimumSizeHint(self) -> QSize:
+        size = super().minimumSizeHint()
+        return size if self._measuring else QSize(self._stable_width(), size.height())
+
+    def changeEvent(self, event) -> None:
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._invalidate()
+        super().changeEvent(event)
 
 
 class PillTabBar(QWidget):

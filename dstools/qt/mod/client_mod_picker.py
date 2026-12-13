@@ -13,10 +13,14 @@ from dstools.features.mod.list_model import localize_mod_name, version_display
 from dstools.i18n import t
 from dstools.qt.imaging import pil_to_pixmap
 from dstools.qt.theme import theme
-from dstools.qt.widgets import Card
+from dstools.qt.widgets import Card, fit_width
 
 _ROW_H = 64
 _ICON = 44
+
+
+def _workshop_link_html() -> str:
+    return f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>'
 
 
 class ClientModPicker(QWidget):
@@ -39,6 +43,12 @@ class ClientModPicker(QWidget):
         self._checks: dict[str, QCheckBox] = {}
         self._config_btns: dict[str, QPushButton] = {}
         self._rows: dict[str, Card] = {}
+        # 设置、工坊两列平时按写死的宽度；特大字号或英文放不下列头/按钮/链接时加宽（表头与各行共用）
+        bold_sm, sm = theme.font("FONT_SIZE_SM", bold=True), theme.font("FONT_SIZE_SM")
+        self._config_w = max(fit_width(80, [t("mod.bridge_config_column")], bold_sm),
+                             fit_width(80, [t("mod.bridge_config_btn")], sm, button=True))
+        self._link_w = max(fit_width(90, [t("mod.update_workshop_column")], bold_sm),
+                           fit_width(90, [_workshop_link_html()]))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 4, 0, 0)
@@ -70,14 +80,14 @@ class ClientModPicker(QWidget):
         config_head = QLabel(t("mod.bridge_config_column"))
         config_head.setFont(theme.font("FONT_SIZE_SM", bold=True))
         config_head.setProperty("muted", True)
-        config_head.setFixedWidth(80)
+        config_head.setFixedWidth(self._config_w)
         config_head.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(config_head)
         if self._can_link():
             link_head = QLabel(t("mod.update_workshop_column"))
             link_head.setFont(theme.font("FONT_SIZE_SM", bold=True))
             link_head.setProperty("muted", True)
-            link_head.setFixedWidth(90)
+            link_head.setFixedWidth(self._link_w)
             link_head.setAlignment(Qt.AlignmentFlag.AlignCenter)
             header.addWidget(link_head)
         header_card.setFixedHeight(34)
@@ -153,7 +163,7 @@ class ClientModPicker(QWidget):
 
         # 编辑服务器提供给玩家的设置（client_mods_list 里该 Mod 的 config）；勾选且本机已安装才能改
         config_box = QWidget()
-        config_box.setFixedWidth(80)
+        config_box.setFixedWidth(self._config_w)
         config_layout = QHBoxLayout(config_box)
         config_layout.setContentsMargins(0, 0, 0, 0)
         if installed:
@@ -166,8 +176,8 @@ class ClientModPicker(QWidget):
         layout.addWidget(config_box)
 
         if self._can_link():
-            link = QLabel(f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>')
-            link.setFixedWidth(90)
+            link = QLabel(_workshop_link_html())
+            link.setFixedWidth(self._link_w)
             link.setAlignment(Qt.AlignmentFlag.AlignCenter)
             if key.removeprefix("workshop-").isdecimal():
                 link.linkActivated.connect(lambda _href, k=key: self._page._on_link(k))

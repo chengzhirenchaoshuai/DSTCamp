@@ -22,7 +22,7 @@ from dstools.qt import dialogs
 from dstools.qt.imaging import pil_to_pixmap
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import CachedRowList, Card, PillTabBar, mod_format_tag_colors
+from dstools.qt.widgets import CachedRowList, Card, PillTabBar, fit_width, mod_format_tag_colors
 
 _STATE_KEYS = {
     SteamcmdModState.OUTDATED: "steamcmd_update.state_outdated",
@@ -53,6 +53,11 @@ class SteamcmdModUpdateDialog(QDialog):
         self.page = page
         self.setWindowTitle(t("steamcmd_update.title"))
         dialogs.fit_to_screen(self, 980, 680)
+        # 工坊列平时按 _COLUMNS 的宽度；特大字号或英文放不下列头/链接时加宽（表头与各行共用）
+        link_base = _COLUMNS[2][1]
+        link_html = f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>'
+        self._link_w = max(fit_width(link_base, [t("mod.update_workshop_column")], theme.font("FONT_SIZE_SM", bold=True)),
+                           fit_width(link_base, [link_html]))
         self.setStyleSheet(f"QDialog {{ background: {theme.hex('BG_SOFT')}; }}")
         self._clusters = page.ctx.clusters()
         self._server_mods_root = page._server_mods_root()
@@ -222,7 +227,8 @@ class SteamcmdModUpdateDialog(QDialog):
         self._select_all_box.clicked.connect(self._on_select_all_clicked)
         layout.addWidget(self._select_all_box)
         layout.addStretch()
-        for key, width in _COLUMNS:
+        for index, (key, width) in enumerate(_COLUMNS):
+            width = self._link_w if index == 2 else width
             label = QLabel(t(key))
             label.setFont(theme.font("FONT_SIZE_SM", bold=True))
             label.setProperty("muted", True)
@@ -353,7 +359,7 @@ class SteamcmdModUpdateDialog(QDialog):
         layout.addWidget(used_label)
 
         link_label = QLabel(f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>')
-        link_label.setFixedWidth(_COLUMNS[2][1])
+        link_label.setFixedWidth(self._link_w)
         link_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         link_label.linkActivated.connect(lambda _href, w=wid: self.page._on_link(f"workshop-{w}"))
         layout.addWidget(link_label)

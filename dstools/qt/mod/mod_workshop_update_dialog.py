@@ -28,7 +28,7 @@ from dstools.qt import dialogs
 from dstools.qt.imaging import pil_to_pixmap
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async, run_async_with_log
-from dstools.qt.widgets import CachedRowList, Card, ElidedCombo, PillTabBar, mod_format_tag_colors
+from dstools.qt.widgets import CachedRowList, Card, ElidedCombo, PillTabBar, fit_width, mod_format_tag_colors
 
 _LATEST_LABELS = {
     WorkshopModState.CURRENT: "mod.update_latest_up_to_date",
@@ -128,6 +128,10 @@ class WorkshopUpdateDialog(QDialog):
         self.page = page
         self.setWindowTitle(t("mod.update_title"))
         dialogs.fit_to_screen(self, 980, 680)
+        # 工坊列平时宽 90；特大字号或英文放不下列头/链接时加宽（表头与各行共用）
+        link_html = f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>'
+        self._link_w = max(fit_width(90, [t("mod.update_workshop_column")], theme.font("FONT_SIZE_SM", bold=True)),
+                           fit_width(90, [link_html]))
         self.setStyleSheet(f"QDialog {{ background: {theme.hex('BG_SOFT')}; }}")
         self._states: dict[str, object] = {str(k): v for k, v in page._workshop_status_cache.items()}
         self._loading = False
@@ -367,7 +371,7 @@ class WorkshopUpdateDialog(QDialog):
         self._select_all_box = select_all
         layout.addWidget(select_all)
         layout.addStretch()
-        for text, width in ((t("mod.update_latest_version"), 150), (t("mod.update_workshop_column"), 90),
+        for text, width in ((t("mod.update_latest_version"), 150), (t("mod.update_workshop_column"), self._link_w),
                             (t("mod.update_action"), 110)):
             label = QLabel(text)
             label.setFont(theme.font("FONT_SIZE_SM", bold=True))
@@ -498,7 +502,7 @@ class WorkshopUpdateDialog(QDialog):
         layout.addWidget(latest_label)
 
         link_label = QLabel(f'<a href="#" style="color:{theme.hex("ACCENT")};">{t("mod.workshop_link_btn")}</a>')
-        link_label.setFixedWidth(90)
+        link_label.setFixedWidth(self._link_w)
         link_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         link_label.linkActivated.connect(lambda _href, w=wid: self.page._on_link(f"workshop-{w}"))
         layout.addWidget(link_label)

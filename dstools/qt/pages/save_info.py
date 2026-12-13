@@ -100,6 +100,7 @@ class SaveInfoPage(Page):
         self._detail_label = _label()
         self._shards_label = _label()
         for label in (self._storage_label, self._detail_label, self._shards_label):
+            label.setWordWrap(True)  # 窄窗口、大字号放不下时折行，不被右侧按钮挤掉一截
             overview_text.addWidget(label)
         overview_row.addLayout(overview_text, 1)
         self._copy_to_server = QPushButton()
