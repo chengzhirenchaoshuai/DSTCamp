@@ -201,6 +201,17 @@ def find_steamcmd_server_dir() -> Path | None:
     return None
 
 
+# 专服内置的 libcurl 会读这些环境变量。Clash 等工具常把它们设成用户级的 127.0.0.1:端口，专服就经本机代理
+# 去注册大厅：大厅登记的是代理出口地址、地区也跟着变（实测登记成美国节点、注册到 us-east-1），
+# 发往 127.0.0.1 的连接也绕过了大厅加速的 TUN。专服不该走本机代理，启动时一律去掉（2026-12-14 实测去掉后正常）
+_PROXY_ENV_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY"})
+
+
+def server_environment() -> dict[str, str]:
+    """启动专服用的环境变量：当前进程环境去掉代理变量（不分大小写）。"""
+    return {key: value for key, value in os.environ.items() if key.upper() not in _PROXY_ENV_NAMES}
+
+
 # ── 存档根目录参数 ────────────────────────────────────────────────
 
 def resolve_storage_args(klei_root: Path) -> list[str]:
@@ -416,7 +427,7 @@ class ServerProcess:
             cwd=str(exe.parent),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
-            creationflags=creationflags,
+            creationflags=creationflags, env=server_environment(),
         )
         if IS_WINDOWS:
             _disable_power_throttling(self.proc.pid)
