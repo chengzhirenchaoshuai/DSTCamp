@@ -28,6 +28,7 @@ from dstools.features.frp_selfhost.lobby_accel import (
     uses_selfhost_mapping,
 )
 from dstools.features.frp_selfhost.lobby_diagnostics import ConnectionKind, DiagnosticRoute, LobbyDiagnosticSession
+from dstools.features.frp_selfhost.lobby_listing import ListingCheck, check_listing
 from dstools.features.frp_selfhost.lobby_status import TunnelHealth, TunnelTrafficMeter, tunnel_health
 from dstools.features.frp_selfhost.mihomo_api import fetch_connections
 from dstools.features.frp_selfhost.mihomo import MihomoError, sha256_file
@@ -69,6 +70,11 @@ def _frpc_exe_path():
 
 _TRAFFIC_POLL_S = 3.0      # 读 Mihomo 活动连接的间隔
 _PLAYER_ROUTES_SHOWN = 8   # 进服路线最多列出几人
+# 大厅登记核对：日志出现注册地区后先等一会再查（实测 Begin Session 后 20–55 秒才出现在列表里），
+# 没找到就隔一阵再查，次数有上限（仅好友/局域网可见的服永远不会出现在公开列表里）
+_LISTING_FIRST_DELAY_S = 15.0
+_LISTING_RETRY_S = 30.0
+_LISTING_MAX_TRIES = 10
 
 
 def _format_bytes(size: int) -> str:
@@ -450,6 +456,13 @@ class SelfHostPanel(QWidget):
         self._traffic_polling = False
         self._traffic_polled_at = 0.0
         self._traffic_error = ""
+        # 大厅登记核对：键为 (存档, 会话, 地区)，变了就重新查
+        self._listing_key: tuple[str, str, str] | None = None
+        self._listing_result: ListingCheck | None = None
+        self._listing_error = ""
+        self._listing_attempts = 0
+        self._listing_next_at = 0.0
+        self._listing_busy = False
         self._wireguard_deploying = False
         self._diagnostic_busy = False
         self._current_cluster = None
@@ -639,13 +652,20 @@ class SelfHostPanel(QWidget):
         self._traffic_label = _muted(t("selfhost.lobby_traffic_not_running"))
         self._traffic_label.setWordWrap(True)
         info_grid.addWidget(self._traffic_label, 2, 1)
+        listing_title = QLabel(t("selfhost.lobby_listing_label"))
+        listing_title.setToolTip(t("selfhost.lobby_listing_hint"))
+        info_grid.addWidget(listing_title, 3, 0)
+        self._listing_label = _muted(t("selfhost.lobby_listing_idle"))
+        self._listing_label.setWordWrap(True)
+        self._listing_label.setToolTip(t("selfhost.lobby_listing_hint"))
+        info_grid.addWidget(self._listing_label, 3, 1)
         players_title = QLabel(t("selfhost.lobby_players_label"))
         players_title.setToolTip(t("selfhost.lobby_players_hint"))
-        info_grid.addWidget(players_title, 3, 0, Qt.AlignmentFlag.AlignTop)
+        info_grid.addWidget(players_title, 4, 0, Qt.AlignmentFlag.AlignTop)
         self._players_label = _muted(t("selfhost.lobby_players_empty"))
         self._players_label.setWordWrap(True)
         self._players_label.setToolTip(t("selfhost.lobby_players_hint"))
-        info_grid.addWidget(self._players_label, 3, 1)
+        info_grid.addWidget(self._players_label, 4, 1)
         info_grid.setColumnStretch(1, 1)
         layout.addLayout(info_grid)
         route = _muted(t("selfhost.lobby_route_summary"))
@@ -1552,7 +1572,52 @@ class SelfHostPanel(QWidget):
 
     def poll_lobby_accel(self) -> None:
         self._poll_tunnel_traffic()
+        self._poll_lobby_listing()
         self._refresh_lobby_row()
+
+    def _cluster_running(self, cluster) -> bool:
+        return cluster is not None and any(
+            str(proc.cluster_path) == str(cluster.path) for proc in self.ctx.manager.running())
+
+    def _current_registration(self):
+        """当前存档在运行、用了自建映射时，返回主世界本次开服的大厅注册信息（没有则 None）。"""
+        cluster = self._current_cluster
+        if not self._cluster_running(cluster) or not uses_selfhost_mapping(cluster):
+            return None
+        return self.ctx.lobby_registrations.get(cluster.path)
+
+    def _poll_lobby_listing(self) -> None:
+        """专服注册大厅后，在后台查公开大厅列表里本服登记的地址；查到为止，次数有上限。"""
+        registration = self._current_registration()
+        if registration is None or not registration.region:
+            return
+        key = (str(self._current_cluster.path), registration.session, registration.region)
+        now = time.monotonic()
+        if key != self._listing_key:
+            self._listing_key = key
+            self._listing_result = None
+            self._listing_error = ""
+            self._listing_attempts = 0
+            self._listing_next_at = now + _LISTING_FIRST_DELAY_S
+        if (self._listing_busy or (self._listing_result is not None and self._listing_result.found)
+                or self._listing_attempts >= _LISTING_MAX_TRIES or now < self._listing_next_at):
+            return
+        server = app_settings.get_selfhost_frp_server()
+        if not server:
+            return
+        self._listing_busy = True
+        self._listing_attempts += 1
+
+        def finish(result: ListingCheck | None, error: str) -> None:
+            self._listing_busy = False
+            if key != self._listing_key:
+                return
+            self._listing_result, self._listing_error = result, error
+            self._listing_next_at = time.monotonic() + _LISTING_RETRY_S
+            self._refresh_lobby_row()
+
+        run_async(lambda: check_listing(registration, str(server["host"])),
+                  lambda result: finish(result, ""), lambda exc: finish(None, str(exc)))
 
     def _poll_tunnel_traffic(self) -> None:
         """加速运行中时，节流在后台读 Mihomo 的活动连接，累计专服经 DST-WG 的流量。"""
@@ -1637,6 +1702,7 @@ class SelfHostPanel(QWidget):
             _set_colored_text(self._wireguard_summary_label, t("selfhost.lobby_wireguard_not_deployed"),
                               theme.hex("TEXT_MUTED"))
         self._refresh_traffic_label(wireguard)
+        self._refresh_listing_label()
         self._refresh_players_label()
         if self._lobby_dialog is not None:
             self._lobby_dialog.refresh()
@@ -1663,6 +1729,32 @@ class SelfHostPanel(QWidget):
                          down=_format_bytes(traffic.download), game=_format_bytes(traffic.game_bytes))
                 color = theme.hex("SUCCESS")
         _set_colored_text(self._traffic_label, text, color)
+
+    def _refresh_listing_label(self) -> None:
+        color = theme.hex("TEXT_MUTED")
+        registration = self._current_registration()
+        if registration is None:
+            text = t("selfhost.lobby_listing_idle")
+        elif not registration.region:
+            text = t("selfhost.lobby_listing_waiting")
+        elif (self._listing_key != (str(self._current_cluster.path), registration.session, registration.region)
+              or (self._listing_result is None and not self._listing_error)):
+            text = t("selfhost.lobby_listing_checking", region=registration.region)
+        elif self._listing_error:
+            text = t("selfhost.lobby_listing_error", detail=self._listing_error)
+        elif not self._listing_result.found:
+            key = ("selfhost.lobby_listing_gave_up" if self._listing_attempts >= _LISTING_MAX_TRIES
+                   else "selfhost.lobby_listing_not_found")
+            text = t(key, region=registration.region, count=self._listing_attempts)
+        elif self._listing_result.via_vps:
+            text = t("selfhost.lobby_listing_via_vps", addr=self._listing_result.addr, region=registration.region)
+            color = theme.hex("SUCCESS")
+        else:
+            text = t("selfhost.lobby_listing_not_vps", addr=self._listing_result.addr, region=registration.region)
+            # 加速没开时登记的本来就不是 VPS，只说明情况；开着加速却不是 VPS 才是故障
+            if self.lobby_accel.is_healthy():
+                color = theme.hex("ERROR")
+        _set_colored_text(self._listing_label, text, color)
 
     def _refresh_players_label(self) -> None:
         cluster = self._current_cluster

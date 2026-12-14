@@ -59,5 +59,38 @@ def test_player_routes_reset_only_when_master_restarts():
     assert log.routes("C:/c") == []
 
 
+def test_registration_log_and_listing_match_by_session():
+    from dstools.features.frp_selfhost import lobby_listing
+    from dstools.features.frp_selfhost.lobby_listing import Registration, RegistrationLog, check_listing
+
+    log = RegistrationLog()
+    master = object()
+    # 真机日志原文（2026-12-14）；从世界的行不参与
+    log.feed("C:/c", object(), ["[00:00:33]: Begin Session: AAAA"], is_master=False)
+    assert log.get("C:/c") is None
+    log.feed("C:/c", master, ["[00:00:32]: Begin Session: 1641593A891FA202"], is_master=True)
+    assert log.get("C:/c") == Registration("1641593A891FA202")
+    log.feed("C:/c", master, ["[00:00:36]: Server registered via geo DNS in ap-southeast-1"], is_master=True)
+    registration = log.get("C:/c")
+    assert registration == Registration("1641593A891FA202", "ap-southeast-1")
+    # 主世界换新进程：清空，等新的日志
+    log.feed("C:/c", object(), [], is_master=True)
+    assert log.get("C:/c") is None
+
+    servers = [{"session": "OTHER", "__addr": "1.1.1.1", "port": 10999},
+               {"session": "1641593A891FA202", "__addr": "193.112.19.137", "port": 11011}]
+    original = lobby_listing._download
+    lobby_listing._download = lambda region, timeout: servers
+    try:
+        result = check_listing(registration, "193.112.19.137")
+        assert result.found and result.via_vps and result.port == 11011
+        servers[1]["__addr"] = "166.1.246.46"   # 走了本机代理时登记的是代理出口
+        assert not check_listing(registration, "193.112.19.137").via_vps
+        servers.pop()
+        assert not check_listing(registration, "193.112.19.137").found
+    finally:
+        lobby_listing._download = original
+
+
 if __name__ == "__main__":
     run(globals())

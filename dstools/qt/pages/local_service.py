@@ -3034,9 +3034,10 @@ class LocalServicePage(Page):
         run_async(lambda: _analyze_sounds(key[0], ids, content_root, mods_root, install_dir), done, lambda _exc: None)
 
     def _on_console_lines(self, proc, lines) -> None:
-        """控制台新到的输出行：交给自动重启查在线人数，并记录玩家进服方式（大厅加速子页显示）。"""
+        """控制台新到的输出行：交给自动重启查在线人数，并记录玩家进服方式与大厅注册（大厅加速子页显示）。"""
         self._auto_restart.feed_lines(proc, lines)
         self.ctx.player_routes.feed(proc.cluster_path, proc.shard_name, proc, lines, is_master=proc.is_master)
+        self.ctx.lobby_registrations.feed(proc.cluster_path, proc, lines, is_master=proc.is_master)
 
     def _on_sounds_read(self, proc, mods) -> None:
         """主世界就绪后读到了各 Mod 登记的音效：按启动时的指纹记下来。加载失败的 Mod 清单不完整，不记。"""
