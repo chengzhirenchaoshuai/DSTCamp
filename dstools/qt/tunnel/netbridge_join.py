@@ -35,8 +35,8 @@ from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DIRECT, TAG_DOWN, TAG_RELAY, ConnectionLogView,
-                                             LogBuffer, chip, fmt_ms, log_path_name, path_tag, trying_notice_due,
-                                             trying_text)
+                                             LogBuffer, chip, fmt_ms, log_path_name, path_key, path_tag,
+                                             trying_notice_due, trying_text)
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.widgets import Card, section_card
 from dstools.shared.app_settings import get_netbridge_recent_rooms, set_netbridge_my_name, set_netbridge_recent_rooms
@@ -255,18 +255,20 @@ class PlayerSession(QObject):
 
     def _note_relay_progress(self, status: dict) -> None:
         """走中继时让日志看得出在干什么：只能走中继就写一次原因，否则隔一段时间提示仍在尝试直连。"""
-        if not status.get("direct_ready"):
+        if not status.get("direct_ready") and not status.get("host_v4"):
             if not self._relay_reason_noted:
                 self._relay_reason_noted = True
                 self._mark("本机没有可用的公网 IPv6，只能走中继（关掉 VPN/加速器或网络恢复后可点「重试直连」）",
                            TAG_RELAY)
-        elif not status.get("peer_ipv6"):
+        elif not status.get("peer_ipv6") and not status.get("host_v4"):
             if not self._relay_reason_noted:
                 self._relay_reason_noted = True
                 self._mark("房主没有可用的公网 IPv6，只能走中继", TAG_RELAY)
         elif trying_notice_due(status.get("trying_s"), self._trying_step):
             self._trying_step += 1
-            self._mark(f"仍在尝试 IPv6 直连（已 {trying_text(status['trying_s'])}），暂走中继", TAG_RELAY)
+            # 房主给了公网 IPv4 时可能在经 IPv4 尝试，不写死 IPv6
+            what = "直连" if status.get("host_v4") else "IPv6 直连"
+            self._mark(f"仍在尝试{what}（已 {trying_text(status['trying_s'])}），暂走中继", TAG_RELAY)
 
     def _note_direct_only(self, status: dict, joined: bool) -> None:
         """仅 IPv6 的房间：本机没有 IPv6、要等房主粘贴回码、直连中断与恢复，各写一行（日志统一中文）。"""
@@ -362,8 +364,7 @@ class PlayerSession(QObject):
 
 def path_lines(status: dict) -> list[str]:
     """玩家侧整条连接的路径详情（引擎 _path_status() 快照加 direct_ready）：路径、延迟、直连通道、流量。"""
-    direct = status.get("path") == path_state.DIRECT
-    return [t("netlog.path", path=t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+    return [t("netlog.path", path=t(path_key(status)),
               switches=status.get("switches", 0), direct=fmt_ms(status.get("direct_rtt_ms")),
               relay=fmt_ms(status.get("relay_rtt_ms"))),
             t("netlog.direct_ready" if status.get("direct_ready") else "netlog.direct_none"),
@@ -815,7 +816,7 @@ class JoinRoomPanel(QWidget):
             elapsed = int(time.monotonic() - session.started_at)
             ready = bool(status.get("direct_ready"))
             chips = [
-                chip(t("netlog.chip_path"), t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+                chip(t("netlog.chip_path"), t(path_key(status)),
                      "SUCCESS" if direct else "BANNER_TEXT"),
                 chip(t("netlog.chip_rtt"), fmt_ms(status.get("direct_rtt_ms" if direct else "relay_rtt_ms"))),
                 chip(t("netlog.chip_direct"), t("netlog.chip_ready" if ready else "netlog.chip_none"),
@@ -1050,10 +1051,14 @@ class JoinRoomPanel(QWidget):
         else:
             direct = status.get("path") == path_state.DIRECT
             rtt = status.get("direct_rtt_ms" if direct else "relay_rtt_ms")
-            text = t("netjoin.status_direct" if direct else "netjoin.status_relay",
-                     rtt=f"{rtt} ms" if rtt is not None else "--")
-            # 走中继时说明为什么打不通：本机没有 IPv6（自己能去光猫、路由器开）或房主没有
-            if not direct and not status.get("direct_ready"):
+            key = ("netjoin.status_direct_v4" if status.get("direct_v4") else "netjoin.status_direct") if direct \
+                else "netjoin.status_relay"
+            text = t(key, rtt=f"{rtt} ms" if rtt is not None else "--")
+            # 走中继时说明为什么打不通：房主给了公网 IPv4 时还在经它尝试；否则本机没有 IPv6（自己能去光猫、
+            # 路由器开）或房主没有
+            if not direct and status.get("host_v4"):
+                text += t("netjoin.relay_host_v4")
+            elif not direct and not status.get("direct_ready"):
                 text += t("netjoin.relay_only")
             elif not direct and not status.get("peer_ipv6"):
                 text += t("netjoin.relay_host_no_ipv6")

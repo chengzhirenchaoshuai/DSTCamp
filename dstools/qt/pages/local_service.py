@@ -14,9 +14,6 @@ import shutil
 import socket
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
@@ -102,7 +99,9 @@ from dstools.shared.server_ports import (
     rewrite_lan_server_ports_atomic, scan_udp_ports, system_port_claims,
 )
 from dstools.shared.shard_roles import master_shard
-from dstools.shared.ssl_context import default_ssl_context
+# 公网 IPv4 查询与代理检测（好友直连也用）；保留原来的私有名字，调用处和测试不用改
+from dstools.shared.public_ipv4 import (fetch_public_ipv4 as _fetch_public_ipv4, route_source_ip as _route_source_ip,
+                                       tun_proxy_detected as _tun_proxy_detected)
 from dstools.shared.token_manager import (
     ServerTokenKind, classify_token, is_valid_token, read_token, token_fingerprint, write_token,
 )
@@ -135,13 +134,6 @@ _LUAJIT_README_URLS = {
     "zh": "https://github.com/fesily/dontstarveluajit2/blob/master/README.md",
     "en": "https://github.com/fesily/dontstarveluajit2/blob/master/README_EN.md",
 }
-_PUBLIC_IP_SOURCES = (
-    ("https://cip.cc/", "curl/8.0"),
-    ("https://myip.ipip.net", "DSTCamp/1.0"),
-    ("https://cdid.c-ctrip.com/model-poc2/h", "DSTCamp/1.0"),
-)
-# Clash/Mihomo/sing-box 等代理软件的 TUN 网卡地址和 fake-ip DNS 习惯用的网段。
-_PROXY_TUN_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 # 局域网直连只认 RFC1918 私网段；198.18/15（代理 TUN）、100.64/10（Tailscale、运营商 NAT）都不算。
 _LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _ERROR_INSUFFICIENT_BUFFER = 122
@@ -178,13 +170,6 @@ def _default_gateways() -> list[tuple[int, str]]:
     return gateways
 
 
-def _route_source_ip(destination: str) -> str:
-    """访问 destination 时系统选用的本机地址；UDP connect 只做路由选择、不发包。"""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((destination, 80))
-        return sock.getsockname()[0]
-
-
 def _route_source_is_public() -> bool:
     """本机默认出口地址本身就是公网 IPv4（电脑直接拨号拿到公网地址、机房主机等）。
     家庭路由器后面是 192.168 等私网地址，运营商 NAT 拨号是 100.64/10，代理 TUN 是 198.18/15，都不算。"""
@@ -192,44 +177,6 @@ def _route_source_is_public() -> bool:
         return ipaddress.ip_address(_route_source_ip("8.8.8.8")).is_global
     except (OSError, ValueError):
         return False
-
-
-def _fetch_public_ipv4() -> str | None:
-    """依次查询公网 IPv4 地址；严格拒绝 IPv6 和无效响应。"""
-    # 不走系统代理：urlopen 默认读取 Windows 系统代理，开着代理软件时查到的是代理出口 IP。
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=default_ssl_context()))
-    for url, user_agent in _PUBLIC_IP_SOURCES:
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": user_agent})
-            with opener.open(request, timeout=4) as response:
-                body = response.read(256).decode("ascii", errors="ignore")
-            for candidate in re.findall(r"(?<![\da-fA-F:])(?:\d{1,3}\.){3}\d{1,3}(?![\da-fA-F:])", body):
-                address = ipaddress.ip_address(candidate)
-                if address.version == 4:
-                    return str(address)
-        except (OSError, ValueError, urllib.error.URLError):
-            continue
-    return None
-
-
-def _tun_proxy_detected() -> bool:
-    """默认出口或查询域名解析落在 198.18.0.0/15 时，判定代理软件 TUN 模式接管了流量
-    （此时查到的公网 IP 可能是代理出口）。
-    """
-    try:
-        if ipaddress.ip_address(_route_source_ip("8.8.8.8")) in _PROXY_TUN_NETWORK:
-            return True
-    except (OSError, ValueError):
-        pass
-    for url, _user_agent in _PUBLIC_IP_SOURCES:
-        try:
-            infos = socket.getaddrinfo(urllib.parse.urlsplit(url).hostname, 443, socket.AF_INET)
-        except OSError:
-            continue
-        if any(ipaddress.ip_address(info[4][0]) in _PROXY_TUN_NETWORK for info in infos):
-            return True
-    return False
 
 
 # 世界目录 -> ((server.ini 修改时间, 大小), 是否主世界)。轮询每 150ms 要判断好几次主世界，文件没变就不重新解析

@@ -12,7 +12,7 @@ from dstools.features.netbridge import path_state
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
-from dstools.qt.tunnel.netbridge_log import fmt_ms
+from dstools.qt.tunnel.netbridge_log import fmt_ms, path_key
 from dstools.qt.widgets import Card
 
 
@@ -172,7 +172,7 @@ class RoomMembersView(Card):
             if down:
                 row.set_pill(t("netbridge.path_down"), "ERROR")
             else:
-                row.set_pill(t("netbridge.path_direct" if direct else "netbridge.path_relay"),
+                row.set_pill(t(path_key(player)),
                              "SUCCESS" if direct else "BANNER_TEXT")
             rtt = player["rtt"] if "rtt" in player else player.get("direct_rtt_ms" if direct else "relay_rtt_ms")
             row.rtt_label.setText(fmt_ms(rtt))

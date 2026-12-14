@@ -1059,6 +1059,7 @@ def test_nat_without_matching_sakura_tunnel_skips_nodes_request() -> None:
 def test_public_ipv4_prefers_cip_cc_plain_text() -> None:
     """公网 IP 查询绕过系统代理，并能解析 cip.cc 的纯文本格式。"""
     from dstools.qt.pages import local_service as local_page
+    from dstools.shared import public_ipv4
 
     calls = []
 
@@ -1083,11 +1084,11 @@ def test_public_ipv4_prefers_cip_cc_plain_text() -> None:
 
     def fake_build_opener(*handlers):
         # 必须显式禁用系统代理，否则开着代理软件时查到的是代理出口 IP。
-        proxy_handlers = [h for h in handlers if isinstance(h, local_page.urllib.request.ProxyHandler)]
+        proxy_handlers = [h for h in handlers if isinstance(h, public_ipv4.urllib.request.ProxyHandler)]
         assert len(proxy_handlers) == 1 and proxy_handlers[0].proxies == {}
         return FakeOpener()
 
-    with patch.object(local_page.urllib.request, "build_opener", fake_build_opener):
+    with patch.object(public_ipv4.urllib.request, "build_opener", fake_build_opener):
         assert local_page._fetch_public_ipv4() == "203.0.113.42"
 
     assert len(calls) == 1

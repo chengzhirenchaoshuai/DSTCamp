@@ -89,9 +89,19 @@ def path_tag(path) -> str:
     return TAG_DIRECT if path == path_state.DIRECT else TAG_RELAY
 
 
-def log_path_name(path) -> str:
-    """写进日志标记行的路径名（日志统一中文，与日志文件、日志包一致，不随界面语言变）。"""
-    return "IPv6 直连" if path == path_state.DIRECT else "中继"
+def path_key(status: dict) -> str:
+    """界面上路径名的文案键：引擎 _path_status() 快照（含好友行）里的 path 与 direct_v4。"""
+    if status.get("path") != path_state.DIRECT:
+        return "netbridge.path_relay"
+    return "netbridge.path_direct_v4" if status.get("direct_v4") else "netbridge.path_direct"
+
+
+def log_path_name(path, v4: bool = False) -> str:
+    """写进日志标记行的路径名（日志统一中文，与日志文件、日志包一致，不随界面语言变）。
+    v4：直连走的是房主公网 IPv4。"""
+    if path != path_state.DIRECT:
+        return "中继"
+    return "公网 IPv4 直连" if v4 else "IPv6 直连"
 
 
 def timestamp() -> str:

@@ -14,6 +14,10 @@ frpc 按 Token:隧道ID 启动，进程记在 _sakura（不用樱花页的 FrpcM
 仅 IPv6（不建隧道）的房间只起桥接、不起 frpc；房间码取自桥接状态里的本机地址和实际直连端口（room_code()），
 本机 IPv6 变了在日志和托盘提醒重新复制；好友的回码经 punch() 交给引擎打洞。没有中继，好友的直连中断、
 恢复都写进连接日志。
+
+隧道牵线的房间可另开「公网 IPv4 直连」（房主设置 public_v4）：桥接按直连端口另绑 IPv4 口，后台查到本机公网 IPv4
+（「设置 → 公网直连地址」填了就用它）后交给引擎告诉好友；之后每 _PUBLIC_V4_RECHECK 秒重查一次（家宽公网 IP 会变），
+改了公网直连地址也立即重查。查不到、开着代理 TUN 时不告诉好友，原因显示在房间设置里。
 """
 
 import threading
@@ -27,7 +31,7 @@ from dstools.features.cluster_config.config_manager import load_shard_config
 from dstools.features.frp_selfhost.client import FrpcManager, FrpcStatus
 from dstools.features.lolia import config as lolia_config
 from dstools.features.netbridge import host_setup, identity, path_state, protocol, reply_code
-from dstools.features.netbridge.engine import HostBridge, mask_ipv6
+from dstools.features.netbridge.engine import HostBridge, mask_ip, mask_ipv6
 from dstools.features.sakura.frpc import FrpcProcess as SakuraFrpcProcess, FrpcStatus as SakuraStatus
 from dstools.features.sakura.api import SakuraApiError
 from dstools.features.sakura.frpc_recovery import inspect_sakura_frpc
@@ -38,10 +42,14 @@ from dstools.qt.tunnel import frpc_tool
 from dstools.qt.tunnel.lan_mapping_guard import remote_failure_item
 from dstools.qt.tunnel.netbridge_log import (TAG_DETAIL, TAG_DOWN, TAG_RELAY, LogBuffer, fmt_bytes, log_path_name,
                                              path_tag, trying_notice_due, trying_text)
-from dstools.shared import app_settings, frpc_diagnosis, host_resolve
+from dstools.shared import app_settings, frpc_diagnosis, host_resolve, public_ipv4
 from dstools.shared.frpc_log import FrpcOutputLog
 
 _TICK_MS = 1000
+_PUBLIC_V4_RECHECK = 600      # 公网 IPv4 多久重查一次（秒）：家宽拨号的公网 IP 会变
+# 公网 IPv4 没告诉好友的原因（日志与日志包用，统一中文）
+_V4_REASON_LOG = {"resolve": "公网直连地址解析不出 IPv4", "unavailable": "查不到本机公网 IPv4",
+                  "proxy": "开着代理软件的 TUN 模式，查到的可能是代理出口", "checking": "查询中"}
 _FRPC_RETRY_SECONDS = 30      # 桥接 frpc 意外退出后多久自动重试（无人值守，不等用户处理）
 _LOG_SOURCE = "好友直连"
 # 某个好友这次连接走中继用掉的流量到这些值（字节）时提醒一次，之后每多 1 GB 再提醒（流量算在牵线隧道账号上）
@@ -77,6 +85,10 @@ class _Run:
         self.direct = False                      # 仅 IPv6（不建隧道）的房间
         self.addrs: tuple = ()                   # 仅 IPv6：上次快照里的本机地址与直连端口（房间码的内容），变了要提醒
         self.down: set[str] = set()              # 仅 IPv6：直连中断中的好友 ID
+        self.v4 = False                          # 开了公网 IPv4 直连
+        self.v4_ip: str | None = None            # 已告诉好友的公网 IPv4
+        self.v4_reason = ""                      # 没告诉好友的原因（public_ipv4.resolve_public_ipv4 的原因）；"checking" 查询中
+        self.v4_checked_at = 0.0                 # 上次查询时间（monotonic），0 表示还没查
 
 
 def _who(run: _Run, pid: str) -> str:
@@ -114,6 +126,7 @@ class NetbridgeHost(QObject):
             self._timer.start(_TICK_MS)
         ctx.cluster_config_saved.connect(self._on_config_saved)
         ctx.env_changed.connect(self._on_env_changed)
+        ctx.public_connect_host_changed.connect(self._on_public_host_changed)
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -138,7 +151,8 @@ class NetbridgeHost(QObject):
             return {"state": "error", "error": proc.error or "frpc", "server": run.server}
         if run.preparing or not run.snapshot:
             return {"state": "starting", "server": run.server}
-        return {"state": "running", **run.snapshot, "server": run.server}
+        # 公网 IPv4：v4 是否开启，v4_reason 为空且快照里有 public_v4 表示已告诉好友
+        return {"state": "running", **run.snapshot, "server": run.server, "v4": run.v4, "v4_reason": run.v4_reason}
 
     def room_code(self, cluster) -> str | None:
         """仅 IPv6 房间当前的房间码（本机地址与实际直连端口取自运行中的桥接）；还没绑上地址、没在运行时为 None。
@@ -249,6 +263,16 @@ class NetbridgeHost(QObject):
             text += f"，好友 {len(status.get('players', []))} 位（直连中断 {down}）"
         elif state == "running":
             text += f"，直连 {status.get('direct', 0)} · 中继 {status.get('relay', 0)}"
+            if status.get("v4"):
+                v4 = sum(1 for p in status.get("players", []) if p.get("direct_v4"))
+                reason = status.get("v4_reason")
+                if not status.get("v4_ready"):
+                    where = "端口未绑定"
+                elif reason:
+                    where = f"未告诉好友（{_V4_REASON_LOG.get(reason, reason)}）"
+                else:
+                    where = "已告诉好友"
+                text += f"，公网 IPv4 直连：{where}，走 IPv4 的好友 {v4} 位"
         elif state == "error":
             text += f"（{status.get('error', '')}）"
         return text
@@ -322,6 +346,42 @@ class NetbridgeHost(QObject):
             if cluster is not None and settings and settings["enabled"]:   # 存档已删除、换了 Klei 目录时跳过
                 self._start(cluster, settings)
         self._watch_server()
+        now = time.monotonic()
+        for run in self._runs.values():
+            if run.v4 and run.bridge is not None and run.v4_checked_at and now - run.v4_checked_at >= _PUBLIC_V4_RECHECK:
+                self._lookup_public_v4(run)
+
+    def _on_public_host_changed(self) -> None:
+        """（界面线程）改了「设置 → 公网直连地址」：开着公网 IPv4 直连的房间立即重查。"""
+        for run in self._runs.values():
+            if run.v4:
+                self._lookup_public_v4(run)
+
+    def _lookup_public_v4(self, run: _Run) -> None:
+        """后台查本机公网 IPv4，查到就交给引擎告诉好友；查不到、开着代理 TUN 时撤回并记下原因。"""
+        run.v4_checked_at = time.monotonic()
+        if not run.v4_reason:
+            run.v4_reason = "checking" if run.v4_ip is None else ""
+        custom = app_settings.get_public_connect_host()
+
+        def done(result) -> None:
+            ip, reason = result
+            if self._runs.get(str(run.cluster.path)) is not run or run.bridge is None:
+                return                          # 查询期间房间已关闭或重启
+            if (ip, reason) != (run.v4_ip, run.v4_reason):
+                if ip:
+                    self._note(run.cluster, f"公网 IPv4 直连：已把 {mask_ip(ip)}:{run.bridge.v4_port} 告诉好友"
+                                            f"（需要路由器把这个 UDP 端口转发到本机）")
+                else:
+                    self._note(run.cluster, f"公网 IPv4 直连：没有告诉好友（{_V4_REASON_LOG.get(reason, reason)}）")
+            run.v4_ip, run.v4_reason = ip, reason
+            run.bridge.set_public_v4(ip)
+            self.changed.emit(str(run.cluster.path))
+
+        def error(exc: Exception) -> None:
+            done((None, "unavailable"))
+
+        run_async(lambda: public_ipv4.resolve_public_ipv4(custom), done, error)
 
     def _watch_server(self) -> None:
         """专服状态：主世界加载完成=可以进游戏；有世界进程在跑=开服中；否则未开服。变了告诉引擎（随名单发给好友）。"""
@@ -364,6 +424,7 @@ class NetbridgeHost(QObject):
     def _mark_paths(self, run: _Run, snap: dict) -> None:
         players = snap.get("players") or []
         paths = {p["id"]: p.get("path") for p in players}
+        v4 = {p["id"] for p in players if p.get("direct_v4")}
         for player in players:
             if player.get("name"):
                 run.names[player["id"]] = player["name"]
@@ -371,12 +432,12 @@ class NetbridgeHost(QObject):
             old = run.paths.get(pid)
             who = _who(run, pid)
             if old is None:
-                self._mark(run.cluster, f"好友 {who} 已连上，当前连接：{log_path_name(path)}", path_tag(path))
+                self._mark(run.cluster, f"好友 {who} 已连上，当前连接：{log_path_name(path, pid in v4)}", path_tag(path))
                 self.notify.emit(t("netbridge.tray_friend_joined", who=run.names.get(pid) or pid,
                                    room=host_setup.room_name(run.cluster)))
             elif old != path:
                 switches = next((p.get("switches", 0) for p in players if p["id"] == pid), 0)
-                self._mark(run.cluster, f"好友 {who} 切换为：{log_path_name(path)}（第 {switches} 次切换）",
+                self._mark(run.cluster, f"好友 {who} 切换为：{log_path_name(path, pid in v4)}（第 {switches} 次切换）",
                            path_tag(path))
                 run.trying_steps.pop(pid, None)    # 每次回到中继重新计「仍在尝试」
         for pid in run.paths.keys() - paths.keys():
@@ -430,7 +491,9 @@ class NetbridgeHost(QObject):
     def _note_relay_progress(self, run: _Run, snap: dict, player: dict) -> None:
         """好友走中继时让日志看得出在干什么：只能走中继就写一次原因，否则隔一段时间提示仍在尝试直连。"""
         pid = player["id"]
-        if not snap.get("direct_ready"):
+        # 告诉了好友公网 IPv4 时，没有 IPv6 的一方仍会经 IPv4 尝试直连：不说「只能走中继」，改由「仍在尝试」提示
+        v4 = bool(snap.get("public_v4"))
+        if not snap.get("direct_ready") and not v4:
             if "*" not in run.relay_noted:
                 run.relay_noted.add("*")
                 self._mark(run.cluster, "本机没有可用的公网 IPv6，好友只能走中继（网络恢复后可点「重试直连」）",
@@ -438,10 +501,12 @@ class NetbridgeHost(QObject):
         elif not player.get("peer_ipv6"):
             if pid not in run.relay_noted:
                 run.relay_noted.add(pid)
-                self._mark(run.cluster, f"好友 {_who(run, pid)} 没有可用的公网 IPv6，只能走中继", TAG_RELAY)
+                self._mark(run.cluster, f"好友 {_who(run, pid)} 没有可用的公网 IPv6，正在经你的公网 IPv4 尝试直连；"
+                                        f"一直走中继多半是路由器端口转发没生效，或本机不是真公网 IP" if v4 else
+                           f"好友 {_who(run, pid)} 没有可用的公网 IPv6，只能走中继", TAG_RELAY)
         elif trying_notice_due(player.get("trying_s"), run.trying_steps.get(pid, 0)):
             run.trying_steps[pid] = run.trying_steps.get(pid, 0) + 1
-            self._mark(run.cluster, f"好友 {_who(run, pid)} 仍在尝试 IPv6 直连（已 {trying_text(player['trying_s'])}），暂走中继",
+            self._mark(run.cluster, f"好友 {_who(run, pid)} 仍在尝试{'' if v4 else ' IPv6 '}直连（已 {trying_text(player['trying_s'])}），暂走中继",
                        TAG_RELAY)
 
     def _fail(self, run: _Run, message: str) -> None:
@@ -452,14 +517,19 @@ class NetbridgeHost(QObject):
     def _make_bridge(self, run: _Run, settings: dict, relay_port: int | None) -> None:
         """建房主桥接并在后台线程跑起来；relay_port 为 None 是仅 IPv6。中继口被占用时抛 OSError。"""
         cluster, key = run.cluster, str(run.cluster.path)
+        # 公网 IPv4 直连口与 IPv6 直连口同号（不同协议族不冲突），房主只需记一个端口去路由器转发
+        run.v4 = relay_port is not None and bool(settings.get("public_v4"))
         run.bridge = HostBridge(bytes.fromhex(settings["key"]), relay_port,
                                 host_setup.world_ports(cluster), direct_port=settings["direct_port"],
                                 password=host_setup.server_password(cluster),
                                 room=host_setup.room_name(cluster), host_name=self.host_name()[0],
                                 log=self._log_func(cluster),
-                                on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)))
+                                on_status=lambda snap, k=key: post_to_ui(self._on_snapshot, (k, snap)),
+                                v4_port=settings["direct_port"] if run.v4 else None)
         run.thread = threading.Thread(target=run.bridge.run, name=f"netbridge-{cluster.path.name}", daemon=True)
         run.thread.start()
+        if run.v4:
+            self._lookup_public_v4(run)
 
     def _start(self, cluster, settings: dict) -> None:
         key = str(cluster.path)
@@ -583,8 +653,9 @@ class NetbridgeHost(QObject):
         if run is None:
             return
         changed = (run.snapshot.get("direct"), run.snapshot.get("relay"), len(run.snapshot.get("players", [])),
-                   run.snapshot.get("direct_ready")) != \
-                  (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])), snap.get("direct_ready"))
+                   run.snapshot.get("direct_ready"), run.snapshot.get("v4_ready")) != \
+                  (snap.get("direct"), snap.get("relay"), len(snap.get("players", [])), snap.get("direct_ready"),
+                   snap.get("v4_ready"))
         run.snapshot = snap
         self._mark_paths(run, snap)
         if run.direct:
