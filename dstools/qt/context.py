@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from dstools.features.frp_selfhost.lobby_status import PlayerRouteLog
 from dstools.features.local_service.dedicated_server import ServerManager, ServerStatus
 from dstools.features.local_service.steam_backend import SteamBackend, get_backend
 from dstools.features.mod.catalog import ModCatalogStore
@@ -35,6 +36,8 @@ class AppContext(QObject):
         self.env = discover_environment(klei_path)
         # 本进程启动的专服子进程集合，本地服务器页和备份恢复等跨页检查共用这一个
         self.manager = ServerManager()
+        # 本次开服各玩家的进服方式：本地服务器页转交专服日志，内网穿透页的大厅加速子页读取
+        self.player_routes = PlayerRouteLog()
         # 跨页钩子：由对应页面迁移后接管，默认值等价于"没有这个功能在占用"
         self.mapping_owner = lambda cluster, shard: None   # 端口是否被映射接管："sakura"/"lolia"/"selfhost"/None
         self.mapped_server_port = lambda cluster, shard: None  # 映射要求的 server_port（远程端口），本地不知道时为 None

@@ -28,6 +28,8 @@ from dstools.features.frp_selfhost.lobby_accel import (
     uses_selfhost_mapping,
 )
 from dstools.features.frp_selfhost.lobby_diagnostics import ConnectionKind, DiagnosticRoute, LobbyDiagnosticSession
+from dstools.features.frp_selfhost.lobby_status import TunnelHealth, TunnelTrafficMeter, tunnel_health
+from dstools.features.frp_selfhost.mihomo_api import fetch_connections
 from dstools.features.frp_selfhost.mihomo import MihomoError, sha256_file
 from dstools.features.frp_selfhost.wireguard import DEFAULT_WIREGUARD_PORT, ensure_client_keypair
 from dstools.features.local_service.shard_helpers import RUNNING_LIKE
@@ -63,6 +65,18 @@ def _format_ports(ports: list[tuple[int, str]]) -> str:
 
 def _frpc_exe_path():
     return frpc_tool.frpc_exe_path()
+
+
+_TRAFFIC_POLL_S = 3.0      # 读 Mihomo 活动连接的间隔
+_PLAYER_ROUTES_SHOWN = 8   # 进服路线最多列出几人
+
+
+def _format_bytes(size: int) -> str:
+    if size >= 1024 ** 3:
+        return f"{size / 1024 ** 3:.2f} GB"
+    if size >= 1024 ** 2:
+        return f"{size / 1024 ** 2:.1f} MB"
+    return f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"
 
 
 def _muted(text: str = "") -> QLabel:
@@ -430,6 +444,12 @@ class SelfHostPanel(QWidget):
         self.frpc = FrpcManager()
         self.lobby_accel = LobbyAccelCoordinator()
         self._lobby_accel_busy = False
+        # 经 VPS 流量：运行中每隔几秒在后台读一次 Mihomo 本地接口；Mihomo 重启（控制端口变了）就重新累计
+        self._traffic_meter = TunnelTrafficMeter()
+        self._traffic_port: int | None = None
+        self._traffic_polling = False
+        self._traffic_polled_at = 0.0
+        self._traffic_error = ""
         self._wireguard_deploying = False
         self._diagnostic_busy = False
         self._current_cluster = None
@@ -615,6 +635,17 @@ class SelfHostPanel(QWidget):
         info_grid.addWidget(QLabel(t("selfhost.lobby_wireguard_label")), 1, 0)
         self._wireguard_summary_label = _muted(t("selfhost.lobby_wireguard_not_deployed"))
         info_grid.addWidget(self._wireguard_summary_label, 1, 1)
+        info_grid.addWidget(QLabel(t("selfhost.lobby_traffic_label")), 2, 0)
+        self._traffic_label = _muted(t("selfhost.lobby_traffic_not_running"))
+        self._traffic_label.setWordWrap(True)
+        info_grid.addWidget(self._traffic_label, 2, 1)
+        players_title = QLabel(t("selfhost.lobby_players_label"))
+        players_title.setToolTip(t("selfhost.lobby_players_hint"))
+        info_grid.addWidget(players_title, 3, 0, Qt.AlignmentFlag.AlignTop)
+        self._players_label = _muted(t("selfhost.lobby_players_empty"))
+        self._players_label.setWordWrap(True)
+        self._players_label.setToolTip(t("selfhost.lobby_players_hint"))
+        info_grid.addWidget(self._players_label, 3, 1)
         info_grid.setColumnStretch(1, 1)
         layout.addLayout(info_grid)
         route = _muted(t("selfhost.lobby_route_summary"))
@@ -1520,7 +1551,39 @@ class SelfHostPanel(QWidget):
         run_async(work, done, lambda _exc: done(None))
 
     def poll_lobby_accel(self) -> None:
+        self._poll_tunnel_traffic()
         self._refresh_lobby_row()
+
+    def _poll_tunnel_traffic(self) -> None:
+        """加速运行中时，节流在后台读 Mihomo 的活动连接，累计专服经 DST-WG 的流量。"""
+        mihomo = self.lobby_accel.mihomo
+        if not self.lobby_accel.is_healthy() or not mihomo.controller_port:
+            return
+        port, secret = mihomo.controller_port, mihomo.controller_secret
+        if port != self._traffic_port:
+            self._traffic_meter.reset()
+            self._traffic_port = port
+            self._traffic_error = ""
+        now = time.monotonic()
+        if self._traffic_polling or now - self._traffic_polled_at < _TRAFFIC_POLL_S:
+            return
+        self._traffic_polling = True
+        self._traffic_polled_at = now
+
+        def done(connections) -> None:
+            self._traffic_polling = False
+            if port == self._traffic_port:
+                self._traffic_meter.feed(connections)
+                self._traffic_error = ""
+            self._refresh_lobby_row()
+
+        def failed(exc) -> None:
+            self._traffic_polling = False
+            if port == self._traffic_port:
+                self._traffic_error = str(exc)
+            self._refresh_lobby_row()
+
+        run_async(lambda: fetch_connections(port, secret), done, failed)
 
     def _on_lobby_accel_toggle(self, checked: bool) -> None:
         if self.ctx.manager.running():
@@ -1573,8 +1636,48 @@ class SelfHostPanel(QWidget):
         else:
             _set_colored_text(self._wireguard_summary_label, t("selfhost.lobby_wireguard_not_deployed"),
                               theme.hex("TEXT_MUTED"))
+        self._refresh_traffic_label(wireguard)
+        self._refresh_players_label()
         if self._lobby_dialog is not None:
             self._lobby_dialog.refresh()
+
+    def _refresh_traffic_label(self, wireguard) -> None:
+        color = theme.hex("TEXT_MUTED")
+        if not self.lobby_accel.is_healthy():
+            text = t("selfhost.lobby_traffic_not_running")
+        elif self._traffic_error:
+            text, color = t("selfhost.lobby_traffic_error", detail=self._traffic_error), theme.hex("ERROR")
+        else:
+            traffic = self._traffic_meter.snapshot()
+            health = tunnel_health(traffic, bool(self.ctx.manager.running()))
+            if health == TunnelHealth.IDLE:
+                text = t("selfhost.lobby_traffic_idle")
+            elif health == TunnelHealth.NO_TRAFFIC:
+                text = t("selfhost.lobby_traffic_none")
+            elif health == TunnelHealth.NO_REPLY:
+                port = wireguard["port"] if wireguard else DEFAULT_WIREGUARD_PORT
+                text = t("selfhost.lobby_traffic_no_reply", up=_format_bytes(traffic.upload), port=port)
+                color = theme.hex("ERROR")
+            else:
+                text = t("selfhost.lobby_traffic_flowing", up=_format_bytes(traffic.upload),
+                         down=_format_bytes(traffic.download), game=_format_bytes(traffic.game_bytes))
+                color = theme.hex("SUCCESS")
+        _set_colored_text(self._traffic_label, text, color)
+
+    def _refresh_players_label(self) -> None:
+        cluster = self._current_cluster
+        routes = self.ctx.player_routes.routes(cluster.path if cluster is not None else None)
+        if not routes:
+            _set_colored_text(self._players_label, t("selfhost.lobby_players_empty"), theme.hex("TEXT_MUTED"))
+            return
+        lines = []
+        for route in routes[:_PLAYER_ROUTES_SHOWN]:
+            kind = (t("selfhost.lobby_route_kind_loopback") if route.kind == ConnectionKind.LOOPBACK
+                    else t(f"selfhost.lobby_diag_kind_{route.kind.value}"))
+            lines.append(t("selfhost.lobby_diag_player_line", player=route.player, kind=kind))
+        if len(routes) > _PLAYER_ROUTES_SHOWN:
+            lines.append(t("selfhost.lobby_players_more", count=len(routes) - _PLAYER_ROUTES_SHOWN))
+        _set_colored_text(self._players_label, "\n".join(lines), theme.hex("TEXT"))
 
     def _open_lobby_settings(self) -> None:
         if self._lobby_dialog is not None:

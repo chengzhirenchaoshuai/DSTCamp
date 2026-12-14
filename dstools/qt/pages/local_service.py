@@ -3033,6 +3033,11 @@ class LocalServicePage(Page):
 
         run_async(lambda: _analyze_sounds(key[0], ids, content_root, mods_root, install_dir), done, lambda _exc: None)
 
+    def _on_console_lines(self, proc, lines) -> None:
+        """控制台新到的输出行：交给自动重启查在线人数，并记录玩家进服方式（大厅加速子页显示）。"""
+        self._auto_restart.feed_lines(proc, lines)
+        self.ctx.player_routes.feed(proc.cluster_path, proc.shard_name, proc, lines, is_master=proc.is_master)
+
     def _on_sounds_read(self, proc, mods) -> None:
         """主世界就绪后读到了各 Mod 登记的音效：按启动时的指纹记下来。加载失败的 Mod 清单不完整，不记。"""
         failed = {sound_registry.plain_id(mod_id) for mod_id in proc.mods_failed}
@@ -3586,7 +3591,7 @@ class LocalServicePage(Page):
                                 unregistered_mods=self._unregistered_failed_mods,
                                 on_fix_unregistered=self._fix_unregistered_mods,
                                 on_sounds_read=self._on_sounds_read,
-                                on_lines=self._auto_restart.feed_lines)
+                                on_lines=self._on_console_lines)
             self._console_panes[key] = pane
             if str(cluster.path) == (str(self.get_cluster().path) if self.get_cluster() else None):
                 self._add_console_tab(pane, shard.name)
