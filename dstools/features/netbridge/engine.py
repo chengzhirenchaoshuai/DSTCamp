@@ -16,6 +16,11 @@ IPv4 直连口（0.0.0.0:<端口>），ACK 之后经中继发 ADDR4 告诉玩家
 房主收到认证通过的包就按来包地址回（玩家在 NAT 后面，地址端口事先不知道），不用打洞。与 IPv6 共用同一条直连
 路径和全部切换规则，IPv6 优先；仅 IPv6 房间（没有中继）不做。
 
+新来源先验证（房主侧）：HMAC 只证明包是有房间密钥的人做的，不防重放，也不防伪造源地址。房主从没验证过的地址
+收到某玩家的包时（公网 IPv4 口的任何新来源；仅 IPv6 房间里在线玩家从新地址发来的 JOIN），先不采用这个地址，
+往它发一个带随机数的 PING（挑战），对方用房间密钥原样回 PONG 才认。重放旧包的人做不出新随机数的 PONG，
+伪造源地址的人收不到挑战。玩家本来就会回 PING，旧版玩家也兼容；代价是第一次连上多一个往返。
+
 run() 阻塞运行直到 stop()，由调用方放进后台线程；日志与状态回调都在引擎线程里调用，界面要经
 post_to_ui 转到界面线程。日志用英文、IPv6 打码（日志包会被用户发到群里）。
 """
@@ -43,6 +48,9 @@ DIRECT_PORT_TRIES = 20          # 直连端口被占用时往后试几个（端�
 DIRECT_ONLY_DROP = 60.0         # 仅 IPv6：房主多久收不到玩家的包才把它移出（短时中断等它自己恢复）
 DIRECT_ONLY_REJOIN = 15.0       # 仅 IPv6：玩家多久收不到房主的包就重新 JOIN（房主可能重启过、已不认识它）
 PUNCH_TIMEOUT = 600.0           # 仅 IPv6：房主按回码往玩家打洞，多久没连上就放弃
+CHALLENGE_INTERVAL = 0.5        # 新来源验证：挑战多久重发一次
+CHALLENGE_TTL = 5.0             # 新来源验证：多久没回应就作废（对方再发包会重新挑战）
+MAX_CHALLENGES = 32             # 同时在验证的来源上限：伪造大量源地址时房主不跟着往外发一大片
 _SELECT_TIMEOUT = 0.1
 
 
@@ -320,6 +328,9 @@ class HostBridge(_BridgeBase):
         self.players: dict[int, ps.Link] = {}
         self.sessions: dict[tuple, list] = {}       # (玩家ID, 世界端口, 客户端端口) -> [套接字, 最后活动]
         self._session_key: dict[socket.socket, tuple] = {}
+        # 新来源验证：(玩家ID, (地址, 端口)) -> [挑战载荷, 上次发出, 开始时间, 通过后调用 f(now)]
+        self._challenges: dict[tuple, list] = {}
+        self._v4_src: dict[int, tuple] = {}         # 玩家 ID -> 已验证的公网 IPv4 来源 (地址, 端口)
 
     def _who(self, pid: int) -> str:
         return f"player {pid:08x}"
@@ -475,9 +486,56 @@ class HostBridge(_BridgeBase):
     def _links(self) -> list:
         return list(self.players.values())
 
+    def _challenge(self, pid: int, src: tuple, now: float, on_ok) -> None:
+        """没验证过的来源：往它发带随机数的 PING，等它回同样载荷的 PONG（见 _check_challenge）。
+        同一来源按 CHALLENGE_INTERVAL 重发同一个挑战；on_ok 用最新一次的（如最新的 JOIN 内容）。"""
+        key = (pid, src)
+        entry = self._challenges.get(key)
+        if entry is None:
+            if len(self._challenges) >= MAX_CHALLENGES:
+                return
+            body = p.encode_ping(p.PATH_DIRECT, time.perf_counter()) + secrets.token_bytes(8)
+            entry = self._challenges[key] = [body, 0.0, now, on_ok]
+            self.log(f"{self._who(pid)} new source {mask_ip(src[0])}, verifying")
+        entry[3] = on_ok
+        if now - entry[1] < CHALLENGE_INTERVAL:
+            return
+        entry[1] = now
+        v6 = ":" in src[0]
+        sock = self.direct_sock if v6 else self.direct_sock4
+        if sock is None:
+            return
+        try:
+            sock.sendto(p.seal(self.key, p.PING, pid, entry[0]), (src[0], src[1], 0, 0) if v6 else src)
+        except OSError:
+            pass
+
+    def _check_challenge(self, pkt: p.Packet, src: tuple, now: float) -> bool:
+        """是对某个挑战的正确回应：调用通过后的处理，返回 True（这个包不再按普通 PONG 处理）。"""
+        if pkt.ptype != p.PONG:
+            return False
+        entry = self._challenges.get((pkt.player_id, src))
+        if entry is None or pkt.body != entry[0]:
+            return False
+        del self._challenges[(pkt.player_id, src)]
+        self.log(f"{self._who(pkt.player_id)} source {mask_ip(src[0])} verified")
+        entry[3](now)
+        return True
+
+    def _v4_verified(self, pid: int, src: tuple, now: float) -> None:
+        """公网 IPv4 来源验证通过：以后收这个来源的包；IPv6 直连没在用时回包也改发这里。"""
+        link = self.players.get(pid)
+        if link is None:
+            return
+        self._v4_src[pid] = src
+        d = link.direct
+        if d.addr is None or _is_v4(d.addr) or not d.usable(now):
+            d.addr = src
+
     def _drop(self, pid: int, why: str) -> None:
         link = self.players.pop(pid, None)
         self.names.pop(pid, None)
+        self._v4_src.pop(pid, None)
         if link:
             self.log(f"{self._who(pid)} gone ({why})")
         for key in [k for k in self.sessions if k[0] == pid]:
@@ -572,9 +630,17 @@ class HostBridge(_BridgeBase):
             except ValueError:
                 continue
             now = time.monotonic()
+            if self._check_challenge(pkt, (ip, addr[1]), now):
+                continue
             if self.direct_only:
                 if pkt.ptype == p.JOIN:            # 仅 IPv6：JOIN 直接从直连进来（已过 HMAC 认证）
-                    self._on_join(pkt, (ip, addr[1]), now, len(data), via_direct=True)
+                    src = (ip, addr[1])
+                    if link is not None and link.direct.addr is not None and tuple(link.direct.addr[:2]) != src:
+                        # 在线玩家从新地址 JOIN（换了网，或别人重放它的旧 JOIN）：验证通过才改它的直连地址
+                        self._challenge(pkt.player_id, src, now, lambda t, k=pkt, a=src, n=len(data):
+                                        self._on_join(k, a, t, n, via_direct=True))
+                        continue
+                    self._on_join(pkt, src, now, len(data), via_direct=True)
                     continue
                 if link is None:
                     # 认证通过但不认识（房主刚重启、已超时移出）：回 BYE 让它立即重新 JOIN；
@@ -591,7 +657,7 @@ class HostBridge(_BridgeBase):
 
     def _on_direct4(self) -> None:
         """公网 IPv4 直连口：玩家在 NAT 后面，来包地址事先不知道，只认已经经中继 JOIN 过的玩家 ID（HMAC 已认证），
-        回包发往实际来包地址。IPv6 直连在用时不改回包地址（IPv6 优先），IPv4 的包照收。"""
+        且来源要先通过验证（_challenge），之后回包发往这个来源。IPv6 直连在用时不改回包地址（IPv6 优先），IPv4 的包照收。"""
         while True:
             try:
                 data, addr = self.direct_sock4.recvfrom(65535)
@@ -607,10 +673,14 @@ class HostBridge(_BridgeBase):
                 continue                           # JOIN 只走中继；不认识的等它经中继重新 JOIN
             now = time.monotonic()
             src = (addr[0], addr[1])
+            if self._check_challenge(pkt, src, now):
+                continue
+            if self._v4_src.get(pkt.player_id) != src:
+                # 没验证过的来源（第一次连上、玩家 NAT 换了映射，或别人重放的旧包）：先挑战，期间不收它的包
+                self._challenge(pkt.player_id, src, now, lambda t, i=pkt.player_id, a=src: self._v4_verified(i, a, t))
+                continue
             d = link.direct
             if d.addr is None or _is_v4(d.addr) or not d.usable(now):
-                if d.addr != src and _is_v4(d.addr):
-                    self.log(f"{self._who(pkt.player_id)} IPv4 source changed")
                 d.addr = src
             link.on_rx(d, now, len(data))
             self._dispatch(link, d, pkt, now, lambda t, b, l=link, i=pkt.player_id, a=src:
@@ -695,6 +765,7 @@ class HostBridge(_BridgeBase):
             self.log(f"public IPv4 -> {mask_ip(self.public_v4) if self.public_v4 else 'none'}")
             resend = True
             if withdraw:                           # 玩家收到撤回就关掉 IPv4 套接字：正走 IPv4 直连的立即退回中继
+                self._v4_src.clear()
                 for link in self.players.values():
                     if _is_v4(link.direct.addr):
                         link.reset_direct(now, "public IPv4 withdrawn")
@@ -716,6 +787,8 @@ class HostBridge(_BridgeBase):
             self._keepalive(link, self.relay_sock, pid, now)
         if self.punching or self._pending_punches:
             self._tick_punches(now)
+        for key in [k for k, e in self._challenges.items() if now - e[2] > CHALLENGE_TTL]:
+            del self._challenges[key]
         if self.players:
             self._send_roster(now)
         for key, (sock, last) in list(self.sessions.items()):

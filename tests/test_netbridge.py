@@ -358,6 +358,22 @@ def test_follow_peer_switch_and_ignore_late_relay_packets():
     assert link.current == ps.RELAY and link.direct.degraded
 
 
+def _replay_from_elsewhere(lb, family, host_addr, ptype, body):
+    """假扮重放者：从另一个地址发一个认证正确的旧包。房主只能回它挑战（PING），不能采用这个地址、不回别的。"""
+    link = next(iter(lb.host.players.values()))
+    real = link.direct.addr
+    fake = socket.socket(family, socket.SOCK_DGRAM)
+    fake.bind((host_addr[0], 0))
+    fake.settimeout(2)
+    try:
+        fake.sendto(p.seal(bytes(16), ptype, lb.player.player_id, body), host_addr)
+        pkt = p.open_packet(bytes(16), fake.recvfrom(2048)[0])
+        assert pkt and pkt.ptype == p.PING          # 挑战：重放者做不出带新随机数的 PONG
+        assert link.direct.addr == real and all(lb.echo_ok(f"k{i}".encode()) for i in range(5))
+    finally:
+        fake.close()
+
+
 def _free_udp_port(ip="127.0.0.1"):
     with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind((ip, 0))
@@ -468,7 +484,8 @@ def test_engine_relay_join_upgrades_to_direct_and_bye_drops_player():
 
 def test_engine_direct_only_room_without_relay():
     """仅 IPv6（不建隧道）：玩家凭房间码里的房主地址直接 JOIN，ACK、名单、游戏包都走直连；
-    房主按回码往玩家地址打洞（发 HELLO）；移出玩家的 KICK 也经直连送达。"""
+    房主按回码往玩家地址打洞（发 HELLO）；移出玩家的 KICK 也经直连送达。
+    别人从另一个地址重放这个玩家的旧 JOIN：房主只回挑战，不改玩家的直连地址。"""
     lb = _Loopback(["::1"], direct_only=True)
     try:
         assert lb.host.relay_sock is None and lb.player.relay_sock is None
@@ -491,6 +508,9 @@ def test_engine_direct_only_room_without_relay():
         finally:
             target.close()
 
+        # 别人重放这个玩家的旧 JOIN：房主先挑战新地址，不把玩家的直连地址改过去
+        _replay_from_elsewhere(lb, socket.AF_INET6, ("::1", lb.host.direct_port, 0, 0), p.JOIN,
+                               p.encode_join(bytes(16), ["::1"], 1, "小明"))
         lb.host.kick(f"{lb.player.player_id:08x}")
         assert lb.wait(lambda: lb.player.kicked == p.KICK_REMOVED, 3)
     finally:
@@ -587,7 +607,8 @@ def test_engine_manual_retry_redetects_address_immediately():
 
 def test_engine_upgrades_to_direct_via_host_public_ipv4():
     """玩家没有 IPv6：房主经中继告诉它公网 IPv4 后，玩家主动连过去升级为直连（房主按来包地址回）；
-    房主撤回公网 IPv4 后退回中继，游戏包照常送达。ADDR4 格式不对的一律不认。"""
+    房主撤回公网 IPv4 后退回中继，游戏包照常送达。ADDR4 格式不对的一律不认。
+    别人从另一个地址重放这个玩家的包：房主只回挑战，不改回包地址。"""
     assert p.decode_addr4(p.encode_addr4("1.2.3.4", 11010)) == ("1.2.3.4", 11010)
     assert p.decode_addr4(b"") == ("", 0)
     assert p.decode_addr4(b"") is None and p.decode_addr4(p.encode_addr4("0.0.0.0", 1)) is None
@@ -599,6 +620,8 @@ def test_engine_upgrades_to_direct_via_host_public_ipv4():
         assert lb.player.status()["direct_v4"] and not lb.player.status()["direct_ready"]
         host = lb.host.status()
         assert host["v4_ready"] and host["public_v4"] == "127.0.0.1" and host["players"][0]["direct_v4"]
+        _replay_from_elsewhere(lb, socket.AF_INET, ("127.0.0.1", lb.v4_port), p.PING,
+                               p.encode_ping(p.PATH_DIRECT, 0.0))
         lb.host.set_public_v4(None)
         assert lb.wait(lambda: lb.player.link.v4_peer is None and lb.player.link.current == ps.RELAY, 8)
         assert all(lb.echo_ok(f"r{i}".encode()) for i in range(5))
