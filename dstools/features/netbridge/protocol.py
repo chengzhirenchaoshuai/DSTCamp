@@ -24,6 +24,9 @@
   为了不超过中继 UDP 包大小，成员最多 MAX_ROSTER 个、名字按 ROSTER_NAME_BYTES 截断，多出的只报人数。
   还带当前服务器密码的指纹（password_fingerprint，不含密码本身）：改密码后补发的 ACK 丢了时，玩家对比自己
   手上密码的指纹发现不一致，重发 JOIN 拿最新的 ACK。旧版玩家忽略这个字段，没有这个字段（旧版房主）就不比对。
+- ADDR4（房主→玩家，走中继，紧跟 ACK 发）：房主公网 IPv4(4) | 端口(2)；空载荷表示撤回。房主有公网 IPv4 并转发了
+  端口时，玩家据此主动连过去（作为又一个直连候选，不用打洞）。单独成一个类型而不是加进 ACK：旧版玩家解析 ACK
+  要求长度恰好吻合，多出字段会整包丢弃；不认识的类型则直接忽略，新旧版本互不影响。
 """
 
 import hashlib
@@ -40,9 +43,9 @@ _NONCE_SIZE = 8
 MAX_TEXT_BYTES = 64                     # 名字、房间名最多这么多 UTF-8 字节（超出按字符边界截断）
 _LABEL_PASSWORD, _LABEL_NAME, _LABEL_ROOM, _LABEL_HOST = b"DST-pw", b"DST-nm", b"DST-rm", b"DST-hs"
 
-JOIN, ACK, HELLO, PING, PONG, DATA, BYE, ROSTER, KICK = range(1, 10)
+JOIN, ACK, HELLO, PING, PONG, DATA, BYE, ROSTER, KICK, ADDR4 = range(1, 11)
 TYPE_NAMES = {JOIN: "JOIN", ACK: "ACK", HELLO: "HELLO", PING: "PING", PONG: "PONG", DATA: "DATA", BYE: "BYE",
-              ROSTER: "ROSTER", KICK: "KICK"}
+              ROSTER: "ROSTER", KICK: "KICK", ADDR4: "ADDR4"}
 # KICK 的原因：被房主移出房间 / 房主重新生成了房间码（旧码作废）
 KICK_REMOVED, KICK_RESET = 1, 2
 MAX_ROSTER = 16                         # 名单里最多列出的成员数（再多只报总人数）
@@ -63,6 +66,7 @@ MAX_ADDRS = 8                           # 一个包里最多带的 IPv6 地址�
 
 _PING = struct.Struct("!Bd")
 _PORT = struct.Struct("!H")
+_ADDR4 = struct.Struct("!4sH")
 
 
 @dataclass(frozen=True)
@@ -259,6 +263,26 @@ def decode_kick(body: bytes) -> int | None:
     if len(body) != 1:
         return None
     return body[0] if body[0] in (KICK_REMOVED, KICK_RESET) else KICK_REMOVED
+
+
+def encode_addr4(ip: str | None, port: int = 0) -> bytes:
+    """ADDR4：房主公网 IPv4 与端口；ip 为空表示撤回（房主关掉了公网 IPv4 直连）。"""
+    if not ip:
+        return b""
+    return _ADDR4.pack(ipaddress.IPv4Address(ip).packed, port)
+
+
+def decode_addr4(body: bytes) -> tuple[str, int] | None:
+    """返回 (IPv4, 端口)；撤回返回 ("", 0)；格式不对、地址或端口不可用返回 None。"""
+    if not body:
+        return "", 0
+    if len(body) != _ADDR4.size:
+        return None
+    raw, port = _ADDR4.unpack(body)
+    ip = ipaddress.IPv4Address(raw)
+    if port == 0 or ip.is_unspecified or ip.is_multicast or ip == ipaddress.IPv4Address("255.255.255.255"):
+        return None
+    return str(ip), port
 
 
 def encode_ping(path: int, timestamp: float) -> bytes:

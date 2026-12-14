@@ -14,6 +14,8 @@
   对方改走直连后 1.5 秒内中继上迟到的包不算。
 - 任一方地址变了：清空直连状态（保留退避记录），先走中继，重新打洞。
 - 走中继期间一直在打洞（HELLO 每 0.5 秒），打通并稳定后自动切回；手动重试（retry_direct）额外清掉退避记录。
+- 房主公网 IPv4（v4_peer）是直连的另一个候选：与 IPv6 共用同一条直连路径和全部判定规则，只是对端地址的族不同
+  （IPv4 地址是二元组，IPv6 是四元组）；哪个先通就用哪个，IPv6 优先。
 - 没有中继（仅 IPv6，has_relay=False）：首选路径始终是直连、不切换，没有退避；直连断了只是暂时收发不通，
   两端继续 HELLO/PING，地址没变就能自己恢复。直连通不通看 direct.usable / round_trip_ok。
 """
@@ -119,6 +121,7 @@ class Link:
         self.relay = Path(RELAY_TIMEOUT)
         self.candidates = ()          # 对端报告的 IPv6（直连只接受来自这些地址的包）
         self.peer_port = 0
+        self.v4_peer = None           # 玩家视角：房主公网 IPv4 的 (地址, 端口)，主动连过去；房主视角不用
         self.current = RELAY if has_relay else DIRECT
         self.switched_at = 0.0
         self.switches = 0
@@ -174,7 +177,7 @@ class Link:
             elif now - d.probe_at > max(PROBE_WAIT_MIN, 3 * (d.avg_rtt() or 0) / 1000):
                 self._degrade(now, f"{d.tx_since_rx} pkts sent, nothing back for {quiet:.1f}s")
         self.choose(now)
-        if self.current == RELAY and self.candidates:
+        if self.current == RELAY and (self.candidates or self.v4_peer):
             if self.trying_since is None:
                 self.trying_since = now
         else:
@@ -200,7 +203,7 @@ class Link:
 
     def hello_due(self, now: float) -> bool:
         d = self.direct
-        return bool(self.candidates) and not d.usable(now) and now - d.last_tx >= HELLO_INTERVAL
+        return bool(self.candidates or self.v4_peer) and not d.usable(now) and now - d.last_tx >= HELLO_INTERVAL
 
     def relay_ping_due(self, now: float) -> bool:
         return self.relay.addr is not None and now - self.relay.last_ping >= PING_INTERVAL
@@ -213,6 +216,17 @@ class Link:
         had = bool(self.candidates) or self.peer_port
         self.candidates, self.peer_port = addrs, port
         if had:
+            self.reset_direct(now, why)
+        return True
+
+    def set_v4_peer(self, peer, now: float, why: str) -> bool:
+        """更新房主公网 IPv4 候选（None 表示撤回）。正在用旧的 IPv4 直连时清空直连状态。返回是否变化。"""
+        peer = tuple(peer) if peer else None
+        if peer == self.v4_peer:
+            return False
+        old, self.v4_peer = self.v4_peer, peer
+        addr = self.direct.addr
+        if old and addr is not None and len(addr) == 2:
             self.reset_direct(now, why)
         return True
 

@@ -367,7 +367,7 @@ def _free_udp_port(ip="127.0.0.1"):
 class _Loopback:
     """本机回环：回显服务假扮专服（127.0.0.1），玩家监听 127.0.0.2 同号端口，双方直连口都用 ::1。"""
 
-    def __init__(self, player_addrs, resolve=None, direct_only=False):
+    def __init__(self, player_addrs, resolve=None, direct_only=False, v4=False):
         self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY
         eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY = 0.2, 0.5, 0.3
         self.world = _free_udp_port()
@@ -378,8 +378,11 @@ class _Loopback:
         threading.Thread(target=self._echo_loop, daemon=True).start()
         key, relay_port = bytes(16), None if direct_only else _free_udp_port()
         host_port = _free_udp_port("::1") if direct_only else _free_udp_port()
+        # v4：房主另开公网 IPv4 直连口（本机回环假扮公网地址）
+        self.v4_port = _free_udp_port() if v4 else None
+        v4_args = dict(v4_port=self.v4_port, public_v4="127.0.0.1", bind4="127.0.0.1") if v4 else {}
         self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=host_port, bind="::1",
-                                   password="pw1", room="世界", host_name="房主")
+                                   password="pw1", room="世界", host_name="房主", **v4_args)
         # 仅 IPv6：玩家只知道房间码里的房主地址和直连端口（不经中继）
         extra = dict(host_addrs=["::1"], host_port=host_port) if direct_only else {}
         self.player = eng.PlayerBridge(key, "" if direct_only else "127.0.0.1", relay_port or 0, listen_ip="127.0.0.2",
@@ -578,6 +581,27 @@ def test_engine_manual_retry_redetects_address_immediately():
         lb.player.request_direct_retry()
         assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
         assert lb.player.status()["trying_s"] is None
+    finally:
+        lb.close()
+
+
+def test_engine_upgrades_to_direct_via_host_public_ipv4():
+    """玩家没有 IPv6：房主经中继告诉它公网 IPv4 后，玩家主动连过去升级为直连（房主按来包地址回）；
+    房主撤回公网 IPv4 后退回中继，游戏包照常送达。ADDR4 格式不对的一律不认。"""
+    assert p.decode_addr4(p.encode_addr4("1.2.3.4", 11010)) == ("1.2.3.4", 11010)
+    assert p.decode_addr4(b"") == ("", 0)
+    assert p.decode_addr4(b"") is None and p.decode_addr4(p.encode_addr4("0.0.0.0", 1)) is None
+    lb = _Loopback([], v4=True)
+    try:
+        assert lb.wait(lambda: lb.player.link.v4_peer == ("127.0.0.1", lb.v4_port), 5)
+        assert lb.wait(lambda: lb.player.link.current == ps.DIRECT, 6)
+        assert all(lb.echo_ok(f"v{i}".encode()) for i in range(5))
+        assert lb.player.status()["direct_v4"] and not lb.player.status()["direct_ready"]
+        host = lb.host.status()
+        assert host["v4_ready"] and host["public_v4"] == "127.0.0.1" and host["players"][0]["direct_v4"]
+        lb.host.set_public_v4(None)
+        assert lb.wait(lambda: lb.player.link.v4_peer is None and lb.player.link.current == ps.RELAY, 8)
+        assert all(lb.echo_ok(f"r{i}".encode()) for i in range(5))
     finally:
         lb.close()
 
