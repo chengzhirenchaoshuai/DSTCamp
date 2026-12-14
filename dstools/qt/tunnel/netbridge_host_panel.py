@@ -19,7 +19,8 @@
 - 仅 IPv6（不建隧道）：下拉框最后一项，只要本机有稳定的公网 IPv6 就能开。房间码取自运行中的桥接（本机地址和
   实际直连端口），不缓存；开着房时标题行多一个「粘贴好友回码」（好友连不进来时发来的 DSR- 码，房主粘贴后主动
   打洞）。从隧道换成仅 IPv6 时删掉原来的牵线隧道（同换隧道类型）。
-- 公网 IPv4 直连：房间设置里牵线隧道下面一张卡片（仅 IPv6 时不显示），开关按存档记（房主设置 public_v4），
+- 公网 IPv4 直连：房间设置里牵线隧道下面一张卡片（一直显示，免得找不到；仅 IPv6 时开关变灰并说明原因），
+  开关按存档记（房主设置 public_v4），
   开着房时切换就重启桥接；卡片下面一行显示是否已告诉好友、没告诉的原因（地址打码）。
 """
 
@@ -401,7 +402,7 @@ class HostPanel(QWidget):
             self.body.show()
             dialog.body.addWidget(tunnel_card)
 
-            # 「公网 IPv4 直连」卡片：有公网 IPv4 的房主让没有 IPv6 的好友也能直连（隧道牵线才有，仅 IPv6 时隐藏）
+            # 「公网 IPv4 直连」卡片：有公网 IPv4 的房主让没有 IPv6 的好友也能直连（隧道牵线才能用，仅 IPv6 时变灰）
             self._v4_card, v4_layout = section_card(t("netroom.v4_card"))
             v4_row = QHBoxLayout()
             v4_row.addWidget(dialog.text_label(t("netroom.v4_switch")), 1)
@@ -511,21 +512,21 @@ class HostPanel(QWidget):
 
     # ---- 公网 IPv4 直连 ----
     def _refresh_v4_card(self, enabled: bool) -> tuple:
-        """刷新「公网 IPv4 直连」卡片，返回影响弹窗高度的部分（卡片显隐、状态行有没有字）。"""
+        """刷新「公网 IPv4 直连」卡片，返回影响弹窗高度的部分（状态行的文字）。
+        仅 IPv6（不建隧道）没有中继告诉好友公网 IPv4：开关变灰、显示为关，状态行说明换成隧道牵线后可用。"""
         settings = self._settings()
-        show = self._selected_provider(settings) != host_setup.PROVIDER_DIRECT
-        self._v4_card.setVisible(show)
-        on = bool(settings and settings.get("public_v4"))
+        usable = self._selected_provider(settings) != host_setup.PROVIDER_DIRECT
+        on = usable and bool(settings and settings.get("public_v4"))
         self._v4_switch.setChecked(on)
-        self._v4_switch.setEnabled(not self._busy)
+        self._v4_switch.setEnabled(usable and not self._busy)
         port = settings["direct_port"] if settings else host_setup.DEFAULT_DIRECT_PORT
         self._v4_desc.setText(t("netroom.v4_desc", port=port))
-        text, color = self._v4_status_text(enabled, on) if show else ("", None)
+        text, color = self._v4_status_text(enabled, on) if usable else (t("netroom.v4_need_tunnel"), "TEXT_MUTED")
         self._v4_status.setText(text)
         self._v4_status.setVisible(bool(text))
         if color:
             self._v4_status.setStyleSheet(f"color: {theme.hex(color)};")   # 每次刷新重设，跟随主题切换
-        return show, bool(text)
+        return (text,)
 
     def _v4_status_text(self, enabled: bool, on: bool) -> tuple[str, str | None]:
         """（文字, 颜色键）：开关打开时说明是否已告诉好友公网 IPv4；没打开时不显示。"""
@@ -548,7 +549,7 @@ class HostPanel(QWidget):
 
     def _on_v4_toggled(self, value: bool) -> None:
         cluster = self._cluster
-        if cluster is None or self._busy:
+        if cluster is None or self._busy or self._selected_provider(self._settings()) == host_setup.PROVIDER_DIRECT:
             self.refresh()
             return
         settings = dict(host_setup.ensure_host_settings(cluster))
