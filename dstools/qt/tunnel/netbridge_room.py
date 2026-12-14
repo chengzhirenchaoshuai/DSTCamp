@@ -70,6 +70,7 @@ class _MemberRow(QWidget):
         text_box.addWidget(self.sub_label)
         self.pill = QLabel(self)
         self.pill.setFont(theme.font("FONT_SIZE_SM"))
+        self.pill.setAlignment(Qt.AlignmentFlag.AlignCenter)   # 好友各行标签等宽（见 set_members），文字居中
         self.rtt_label = QLabel(self)
         self.rtt_label.setFont(theme.font("FONT_SIZE_SM"))
         self.rtt_label.setMinimumWidth(self.rtt_label.fontMetrics().horizontalAdvance("9999 ms") + 6)
@@ -176,6 +177,12 @@ class RoomMembersView(Card):
                              "SUCCESS" if direct else "BANNER_TEXT")
             rtt = player["rtt"] if "rtt" in player else player.get("direct_rtt_ms" if direct else "relay_rtt_ms")
             row.rtt_label.setText(fmt_ms(rtt))
+        # 好友各行的连接方式标签等宽（按最宽一个的 sizeHint，不按字宽），右边延迟一列对齐、左边缘不参差
+        pills = [row.pill for row in self._rows.values()]
+        width = max((pill.sizeHint().width() for pill in pills), default=0)
+        for pill in pills:
+            if pill.minimumWidth() != width:
+                pill.setMinimumWidth(width)
         more = total - len(players)
         text = t("netroom.more", n=more) if more > 0 else empty_text if not players else ""
         self.empty_label.setText(text)

@@ -123,7 +123,8 @@ class HostPanel(QWidget):
         self.heading.setProperty("heading", True)
         self.heading.setFont(theme.font("FONT_SIZE_MD", bold=True))
         self.status_label = _label()
-        self.copy_button = dialogs.style_button(QPushButton(), "secondary")
+        # 开着房时最该点的就是复制房间码：当主按钮（「开启房间」只在没开时显示，两者不同时当主按钮）
+        self.copy_button = dialogs.style_button(QPushButton(), "primary")
         self.copy_button.clicked.connect(lambda: self._copy_code())
         # 仅 IPv6 开着房时才显示：好友连不进来时发来的回码
         self.reply_button = dialogs.style_button(QPushButton(self), "secondary")
@@ -134,6 +135,9 @@ class HostPanel(QWidget):
         self.settings_button = dialogs.style_button(QPushButton(), "secondary")
         self.settings_button.clicked.connect(self._open_settings)
         self._settings_dialog: dialogs.Dialog | None = None
+        # 上次摆好弹窗后的（上沿, 中心）：内容变多时 Qt 先把弹窗往下撑高（上沿不动，左右也会微调几像素），
+        # 重算时读到的中心已经下移；上沿没变（用户没拖过）就按这里记的中心摆，不然反复开关公网 IPv4 时弹窗一次次往下挪
+        self._dlg_anchor = None
         header.addWidget(self.heading)
         header.addWidget(self.status_label, 1)
         # 有好友走中继时才显示：立即重新检测地址、重新打洞（本来也在自动重试）。
@@ -332,6 +336,7 @@ class HostPanel(QWidget):
         self.provider_combo.setEnabled(not self._busy)
         self.copy_button.setEnabled(enabled and not self._busy)
         self.copy_button.setVisible(enabled)
+        dialogs.set_variant(self.copy_button, "secondary" if self.toggle_button.isVisibleTo(self) else "primary")
         self._fill_providers(settings, enabled)
         status = self.ctx.netbridge_host.status(cluster) if enabled else {"state": "off"}
         self._show_status(status)
@@ -479,6 +484,7 @@ class HostPanel(QWidget):
         self._settings_dialog.adjustSize()
         # 弹窗只建一次、尺寸随内容变：每次打开都按当前尺寸摆到主窗口正中（Qt 只在第一次显示时居中）
         _center_frame_at(self._settings_dialog, self.window().frameGeometry().center())
+        self._dlg_anchor = None                    # 刚摆到主窗口正中：下次重算按当前中心
         self._settings_dialog.open()
         QTimer.singleShot(0, self._fit_settings_dialog)   # 显示后按实际宽度再算一次高度
 
@@ -611,7 +617,9 @@ class HostPanel(QWidget):
         dialog = self._settings_dialog
         if dialog is None or not dialog.isVisible():
             return
-        center = dialog.frameGeometry().center()
+        frame = dialog.frameGeometry()
+        anchor = self._dlg_anchor
+        center = anchor[1] if anchor is not None and anchor[0] == frame.top() else frame.center()
         # 说明文字在嵌套的子控件里：改了文字后布局更新要靠排队的 LayoutRequest 逐层往上传，不先处理掉，
         # 下面算出的是上一次文字的高度（实测换长说明算出短的高），设下去比最小高度还小，
         # Windows 拒绝并打出 QWindowsWindow::setGeometry: Unable to set geometry 警告
@@ -623,6 +631,7 @@ class HostPanel(QWidget):
         if height > 0:
             dialog.resize(dialog.width(), max(height, layout.totalMinimumSize().height()))
         _center_frame_at(dialog, center)
+        self._dlg_anchor = (dialog.frameGeometry().top(), center)
 
     def _release_tunnel(self) -> None:
         """一起删掉这个存档留下的牵线隧道（三种穿透上查到的全部；开着房时不动正在用的那条），腾出名额。
@@ -772,9 +781,12 @@ class HostPanel(QWidget):
             self._set_status(f"{t('netbridge.status_error')}：{status.get('error', '')}", "ERROR")
         elif state == "running":
             server = t(f"netroom.server_{status.get('server') or 'offline'}")
-            if status.get("players"):
-                self._set_status(t("netroom.status_players", server=server, n=len(status["players"]),
+            # 有好友时不再重复服务器状态（房间成员里房主那一行写着），状态行短一些，不被右边按钮挤到折行
+            if status.get("players") and status.get("relay"):
+                self._set_status(t("netroom.status_players", n=len(status["players"]),
                                    direct=status.get("direct", 0), relay=status.get("relay", 0)), "SUCCESS")
+            elif status.get("players"):
+                self._set_status(t("netroom.status_players_direct", n=len(status["players"])), "SUCCESS")
             else:
                 self._set_status(t("netroom.status_open", server=server), "SUCCESS")
         else:
