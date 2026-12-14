@@ -106,7 +106,8 @@ def test_room_code_from_newer_version_reports_version():
 
 def test_direct_room_code_and_tunnel_code_compat():
     """仅 IPv6 房间码往返；房主换地址重新复制仍是同一个房间，与同密钥的隧道房间码不混；
-    隧道房间码仍写 v2（没更新的玩家照样能解析），v3 模式 0 也认，不认识的模式提示更新。"""
+    隧道房间码仍写 v2（没更新的玩家照样能解析），v3 模式 0 也认，不认识的模式提示更新。
+    带房主公网 IPv4 或域名的（模式 2）往返；没开公网 IPv4 时仍写模式 1，没更新的玩家照样能用。"""
     key = bytes(range(16))
     code = rc.direct(["2408:8207:1:2::a%12", "2408:8207:1:2:0:0:0:a"], 11010, key)
     assert code.direct_addrs == ("2408:8207:1:2::a",) and code.is_direct     # 去掉网卡号、去重
@@ -129,6 +130,18 @@ def test_direct_room_code_and_tunnel_code_compat():
         except ValueError:
             continue
         raise AssertionError(bad)
+    body = text[len(rc.PREFIX):]
+    assert rc.base64.b32decode(body + "=" * (-len(body) % 8))[1] == 1        # 没有公网 IPv4：模式 1
+    for addrs, v4 in ((["2408::1"], "1.2.3.4"), ([], "My.DDNS.net")):
+        with_v4 = rc.direct(addrs, 11010 if addrs else 0, key, v4, 11010)
+        back = rc.decode(rc.encode(with_v4))
+        assert back == with_v4 and back.is_direct and back.same_room(code) and back.direct_v4 == v4.lower()
+    for v4 in ("2408::1", "bad host!"):
+        try:
+            rc.direct([], 0, key, v4, 11010)
+        except ValueError:
+            continue
+        raise AssertionError(v4)
 
 
 def test_reply_code_bound_to_room_and_not_confused_with_room_code():
@@ -399,7 +412,7 @@ def _free_udp_port(ip="127.0.0.1"):
 class _Loopback:
     """本机回环：回显服务假扮专服（127.0.0.1），玩家监听 127.0.0.2 同号端口，双方直连口都用 ::1。"""
 
-    def __init__(self, player_addrs, resolve=None, direct_only=False, v4=False):
+    def __init__(self, player_addrs, resolve=None, direct_only=False, v4=False, host_ipv6=True):
         self.saved = eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY
         eng.ADDR_CHECK_INTERVAL, ps.STABLE_WINDOW, eng.RESOLVE_RETRY = 0.2, 0.5, 0.3
         self.world = _free_udp_port()
@@ -413,10 +426,16 @@ class _Loopback:
         # v4：房主另开公网 IPv4 直连口（本机回环假扮公网地址）
         self.v4_port = _free_udp_port() if v4 else None
         v4_args = dict(v4_port=self.v4_port, public_v4="127.0.0.1", bind4="127.0.0.1") if v4 else {}
-        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=host_port, bind="::1",
+        # host_ipv6=False：房主没有 IPv6（只能靠公网 IPv4）
+        self.host = eng.HostBridge(key, relay_port, [self.world], direct_port=host_port,
+                                   bind="::1" if host_ipv6 else "none",
                                    password="pw1", room="世界", host_name="房主", **v4_args)
-        # 仅 IPv6：玩家只知道房间码里的房主地址和直连端口（不经中继）
-        extra = dict(host_addrs=["::1"], host_port=host_port) if direct_only else {}
+        # 不建隧道：玩家只知道房间码里的房主地址和直连端口（不经中继）
+        extra = {}
+        if direct_only:
+            extra = dict(host_addrs=["::1"], host_port=host_port) if host_ipv6 else {}
+            if v4:
+                extra.update(host_v4="127.0.0.1", host_v4_port=self.v4_port)
         self.player = eng.PlayerBridge(key, "" if direct_only else "127.0.0.1", relay_port or 0, listen_ip="127.0.0.2",
                                        direct_port=_free_udp_port(), detect=lambda: list(player_addrs), name="小明",
                                        resolve=resolve, **extra)
@@ -642,6 +661,25 @@ def test_engine_upgrades_to_direct_via_host_public_ipv4():
         lb.host.set_public_v4(None)
         assert lb.wait(lambda: lb.player.link.v4_peer is None and lb.player.link.current == ps.RELAY, 8)
         assert all(lb.echo_ok(f"r{i}".encode()) for i in range(5))
+    finally:
+        lb.close()
+
+
+def test_engine_direct_room_via_public_ipv4_only():
+    """不建隧道、房主没有 IPv6，只有公网 IPv4（房间码带地址和端口）：玩家直接往那里 JOIN，房主验证来源后登记；
+    密码、名单、游戏包、KICK 都走这条 IPv4 直连；重放不在房间里的玩家的 JOIN 只换来挑战。"""
+    lb = _Loopback([], direct_only=True, v4=True, host_ipv6=False)
+    try:
+        assert lb.host.relay_sock is None and lb.player.relay_sock is None and lb.host.direct_sock is None
+        assert lb.wait(lambda: lb.player.joined, 5)
+        assert lb.player.password == "pw1" and lb.player.world_ports == (lb.world,)
+        assert all(lb.echo_ok(f"v{i}".encode()) for i in range(5))
+        assert lb.player.status()["direct_v4"] and lb.host.status()["players"][0]["direct_v4"]
+        lb.host.set_server_state(p.SERVER_READY)
+        assert lb.wait(lambda: (lb.player.roster or {}).get("server") == p.SERVER_READY, 3)
+        _replay_new_player(lb, socket.AF_INET, ("127.0.0.1", lb.v4_port))
+        lb.host.kick(f"{lb.player.player_id:08x}")
+        assert lb.wait(lambda: lb.player.kicked == p.KICK_REMOVED, 3)
     finally:
         lb.close()
 

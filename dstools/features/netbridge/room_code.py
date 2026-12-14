@@ -14,6 +14,9 @@
   没有中继，房主地址只能写进房间码，所以房主 IPv6 前缀一变房间码就失效，要重新复制。
   v3 的模式 0 是隧道牵线（其后与 v2 相同），解析时认，复制时不写；不认识的模式按版本不认识处理。
   设计见 reference/ipv6直连实施方案.md 第十三节。
+- 不建隧道带公网 IPv4（模式 2）：``版本 3 | 模式 2 | IPv6 数(0~2) | 房主 IPv6 | IPv6 直连端口（没有 IPv6 时为 0）|
+  公网 IPv4 或域名（同中继主机的写法）| 公网端口 | 房间密钥``。房主开了公网 IPv4 才写模式 2，否则仍写模式 1，
+  没更新的玩家照常能用；他们粘贴模式 2 会提示更新。填了 DDNS 域名时写域名，公网 IP 变了房间码也不失效。
 
 v1（还带世界端口和密码、只存 IP）只在测试版出现过，解析时报 ``old``，提示让房主重新复制。
 房间码等同于"能连进房间的凭证"（凭它就能拿到服务器密码），界面要提示不要公开发。
@@ -28,11 +31,13 @@ import secrets
 import struct
 from dataclasses import dataclass
 
+from dstools.features.local_service.connect_address import check_public_host
+
 PREFIX = "DST-"
 VERSION = 3                  # 能解析的最高版本
 _TUNNEL_VERSION = 2          # 隧道牵线房间码写的版本
 _OLD_VERSIONS = (1,)
-_MODE_TUNNEL, _MODE_DIRECT = 0, 1
+_MODE_TUNNEL, _MODE_DIRECT, _MODE_DIRECT_V4 = 0, 1, 2
 MAX_DIRECT_ADDRS = 2         # 仅 IPv6 房间码最多带几个房主地址（一般只有 1 个稳定地址）
 KEY_SIZE = 16
 _CHECK_SIZE = 2
@@ -56,13 +61,15 @@ class RoomCode:
     relay_port: int          # 仅 IPv6 房间码为 0
     key: bytes
     relay_ip: str = ""       # 复制时解析出的 IPv4，域名解析不了时兜底；relay_host 本身是 IP 时为空
-    direct_addrs: tuple[str, ...] = ()   # 仅 IPv6：房主的稳定 IPv6（压缩写法）
-    direct_port: int = 0                 # 仅 IPv6：房主直连端口
+    direct_addrs: tuple[str, ...] = ()   # 不建隧道：房主的稳定 IPv6（压缩写法）
+    direct_port: int = 0                 # 不建隧道：房主 IPv6 直连端口（没有 IPv6 时为 0）
+    direct_v4: str = ""                  # 不建隧道：房主公网 IPv4 或域名（没开公网 IPv4 时为空）
+    direct_v4_port: int = 0              # 不建隧道：公网 IPv4 端口（路由器转发到房主的那个）
 
     @property
     def is_direct(self) -> bool:
-        """是不是仅 IPv6（不建隧道）的房间码。"""
-        return bool(self.direct_addrs)
+        """是不是不建隧道（IPv6 / 公网 IPv4）的房间码。"""
+        return bool(self.direct_addrs or self.direct_v4)
 
     def same_room(self, other: "RoomCode") -> bool:
         """是不是同一个房间（好友手里的旧房间码还能不能用）：兜底 IP 不同不算，玩家会先解析域名。
@@ -72,18 +79,33 @@ class RoomCode:
         return (self.relay_host, self.relay_port, self.key) == (other.relay_host, other.relay_port, other.key)
 
 
-def direct(addrs, port: int, key: bytes) -> RoomCode:
-    """构造仅 IPv6 房间码：地址统一成压缩写法并去重（保持顺序）。地址或端口不合法时抛 ValueError。"""
+def direct(addrs, port: int, key: bytes, v4: str = "", v4_port: int = 0) -> RoomCode:
+    """构造不建隧道的房间码：IPv6 统一成压缩写法并去重（保持顺序）；v4 是公网 IPv4 或域名（可空）。
+    IPv6 和公网 IPv4 至少要有一个；地址或端口不合法时抛 ValueError。"""
     norm = []
     for addr in addrs:
         text = str(ipaddress.IPv6Address(str(addr).split("%")[0]))
         if text not in norm:
             norm.append(text)
-    if not 1 <= len(norm) <= MAX_DIRECT_ADDRS:
-        raise ValueError(f"direct room code needs 1..{MAX_DIRECT_ADDRS} IPv6 addresses: {addrs!r}")
-    if not 0 < int(port) < 65536:
+    if len(norm) > MAX_DIRECT_ADDRS or not (norm or v4):
+        raise ValueError(f"direct room code needs 1..{MAX_DIRECT_ADDRS} IPv6 addresses or a public IPv4: {addrs!r}")
+    if norm and not 0 < int(port) < 65536:
         raise ValueError(f"invalid direct port: {port!r}")
-    return RoomCode("", 0, key, direct_addrs=tuple(norm), direct_port=int(port))
+    v4 = str(v4 or "").strip().lower()
+    if v4:
+        try:
+            literal = ipaddress.ip_address(v4)
+        except ValueError:
+            literal = None
+            # 域名：与「设置 → 公网直连地址」同一套校验
+            if check_public_host(v4) is not None:
+                raise ValueError(f"invalid public address: {v4!r}") from None
+        if literal is not None and literal.version != 4:
+            raise ValueError(f"public address must be IPv4 or a domain: {v4!r}")
+        if not 0 < int(v4_port) < 65536:
+            raise ValueError(f"invalid public IPv4 port: {v4_port!r}")
+    return RoomCode("", 0, key, direct_addrs=tuple(norm), direct_port=int(port) if norm else 0,
+                    direct_v4=v4, direct_v4_port=int(v4_port) if v4 else 0)
 
 
 def new_key() -> bytes:
@@ -141,10 +163,14 @@ def encode(code: RoomCode) -> str:
     if len(code.key) != KEY_SIZE:
         raise ValueError("room key must be 16 bytes")
     if code.is_direct:
-        code = direct(code.direct_addrs, code.direct_port, code.key)     # 统一校验与规范化
-        payload = (bytes([VERSION, _MODE_DIRECT, len(code.direct_addrs)])
+        code = direct(code.direct_addrs, code.direct_port, code.key, code.direct_v4, code.direct_v4_port)
+        mode = _MODE_DIRECT_V4 if code.direct_v4 else _MODE_DIRECT     # 没有公网 IPv4 仍写模式 1，旧版玩家能用
+        payload = (bytes([VERSION, mode, len(code.direct_addrs)])
                    + b"".join(ipaddress.IPv6Address(a).packed for a in code.direct_addrs)
-                   + struct.pack("!H", code.direct_port) + code.key)
+                   + struct.pack("!H", code.direct_port))
+        if code.direct_v4:
+            payload += _pack_host(code.direct_v4) + struct.pack("!H", code.direct_v4_port)
+        payload += code.key
     else:
         payload = (bytes([_TUNNEL_VERSION]) + _pack_host(code.relay_host) + _pack_fallback(code.relay_ip)
                    + struct.pack("!H", code.relay_port) + code.key)
@@ -166,10 +192,10 @@ def _decode_tunnel(payload: bytes, pos: int) -> RoomCode:
     return RoomCode(host, port, _read_key(payload, pos + 2), fallback)
 
 
-def _decode_direct(payload: bytes, pos: int) -> RoomCode:
+def _decode_direct(payload: bytes, pos: int, with_v4: bool = False) -> RoomCode:
     count = payload[pos]
     pos += 1
-    if not 1 <= count <= MAX_DIRECT_ADDRS:
+    if not (0 if with_v4 else 1) <= count <= MAX_DIRECT_ADDRS:
         raise ValueError
     addrs = []
     for _ in range(count):
@@ -179,9 +205,19 @@ def _decode_direct(payload: bytes, pos: int) -> RoomCode:
         addrs.append(str(ipaddress.IPv6Address(packed)))
         pos += 16
     port = struct.unpack_from("!H", payload, pos)[0]
-    if port == 0:
+    pos += 2
+    if (port == 0) != (count == 0):
         raise ValueError
-    return RoomCode("", 0, _read_key(payload, pos + 2), direct_addrs=tuple(addrs), direct_port=port)
+    if not with_v4:
+        return RoomCode("", 0, _read_key(payload, pos), direct_addrs=tuple(addrs), direct_port=port)
+    v4, pos = _unpack_host(payload, pos)
+    if ":" in v4:
+        raise ValueError                           # 这里只能是 IPv4 或域名
+    v4_port = struct.unpack_from("!H", payload, pos)[0]
+    if v4_port == 0:
+        raise ValueError
+    return RoomCode("", 0, _read_key(payload, pos + 2), direct_addrs=tuple(addrs), direct_port=port,
+                    direct_v4=v4, direct_v4_port=v4_port)
 
 
 def decode(text: str) -> RoomCode:
@@ -208,13 +244,13 @@ def decode(text: str) -> RoomCode:
         raise RoomCodeError("old")
     if version not in (_TUNNEL_VERSION, VERSION):
         raise RoomCodeError("version")
-    if version == VERSION and len(payload) > 1 and payload[1] not in (_MODE_TUNNEL, _MODE_DIRECT):
+    if version == VERSION and len(payload) > 1 and payload[1] not in (_MODE_TUNNEL, _MODE_DIRECT, _MODE_DIRECT_V4):
         raise RoomCodeError("version")             # 以后新增的模式：让玩家更新
     try:
         if version == _TUNNEL_VERSION:
             return _decode_tunnel(payload, 1)
-        if payload[1] == _MODE_DIRECT:
-            return _decode_direct(payload, 2)
+        if payload[1] in (_MODE_DIRECT, _MODE_DIRECT_V4):
+            return _decode_direct(payload, 2, with_v4=payload[1] == _MODE_DIRECT_V4)
         return _decode_tunnel(payload, 2)
     except (IndexError, ValueError, struct.error, UnicodeError):
         raise RoomCodeError("format") from None

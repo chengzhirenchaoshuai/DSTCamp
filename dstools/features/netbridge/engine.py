@@ -14,7 +14,8 @@ JOIN（HMAC 认证），ACK、名单、KICK 都走直连。房主连入被防火
 房主公网 IPv4（档 A 的又一个直连候选）：房主有公网 IPv4、在路由器把 UDP 端口转发到本机时，房主桥接另绑一个
 IPv4 直连口（0.0.0.0:<端口>），ACK 之后经中继发 ADDR4 告诉玩家。玩家从自己的 IPv4 套接字主动往那里发 HELLO，
 房主收到认证通过的包就按来包地址回（玩家在 NAT 后面，地址端口事先不知道），不用打洞。与 IPv6 共用同一条直连
-路径和全部切换规则，IPv6 优先；仅 IPv6 房间（没有中继）不做。
+路径和全部切换规则，IPv6 优先。不建隧道的房间（没有中继）也能用：房间码里写着房主公网 IPv4（或域名）和端口，
+玩家直接往那里发 JOIN，房主验证来源（见下）后登记，ACK、名单等控制消息也走这条路。
 
 新来源先验证（房主侧）：HMAC 只证明包是有房间密钥的人做的，不防重放，也不防伪造源地址。房主从没验证过的地址
 收到某玩家的包时（公网 IPv4 口的任何新来源；仅 IPv6 房间里在线玩家从新地址发来的 JOIN），先不采用这个地址，
@@ -260,7 +261,11 @@ class _BridgeBase:
         try:
             self._rebind(self._detect_addrs())
             if self.direct_sock is None:
-                self.log("no stable IPv6, direct-only room cannot work" if self.direct_only else "no stable IPv6, relay only")
+                if self.direct_only:
+                    self.log("no stable IPv6, public IPv4 only" if self._has_v4()
+                             else "no stable IPv6, direct-only room cannot work")
+                else:
+                    self.log("no stable IPv6, relay only")
             else:
                 self.log(f"direct [{mask_ipv6(self.local_addrs[0])}]:{self.direct_port}")
             if self.bind != "none":
@@ -289,6 +294,10 @@ class _BridgeBase:
             self.direct_sock = self.direct_sock4 = None
             self.log("stopped")
 
+    def _has_v4(self) -> bool:
+        """有没有公网 IPv4 这条路（房主：开了 IPv4 直连口；玩家：房间码里带了房主公网 IPv4）。"""
+        return False
+
     # 子类实现
     def _started(self): ...
     def _sockets(self) -> list: ...
@@ -309,8 +318,8 @@ class HostBridge(_BridgeBase):
         super().__init__(key, direct_port, bind, log, on_status, detect)
         self.world_ports = tuple(world_ports)
         # 公网 IPv4：v4_port 是要绑定（也是告诉玩家）的端口，房主在路由器把同号 UDP 端口转发到本机；
-        # public_v4 是公网地址（可以稍后经 set_public_v4 补上，联网查询要时间）。仅 IPv6 房间不做
-        self.v4_port = None if relay_port is None else v4_port
+        # public_v4 是公网地址（可以稍后经 set_public_v4 补上，联网查询要时间）。不建隧道的房间也能用
+        self.v4_port = v4_port
         self.bind4 = bind4
         self.public_v4 = public_v4
         self._pending_v4: tuple | None = None      # (新地址,)：界面线程设置，主循环处理
@@ -370,6 +379,9 @@ class HostBridge(_BridgeBase):
             self.log(f"public IPv4 port {self.v4_port} open")
         except OSError as e:
             self.log(f"public IPv4 port {self.v4_port} unavailable: {e}")
+
+    def _has_v4(self) -> bool:
+        return bool(self.v4_port)
 
     def set_public_v4(self, ip: str | None) -> None:
         """（任意线程）房主公网 IPv4 变了（查到了、换了、关掉了）：主循环下一轮更新并告诉在线玩家。"""
@@ -575,7 +587,17 @@ class HostBridge(_BridgeBase):
             link.created_at = now
             how = " (direct)" if via_direct else ""
             self.log(f"{self._who(pid)} join{how} v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
-        if via_direct:
+        if via_direct and ":" not in addr[0]:
+            # 不建隧道、经公网 IPv4 口进来（来源已验证）：玩家报告的 IPv6 照常记为候选（房主往那边打洞），
+            # 回包先走这个 IPv4 来源；IPv6 打通后以 IPv6 为准
+            src = (addr[0], addr[1])
+            link.set_peer(ep.addrs, ep.direct_port, now, "player address changed")
+            self._v4_src[pid] = src
+            d = link.direct
+            if d.addr is None or _is_v4(d.addr) or not d.usable(now):
+                d.addr = src
+            link.on_rx(d, now, size)
+        elif via_direct:
             ip, port = addr[0], addr[1]
             addrs = tuple(ep.addrs) + (() if ip in ep.addrs else (ip,))
             link.set_peer(addrs, port, now, "player address changed")
@@ -673,8 +695,9 @@ class HostBridge(_BridgeBase):
                            self._send(l, l.direct, self.direct_sock, t, i, b))
 
     def _on_direct4(self) -> None:
-        """公网 IPv4 直连口：玩家在 NAT 后面，来包地址事先不知道，只认已经经中继 JOIN 过的玩家 ID（HMAC 已认证），
-        且来源要先通过验证（_challenge），之后回包发往这个来源。IPv6 直连在用时不改回包地址（IPv6 优先），IPv4 的包照收。"""
+        """公网 IPv4 直连口：玩家在 NAT 后面，来包地址事先不知道。隧道牵线的房间只认已经经中继 JOIN 过的玩家 ID；
+        不建隧道的房间 JOIN 就从这里进来。来源都要先通过验证（_challenge），之后回包发往这个来源。
+        IPv6 直连在用时不改回包地址（IPv6 优先），IPv4 的包照收。"""
         while True:
             try:
                 data, addr = self.direct_sock4.recvfrom(65535)
@@ -683,15 +706,31 @@ class HostBridge(_BridgeBase):
             if not self.public_v4:
                 continue                           # 已撤回：路上迟到的包不再把回包地址拉回 IPv4
             pkt = p.open_packet(self.key, data)
-            if pkt is None or pkt.ptype not in (p.HELLO, p.PING, p.PONG, p.DATA, p.BYE):
+            if pkt is None or pkt.ptype not in (p.HELLO, p.PING, p.PONG, p.DATA, p.BYE, p.JOIN):
                 continue
-            link = self.players.get(pkt.player_id)
-            if link is None:
-                continue                           # JOIN 只走中继；不认识的等它经中继重新 JOIN
             now = time.monotonic()
             src = (addr[0], addr[1])
             if self._check_challenge(pkt, VIA_V4, src, now):
                 continue
+            link = self.players.get(pkt.player_id)
+            if pkt.ptype == p.JOIN:
+                if not self.direct_only:
+                    continue                       # 隧道牵线的房间 JOIN 只走中继
+                if link is None or self._v4_src.get(pkt.player_id) != src:
+                    # 新玩家或新来源：验证通过才登记（防重放出幽灵成员、防把在线玩家的回包引走）
+                    self._challenge(pkt.player_id, VIA_V4, src, now, lambda t, k=pkt, a=src, n=len(data):
+                                    self._on_join(k, a, t, n, via_direct=True))
+                else:
+                    self._on_join(pkt, src, now, len(data), via_direct=True)
+                continue
+            if link is None:
+                # 不建隧道：认证通过但不认识（房主刚重启、已超时移出），回 BYE 让它立即重新 JOIN
+                if self.direct_only and pkt.ptype in (p.DATA, p.PING):
+                    try:
+                        self.direct_sock4.sendto(p.seal(self.key, p.BYE, pkt.player_id), src)
+                    except OSError:
+                        pass
+                continue                           # 隧道牵线：不认识的等它经中继重新 JOIN
             if self._v4_src.get(pkt.player_id) != src:
                 # 没验证过的来源（第一次连上、玩家 NAT 换了映射，或别人重放的旧包）：先挑战，期间不收它的包
                 self._challenge(pkt.player_id, VIA_V4, src, now,
@@ -858,9 +897,12 @@ class PlayerBridge(_BridgeBase):
 
     def __init__(self, key: bytes, relay_host: str, relay_port: int, *, listen_ip: str = "127.0.0.1",
                  direct_port: int = 11010, bind: str = "auto", log=None, on_status=None, detect=None,
-                 resolve=None, relay_ip: str = "", name: str = "", host_addrs=(), host_port: int = 0):
+                 resolve=None, relay_ip: str = "", name: str = "", host_addrs=(), host_port: int = 0,
+                 host_v4: str = "", host_v4_port: int = 0):
         super().__init__(key, direct_port, bind, log, on_status, detect)
-        self.direct_only = bool(host_addrs)
+        self.direct_only = bool(host_addrs or host_v4)
+        self.host_v4, self.host_v4_port = host_v4, host_v4_port   # 不建隧道：房间码里的房主公网 IPv4 或域名
+        self._last_v4_resolve = 0.0
         self._last_host_rx = 0.0                   # 最后一次收到房主（认证通过）的包，仅 IPv6 时判断要不要重新 JOIN
         self.player_id = secrets.randbits(32)
         self.name = name                           # 报给房主的名字（房主的成员列表显示）
@@ -876,7 +918,7 @@ class PlayerBridge(_BridgeBase):
         self.listen_ip = listen_ip
         self._resolve = resolve or _resolve_relay
         self.link = ps.Link(lambda text: self.log(f"host {text}"), has_relay=not self.direct_only)
-        if self.direct_only:                       # 房主地址来自房间码：一开始就往它打洞
+        if host_addrs:                             # 房主地址来自房间码：一开始就往它打洞
             self.link.set_peer(tuple(_norm_ip(a) for a in host_addrs), int(host_port), time.monotonic(), "")
         self.relay_sock = None if self.direct_only else _udp(socket.AF_INET, ("0.0.0.0", 0))
         self.joined = False
@@ -888,9 +930,24 @@ class PlayerBridge(_BridgeBase):
 
     def _started(self) -> None:
         if self.direct_only:
-            self.log(f"direct-only room, host {[mask_ipv6(a) for a in self.link.candidates]}:{self.link.peer_port}")
+            v4 = f", public IPv4 {mask_ip(self.host_v4)}:{self.host_v4_port}" if self.host_v4 else ""
+            self.log(f"direct-only room, host {[mask_ipv6(a) for a in self.link.candidates]}:{self.link.peer_port}{v4}")
+            if self.host_v4:
+                self._resolve_host_v4(time.monotonic())
         else:
             self._resolve_now()
+
+    def _has_v4(self) -> bool:
+        return bool(self.host_v4)
+
+    def _resolve_host_v4(self, now: float) -> None:
+        """不建隧道：房间码里的房主公网 IPv4 或域名（DDNS）解析成 IPv4，记为直连候选；解析不了下次再试。"""
+        self._last_v4_resolve = now
+        ip = self._resolve(self.host_v4)
+        if ip is None:
+            self.log(f"cannot resolve host public address {mask_ip(self.host_v4)}")
+            return
+        self._use_v4_peer((ip, self.host_v4_port), now)
 
     def _resolve_now(self) -> None:
         """先解析域名（节点换了 IP 也能连上），解析不了再用房间码里的兜底 IP。"""
@@ -1052,7 +1109,10 @@ class PlayerBridge(_BridgeBase):
         ep = p.decode_addr4(pkt.body)
         if ep is None or self.bind == "none":
             return
-        peer = ep if ep[0] else None
+        self._use_v4_peer(ep if ep[0] else None, now)
+
+    def _use_v4_peer(self, peer, now: float) -> None:
+        """记下房主公网 IPv4 候选并开 IPv4 套接字（None：撤回并关掉）。"""
         if not self.link.set_v4_peer(peer, now, "host IPv4 changed"):
             return
         if peer is None:
@@ -1087,6 +1147,10 @@ class PlayerBridge(_BridgeBase):
             if d.addr is None or _is_v4(d.addr) or not d.usable(now):
                 d.addr = src
             self.link.on_rx(d, now, len(data))
+            if self.direct_only:                   # 不建隧道：ACK、名单、KICK 也可能从这条路来
+                self._last_host_rx = now
+                if self._on_control(pkt, now):
+                    continue
             self._dispatch(d, pkt, now, lambda t, b, a=src: self._send(self.link, self.link.direct, None, t,
                                                                          self.player_id, b, a))
 
@@ -1137,18 +1201,25 @@ class PlayerBridge(_BridgeBase):
         self._keepalive(self.link, self.relay_sock, self.player_id, now, relay_ping=self.joined)
 
     def _tick_direct_only(self, now: float) -> None:
-        """仅 IPv6：JOIN 直接发往房间码里的房主地址（各地址都发），HELLO 由保活照常发，房主那边放行后就能连上；
+        """不建隧道：JOIN 直接发往房间码里的房主地址（各 IPv6 和公网 IPv4 都发），HELLO 由保活照常发，房主那边放行后就能连上；
         连上后 DIRECT_ONLY_REJOIN 秒收不到房主的包就重新 JOIN（房主可能重启过或已把它超时移出）。"""
         if self.joined and now - self._last_host_rx > DIRECT_ONLY_REJOIN:
             self.log(f"nothing from host for {DIRECT_ONLY_REJOIN:.0f}s, rejoining")
             self.joined = False
-        if ((not self.joined or self._name_dirty or self._password_stale) and self.direct_sock is not None
+        if (self.host_v4 and not self.joined and self.bind != "none"
+                and now - self._last_v4_resolve >= RESOLVE_RETRY):
+            self._resolve_host_v4(now)             # 解析失败、或 DDNS 换了 IP 后连不上：定时重新解析
+        if ((not self.joined or self._name_dirty or self._password_stale)
+                and (self.direct_sock is not None or self.direct_sock4 is not None)
                 and now - self._last_join >= JOIN_INTERVAL):
             self._last_join = now
-            body = p.encode_join(self.key, self.local_addrs, self.direct_port, self.name)
+            body = p.encode_join(self.key, self.local_addrs if self.direct_sock else [], self.direct_port, self.name)
             for a in self.link.candidates:
                 self._send(self.link, self.link.direct, self.direct_sock, p.JOIN, self.player_id, body,
                            (a, self.link.peer_port, 0, 0))
+            if self.link.v4_peer:
+                self._send(self.link, self.link.direct, self.direct_sock4, p.JOIN, self.player_id, body,
+                           self.link.v4_peer)
         self._keepalive(self.link, None, self.player_id, now, relay_ping=False)
 
     def _shutdown(self) -> None:
