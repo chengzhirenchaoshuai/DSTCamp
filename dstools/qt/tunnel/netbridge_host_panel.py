@@ -23,9 +23,10 @@
   开着房时切换就重启桥接；卡片下面一行显示是否已告诉好友、没告诉的原因（地址打码）。
 """
 
+import html
 import time
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -403,15 +404,26 @@ class HostPanel(QWidget):
             dialog.body.addWidget(tunnel_card)
 
             # 「公网 IPv4 直连」卡片：有公网 IPv4 的房主让没有 IPv6 的好友也能直连（隧道牵线、不建隧道都能用）
-            self._v4_card, v4_layout = section_card(t("netroom.v4_card"))
-            v4_row = QHBoxLayout()
-            v4_row.addWidget(dialog.text_label(t("netroom.v4_switch")), 1)
+            # 标题与开关同一行（不再单列一行开关说明）；下面一句用途、一行要做的事（端口醒目）、一行状态，
+            # 地址来源、DDNS 等细节放悬停提示
+            self._v4_card, v4_layout = section_card()
+            v4_head = QHBoxLayout()
+            v4_title = QLabel(t("netroom.v4_card"))
+            v4_title.setProperty("heading", True)
+            v4_title.setFont(theme.font("FONT_SIZE_BASE", bold=True))   # 同 section_card 的标题
+            v4_head.addWidget(v4_title)
+            v4_head.addStretch(1)
             self._v4_switch = ToggleSwitch(False)
+            self._v4_switch.setToolTip(t("netroom.v4_switch"))
             self._v4_switch.toggled.connect(self._on_v4_toggled)
-            v4_row.addWidget(self._v4_switch)
-            v4_layout.addLayout(v4_row)
+            v4_head.addWidget(self._v4_switch)
+            v4_layout.addLayout(v4_head)
             self._v4_desc = dialog.text_label("", muted=True)
+            self._v4_desc.setToolTip(t("netroom.v4_tip"))
             v4_layout.addWidget(self._v4_desc)
+            self._v4_need = dialog.text_label("")
+            self._v4_need.setTextFormat(Qt.TextFormat.RichText)
+            v4_layout.addWidget(self._v4_need)
             self._v4_status = dialog.text_label("")
             v4_layout.addWidget(self._v4_status)
             dialog.body.addWidget(self._v4_card)
@@ -478,6 +490,8 @@ class HostPanel(QWidget):
         self._dlg_status.setStyleSheet(self.status_label.styleSheet())
         self._dlg_close_text.setText(t("netroom.close_desc_direct" if host_setup.is_direct(self._settings())
                                        else "netroom.close_desc"))
+        # 不建隧道时「好友经它找到你的房间」不成立，说明只看下拉框下面那句
+        self._dlg_tunnel_intro.setVisible(self._selected_provider(self._settings()) != host_setup.PROVIDER_DIRECT)
         self._close_room_button.setText(t("netbridge.busy") if self._busy else t("netroom.close_btn"))
         self._close_room_button.setEnabled(not self._busy)
         self._close_card.setVisible(enabled)
@@ -520,7 +534,11 @@ class HostPanel(QWidget):
         self._v4_switch.setChecked(on)
         self._v4_switch.setEnabled(not self._busy)
         port = settings["direct_port"] if settings else host_setup.DEFAULT_DIRECT_PORT
-        self._v4_desc.setText(t("netroom.v4_desc_direct" if direct else "netroom.v4_desc", port=port))
+        self._v4_desc.setText(t("netroom.v4_desc_direct" if direct else "netroom.v4_desc"))
+        # 端口加粗、主题色（每次刷新重设颜色，跟随主题切换）；其余文字照常转义
+        mark = "\x00"
+        need = html.escape(t("netroom.v4_need", port=mark))
+        self._v4_need.setText(need.replace(mark, f'<b style="color:{theme.hex("PRIMARY")}">{port}</b>'))
         text, color = self._v4_status_text(enabled, on)
         self._v4_status.setText(text)
         self._v4_status.setVisible(bool(text))
@@ -727,6 +745,7 @@ class HostPanel(QWidget):
         self.node_button.setVisible(selected in (host_setup.PROVIDER_LOLIA, host_setup.PROVIDER_SAKURA)
                                     and (not status or status.get("used") is not None))
         self.node_button.setEnabled(not self._busy and not self._picking)
+        self.refresh_button.setVisible(selected != host_setup.PROVIDER_DIRECT)   # 不建隧道没有名额、用量可刷新
         text = "\n".join(lines)
         if text != self.desc_label.text():
             self.desc_label.setText(text)
