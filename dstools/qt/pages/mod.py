@@ -1734,8 +1734,10 @@ class ModPage(Page):
         cluster_label = str(network.get("cluster_name") or cluster.name)
         subtitle = t("mod.export_subtitle", cluster=cluster_label, shard=self._current_shard_name or "-",
                      count=len(entries), time=time.strftime("%Y-%m-%d %H:%M"))
-        image = render_mod_list_image(entries, self._icon_imgs, t("mod.export_title"), subtitle)
-        ModListImageDialog(self, image, default_file_name(cluster_label)).exec()
+        icons = self._icon_imgs
+        ModListImageDialog(
+            self, lambda columns: render_mod_list_image(entries, icons, t("mod.export_title"), subtitle, columns),
+            default_file_name(cluster_label)).exec()
 
     def _workshop_mod_ids(self) -> list[int]:
         ids = []

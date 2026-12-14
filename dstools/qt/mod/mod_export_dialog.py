@@ -1,13 +1,14 @@
 """导出已启用 Mod 列表为图片：按当前主题绘制卡片网格，预览后可保存为 PNG 或复制到剪贴板。"""
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
-from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QPushButton, QScrollArea
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea
 
 from dstools.features.mod.export_list import ExportModEntry
 from dstools.i18n import t
@@ -15,7 +16,8 @@ from dstools.qt import dialogs
 from dstools.qt.imaging import pil_to_pixmap
 from dstools.qt.mod.mod_panel import _DEFAULT_ICON_PATH
 from dstools.qt.theme import theme
-from dstools.qt.widgets import mod_format_tag_colors
+from dstools.qt.widgets import PillTabBar, mod_format_tag_colors
+from dstools.shared import app_settings
 
 # 以下尺寸均为逻辑像素，最终按 _RENDER_SCALE 倍输出，分享到聊天软件里放大也清楚。
 _RENDER_SCALE = 2
@@ -32,12 +34,8 @@ _FRAME_RADIUS = 22
 _SECTION_GAP = 18  # 横幅与卡片外框之间的间距
 
 
-def _column_count(count: int) -> int:
-    if count <= 5:
-        return 1
-    if count <= 16:
-        return 2
-    return 3
+# 导出时可选的列数：比 Mod 管理页的 1/2/3 列多一档 4 列，Mod 很多时图片不至于太长
+EXPORT_COLUMN_CHOICES = (1, 2, 3, 4)
 
 
 def _font(px: float, bold: bool = False) -> QFont:
@@ -200,10 +198,12 @@ def _draw_card(painter: QPainter, rect: QRectF, entry: ExportModEntry, icon, fon
                          meta_fm.elidedText(entry.author, Qt.TextElideMode.ElideRight, author_w))
 
 
-def render_mod_list_image(entries: list[ExportModEntry], icon_images: dict, title: str, subtitle: str) -> QImage:
-    """把条目画成一张图片（界面线程调用）。subtitle 为"存档 · 世界 · 数量 · 时间"，从右拆分（只有存档名可能含" · "）。"""
+def render_mod_list_image(entries: list[ExportModEntry], icon_images: dict, title: str, subtitle: str,
+                          columns: int) -> QImage:
+    """把条目画成 columns 列的图片（界面线程调用）；Mod 比列数少时按 Mod 数排，不留空列。
+    subtitle 为"存档 · 世界 · 数量 · 时间"，从右拆分（只有存档名可能含" · "）。"""
     chips = [part for part in subtitle.rsplit(" · ", 3) if part.strip()]
-    cols = _column_count(len(entries))
+    cols = max(1, min(columns, len(entries)))
     rows = max(1, (len(entries) + cols - 1) // cols)
     fonts = {"name": _font(15, bold=True), "tag": _font(11), "meta": _font(12), "badge": _font(14, bold=True)}
     footer_font = _font(11)
@@ -250,11 +250,16 @@ def render_mod_list_image(entries: list[ExportModEntry], icon_images: dict, titl
 
 
 class ModListImageDialog(dialogs.Dialog):
-    """导出图片预览：预览按窗口宽度缩放，保存/复制始终用原始分辨率。"""
+    """导出图片预览：预览按窗口宽度缩放，保存/复制始终用原始分辨率。
 
-    def __init__(self, parent, image: QImage, default_name: str):
+    render(columns) 画出指定列数的图片；默认列数跟 Mod 管理页当前的显示列数，在底部切换后当场重画
+    （只影响这次导出，不改管理页的设置）。"""
+
+    def __init__(self, parent, render: Callable[[int], QImage], default_name: str):
         super().__init__(parent, t("mod.export_preview_title"), width="lg")
-        self._image = image
+        self._render = render
+        self._columns = app_settings.get_mod_list_columns()
+        self._image = render(self._columns)
         self._default_name = default_name
         self._preview = QLabel()
         self._preview.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -272,11 +277,30 @@ class ModListImageDialog(dialogs.Dialog):
         save = QPushButton(t("mod.export_save_btn"))
         save.clicked.connect(self._save)
         save.setDefault(True)
-        self.add_footer([close], [copy, save])
+        columns_label = QLabel(t("mod.export_columns_label"))
+        columns_label.setProperty("muted", True)
+        self._columns_tabs = PillTabBar(
+            [t("mod.columns_option", count=n) for n in EXPORT_COLUMN_CHOICES],
+            height=32, pill_height=24, font_size_key="FONT_SIZE_SM", gap=2, pad=12, uniform_width=True, margin=0)
+        self._columns_tabs.set_current_index(EXPORT_COLUMN_CHOICES.index(self._columns))
+        self._columns_tabs.current_changed.connect(self._on_columns_changed)
+        columns_row = QHBoxLayout()
+        columns_row.setSpacing(6)
+        columns_row.addWidget(columns_label)
+        columns_row.addWidget(self._columns_tabs)
+        footer = self.add_footer([close], [copy, save])
+        footer.insertSpacing(1, 12)
+        footer.insertLayout(2, columns_row)
 
-        logical_w = image.width() / image.devicePixelRatio()
-        logical_h = image.height() / image.devicePixelRatio()
+        logical_w = self._image.width() / self._image.devicePixelRatio()
+        logical_h = self._image.height() / self._image.devicePixelRatio()
         dialogs.fit_to_screen(self, int(logical_w) + 64, int(logical_h) + 120)
+
+    def _on_columns_changed(self, index: int) -> None:
+        self._columns = EXPORT_COLUMN_CHOICES[index]
+        self._image = self._render(self._columns)
+        self._update_preview()
+        self._area.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -349,8 +373,9 @@ def export_running_mods_image(parent, proc, mod_ids, cluster_label: str) -> None
             return
         subtitle = t("mod.export_subtitle", cluster=cluster_label, shard=proc.shard_name,
                      count=len(entries), time=time.strftime("%Y-%m-%d %H:%M"))
-        image = render_mod_list_image(entries, icons, t("mod.export_title"), subtitle)
-        ModListImageDialog(parent, image, default_file_name(cluster_label)).exec()
+        ModListImageDialog(
+            parent, lambda columns: render_mod_list_image(entries, icons, t("mod.export_title"), subtitle, columns),
+            default_file_name(cluster_label)).exec()
 
     def error(exc: Exception) -> None:
         parent._mod_export_running = False
