@@ -112,9 +112,33 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.3.0 changes
+## 2.3.1 changes
 
 ### ✨ New features
+
+- Friend Direct supports public IPv4 direct connections, including rooms without a tunnel; room codes can use a DDNS domain.
+- The lobby acceleration sub-page shows whether acceleration is actually working.
+- Settings -> Appearance adds a "Primary and Secondary Buttons" switch.
+
+### ✨ Improvements
+
+- The status bar shows whether this PC has IPv6.
+- Exported Mod list images can choose the column count, and the preview closes after copying.
+- Secondary buttons go back to the background shade used before 2.3.0.
+- Friend Direct guards against replayed packets, and the room card and room settings are simpler.
+- A banner appears when the Mod icon tool is not ready.
+
+### 🐞 Fixes
+
+- Some text was clipped after switching to a very large font size while running.
+- Servers inherited environment variables set by tools such as Clash, so the address registered in the lobby was wrong.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.3.0)</strong></summary>
+
+### 2.3.0
+
+#### ✨ New features
 
 - Unattended hosting: new "Auto-restart for updates" restarts right away when Mods or the game update and nobody is online, or counts down with a warning when players are; crash restarts update outdated Mods first; adds frozen-world detection, keeping the PC from sleeping while servers run, and resuming servers after boot.
 - Dark mode: choose light, dark or Use System Setting, with separate color themes and background images for each mode.
@@ -122,19 +146,16 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - Friend Direct adds "IPv6 only (no tunnel)" rooms, usable directly when both sides have public IPv6, without using a tunnel slot.
 - When Windows Controlled folder access blocks writing saves, it is recognized and DSTCamp or the server program can be allowed in one click.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - Buttons are split into primary and secondary: each block keeps one primary button, and disabled buttons are easy to spot; the Local Server page layout is tidied up.
 - Log diagnosis adds "player join verification failed" (the hosting PC cannot reach Klei's verification server).
 - The self-hosted frp connectivity check skips worlds that are not running, so it finishes faster.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Fixing "Mod not registered by Steam" had no effect while the server was running.
 - Right after turning on tunneling, the home page's "For Friends (Tunnel)" row stayed on "Loading…".
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.2.0)</strong></summary>
 
 ### 2.2.0
 
