@@ -8,7 +8,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QFontMetrics, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea
+from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QPushButton, QScrollArea
 
 from dstools.features.mod.export_list import ExportModEntry
 from dstools.i18n import t
@@ -277,20 +277,14 @@ class ModListImageDialog(dialogs.Dialog):
         save = QPushButton(t("mod.export_save_btn"))
         save.clicked.connect(self._save)
         save.setDefault(True)
-        columns_label = QLabel(t("mod.export_columns_label"))
-        columns_label.setProperty("muted", True)
         self._columns_tabs = PillTabBar(
             [t("mod.columns_option", count=n) for n in EXPORT_COLUMN_CHOICES],
             height=32, pill_height=24, font_size_key="FONT_SIZE_SM", gap=2, pad=12, uniform_width=True, margin=0)
         self._columns_tabs.set_current_index(EXPORT_COLUMN_CHOICES.index(self._columns))
         self._columns_tabs.current_changed.connect(self._on_columns_changed)
-        columns_row = QHBoxLayout()
-        columns_row.setSpacing(6)
-        columns_row.addWidget(columns_label)
-        columns_row.addWidget(self._columns_tabs)
         footer = self.add_footer([close], [copy, save])
         footer.insertSpacing(1, 12)
-        footer.insertLayout(2, columns_row)
+        footer.insertWidget(2, self._columns_tabs)  # 「1列/2列…」本身就说明了用途，不另加标签
 
         logical_w = self._image.width() / self._image.devicePixelRatio()
         logical_h = self._image.height() / self._image.devicePixelRatio()
@@ -327,7 +321,11 @@ class ModListImageDialog(dialogs.Dialog):
 
     def _copy(self) -> None:
         QGuiApplication.clipboard().setImage(self._image)
-        dialogs.show_toast(self, t("mod.export_copied_toast"))
+        # 复制完就是要去聊天软件里粘贴：直接关掉预览，「已复制」提示改在原来的窗口上显示
+        parent = self.parentWidget()
+        self.accept()
+        if parent is not None:
+            dialogs.show_toast(parent, t("mod.export_copied_toast"))
 
     def _save(self) -> None:
         start = str(Path.home() / "Desktop" / self._default_name)
