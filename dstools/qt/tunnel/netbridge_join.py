@@ -29,7 +29,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushBu
 from dstools.features.local_service.dedicated_server import CLIENT_APP_ID
 from dstools.features.mod.legacy_v1 import is_dst_client_running
 from dstools.features.netbridge import identity, path_state, protocol, recent_rooms, reply_code, room_code
-from dstools.features.netbridge.engine import PlayerBridge, mask_ipv6
+from dstools.features.netbridge.engine import PlayerBridge, mask_ip, mask_ipv6
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
@@ -136,13 +136,15 @@ class PlayerSession(QObject):
         self._reset_relay_notes()
         self._reply_noted = self._direct_down = False
         if code.is_direct:
-            self._note(f"join direct-only room {[mask_ipv6(a) for a in code.direct_addrs]}:{code.direct_port}, "
+            v4 = f", public IPv4 {mask_ip(code.direct_v4)}:{code.direct_v4_port}" if code.direct_v4 else ""
+            self._note(f"join direct-only room {[mask_ipv6(a) for a in code.direct_addrs]}:{code.direct_port}{v4}, "
                        f"listen {LISTEN_IP}")
         else:
             self._note(f"join relay port {code.relay_port}, listen {LISTEN_IP}")
         bridge = PlayerBridge(code.key, code.relay_host, code.relay_port, listen_ip=LISTEN_IP,
                               relay_ip=code.relay_ip, log=self._note, name=self.name_func()[0],
                               host_addrs=code.direct_addrs, host_port=code.direct_port,
+                              host_v4=code.direct_v4, host_v4_port=code.direct_v4_port,
                               on_status=lambda st: post_to_ui(lambda s: self._on_status(generation, s), st))
         self._bridge = bridge
         self._thread = threading.Thread(target=self._run, args=(bridge, generation), name="netbridge-player", daemon=True)
@@ -1019,9 +1021,10 @@ class JoinRoomPanel(QWidget):
         if not running:
             self._set_status(t("netjoin.status_idle"), None)
         elif not joined and session.direct_only:
-            # 仅 IPv6：本机没有 IPv6 就连不了；连了一会儿没连上就让玩家发回码（琥珀色，是要做的事不是故障）
+            # 不建隧道：本机没有 IPv6、房主又没给公网 IPv4 就连不了；连了一会儿没连上就让玩家发回码
+            # （琥珀色，是要做的事不是故障）
             late = time.monotonic() - session.started_at >= _UNREACHABLE_AFTER
-            if status and not status.get("direct_ready"):
+            if status and not status.get("direct_ready") and not (session.code and session.code.direct_v4):
                 self._set_status(t("netjoin.status_no_ipv6_direct"), "ERROR")
             elif session.reply_text() is not None:
                 self._set_status(t("netjoin.status_need_reply"), "BANNER_TEXT")

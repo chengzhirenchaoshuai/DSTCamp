@@ -15,11 +15,14 @@ frpc 按 Token:隧道ID 启动，进程记在 _sakura（不用樱花页的 FrpcM
 本机 IPv6 变了在日志和托盘提醒重新复制；好友的回码经 punch() 交给引擎打洞。没有中继，好友的直连中断、
 恢复都写进连接日志。
 
-隧道牵线的房间可另开「公网 IPv4 直连」（房主设置 public_v4）：桥接按直连端口另绑 IPv4 口，后台查到本机公网 IPv4
+房间可另开「公网 IPv4 直连」（房主设置 public_v4；隧道牵线和不建隧道都行）：桥接按直连端口另绑 IPv4 口，后台查到本机公网 IPv4
 （「设置 → 公网直连地址」填了就用它）后交给引擎告诉好友；之后每 _PUBLIC_V4_RECHECK 秒重查一次（家宽公网 IP 会变），
 改了公网直连地址也立即重查。查不到、开着代理 TUN 时不告诉好友，原因显示在房间设置里。
+不建隧道的房间把公网 IPv4 写进房间码（填了 DDNS 域名时写域名）；之后重查失败时沿用上次的地址，
+不撤回（没有中继可退，撤回等于把好友全踢掉）；地址真的换了就提醒重新复制房间码。
 """
 
+import ipaddress
 import threading
 import time
 from collections import deque
@@ -59,7 +62,8 @@ _RELAY_TRAFFIC_EVERY = 1024 ** 3
 _SAKURA_SHARD = "好友直连"
 # 日志里的隧道名（日志统一中文，不随界面语言变）
 _PROVIDER_LOG_NAMES = {host_setup.PROVIDER_LOLIA: "Lolia", host_setup.PROVIDER_SELFHOST: "自建节点",
-                       host_setup.PROVIDER_SAKURA: "樱花", host_setup.PROVIDER_DIRECT: "仅 IPv6（不建隧道）"}
+                       host_setup.PROVIDER_SAKURA: "樱花",
+                       host_setup.PROVIDER_DIRECT: "不建隧道（IPv6 / 公网 IPv4）"}
 
 
 class _Run:
@@ -89,6 +93,17 @@ class _Run:
         self.v4_ip: str | None = None            # 已告诉好友的公网 IPv4
         self.v4_reason = ""                      # 没告诉好友的原因（public_ipv4.resolve_public_ipv4 的原因）；"checking" 查询中
         self.v4_checked_at = 0.0                 # 上次查询时间（monotonic），0 表示还没查
+        self.v4_host = ""                        # 不建隧道：写进房间码的公网 IPv4 或 DDNS 域名
+        self.v4_code: tuple = ()                 # 不建隧道：上次房间码里的（公网地址, 端口），变了要提醒
+        self.v4_stale = ""                       # 不建隧道：重查失败、沿用上次地址时已记过的原因
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
 
 
 def _who(run: _Run, pid: str) -> str:
@@ -144,8 +159,15 @@ class NetbridgeHost(QObject):
         if run.error:
             return {"state": "error", "error": run.error, "server": run.server}
         if run.direct and run.snapshot and not run.snapshot.get("direct_ready"):
-            # 仅 IPv6：本机没有（或暂时没了）稳定 IPv6，好友连不进来；桥接照常在跑，地址回来后自动恢复
-            return {"state": "error", "error": t("netbridge.err_no_ipv6"), "server": run.server}
+            # 不建隧道：本机没有（或暂时没了）稳定 IPv6，又没有可用的公网 IPv4，好友连不进来；桥接照常在跑，
+            # 地址回来后自动恢复
+            if not run.v4:
+                return {"state": "error", "error": t("netbridge.err_no_ipv6"), "server": run.server}
+            if not run.snapshot.get("v4_ready"):
+                return {"state": "error", "error": t("netroom.v4_status_port", port=run.snapshot.get("v4_port")),
+                        "server": run.server}
+            if run.v4_reason and run.v4_reason != "checking" and not run.v4_ip:
+                return {"state": "error", "error": t(f"netroom.v4_reason_{run.v4_reason}"), "server": run.server}
         proc = self.frpc.get(self._frpc_key(cluster)) or self._sakura.get(str(cluster.path))
         if proc is not None and proc.status in (FrpcStatus.CRASHED, SakuraStatus.CRASHED):
             return {"state": "error", "error": proc.error or "frpc", "server": run.server}
@@ -155,17 +177,31 @@ class NetbridgeHost(QObject):
         return {"state": "running", **run.snapshot, "server": run.server, "v4": run.v4, "v4_reason": run.v4_reason}
 
     def room_code(self, cluster) -> str | None:
-        """仅 IPv6 房间当前的房间码（本机地址与实际直连端口取自运行中的桥接）；还没绑上地址、没在运行时为 None。
-        隧道牵线的房间码不在这里生成（要解析节点地址，见好友直连页）。"""
+        """不建隧道的房间当前的房间码（本机 IPv6 与实际直连端口取自运行中的桥接，开了公网 IPv4 时另带公网地址）；
+        两样都还没有、没在运行时为 None。隧道牵线的房间码不在这里生成（要解析节点地址，见好友直连页）。"""
         run = self._runs.get(str(cluster.path))
         settings = app_settings.get_netbridge_host(cluster.path)
-        if run is None or not run.direct or not run.snapshot.get("direct_ready") or not host_setup.is_direct(settings):
+        if run is None or not run.direct or not host_setup.is_direct(settings):
             return None
+        snap = run.snapshot
+        addrs = tuple(snap.get("local_addrs") or ()) if snap.get("direct_ready") else ()
+        v4 = self._v4_code(run)
+        if not addrs and not v4:
+            return None
+        if run.v4 and not v4 and run.v4_reason == "checking" and snap.get("v4_ready"):
+            return None                         # 公网 IPv4 还在查：等它，免得复制出缺了 IPv4 的房间码
         try:
-            return host_setup.build_room_code(settings, direct_addrs=run.snapshot.get("local_addrs") or (),
-                                              direct_port=run.snapshot.get("direct_port") or 0)
+            return host_setup.build_room_code(settings, direct_addrs=addrs, direct_port=snap.get("direct_port") or 0,
+                                              direct_v4=v4[0] if v4 else "", direct_v4_port=v4[1] if v4 else 0)
         except ValueError:
             return None
+
+    @staticmethod
+    def _v4_code(run: _Run) -> tuple:
+        """不建隧道：房间码里的（公网 IPv4 或域名, 端口）；没开、端口没绑上或还没查到地址时为空。"""
+        if not (run.v4 and run.v4_host and run.snapshot.get("v4_ready")):
+            return ()
+        return run.v4_host, run.snapshot.get("v4_port")
 
     def punch(self, cluster, text: str) -> reply_code.ReplyCode:
         """（界面线程，仅 IPv6）按好友发来的回码往它的地址打洞。回码不对时抛 ReplyCodeError（reason 见
@@ -256,7 +292,7 @@ class NetbridgeHost(QObject):
         state = status["state"]
         if state == "off":
             return "好友直连：未开启"
-        kind = "仅 IPv6（不建隧道）" if host_setup.is_direct(settings) else f"{settings['provider']} 隧道"
+        kind = "不建隧道" if host_setup.is_direct(settings) else f"{settings['provider']} 隧道"
         text = f"好友直连：{kind}，状态 {state}，专服 {status.get('server', '-')}"
         if state == "running" and host_setup.is_direct(settings):
             down = sum(1 for p in status.get("players", []) if not p.get("direct_up"))
@@ -368,6 +404,14 @@ class NetbridgeHost(QObject):
             ip, reason = result
             if self._runs.get(str(run.cluster.path)) is not run or run.bridge is None:
                 return                          # 查询期间房间已关闭或重启
+            if run.direct and not ip and run.v4_ip:
+                # 不建隧道没有中继可退：这次没查到（网络抖动等）就沿用上次的地址，不撤回
+                if reason != run.v4_stale:     # 同样的失败只记一次；状态行照常显示已告诉好友的地址
+                    self._note(run.cluster, f"公网 IPv4 直连：重新查询失败（{_V4_REASON_LOG.get(reason, reason)}），"
+                                            f"沿用上次的地址")
+                    run.v4_stale = reason
+                return
+            run.v4_stale = ""
             if (ip, reason) != (run.v4_ip, run.v4_reason):
                 if ip:
                     self._note(run.cluster, f"公网 IPv4 直连：已把 {mask_ip(ip)}:{run.bridge.v4_port} 告诉好友"
@@ -375,7 +419,11 @@ class NetbridgeHost(QObject):
                 else:
                     self._note(run.cluster, f"公网 IPv4 直连：没有告诉好友（{_V4_REASON_LOG.get(reason, reason)}）")
             run.v4_ip, run.v4_reason = ip, reason
+            # 房间码里写 DDNS 域名（公网 IP 变了房间码不失效），没填或填的是 IP 时写查到的 IP
+            run.v4_host = (custom if custom and not _is_ip(custom) else ip) if ip else ""
             run.bridge.set_public_v4(ip)
+            if run.direct:
+                self._check_direct_addrs(run, run.snapshot)
             self.changed.emit(str(run.cluster.path))
 
         def error(exc: Exception) -> None:
@@ -518,7 +566,7 @@ class NetbridgeHost(QObject):
         """建房主桥接并在后台线程跑起来；relay_port 为 None 是仅 IPv6。中继口被占用时抛 OSError。"""
         cluster, key = run.cluster, str(run.cluster.path)
         # 公网 IPv4 直连口与 IPv6 直连口同号（不同协议族不冲突），房主只需记一个端口去路由器转发
-        run.v4 = relay_port is not None and bool(settings.get("public_v4"))
+        run.v4 = bool(settings.get("public_v4"))
         run.bridge = HostBridge(bytes.fromhex(settings["key"]), relay_port,
                                 host_setup.world_ports(cluster), direct_port=settings["direct_port"],
                                 password=host_setup.server_password(cluster),
@@ -535,9 +583,10 @@ class NetbridgeHost(QObject):
         key = str(cluster.path)
         run = self._runs[key] = _Run(cluster)
         if host_setup.is_direct(settings):
-            # 仅 IPv6：不建隧道、不起 frpc，只起桥接的直连口；本机有没有 IPv6 看桥接状态（status() 里报错）
+            # 不建隧道、不起 frpc，只起桥接的直连口；本机有没有 IPv6、公网 IPv4 看桥接状态（status() 里报错）
             run.direct = True
-            self._note(cluster, f"开始启动：仅 IPv6（不建隧道），直连端口 {settings['direct_port']}")
+            v4 = "，公网 IPv4 直连已开" if settings.get("public_v4") else ""
+            self._note(cluster, f"开始启动：不建隧道，直连端口 {settings['direct_port']}{v4}")
             self._make_bridge(run, settings, None)
             self.changed.emit(key)
             return
@@ -664,18 +713,26 @@ class NetbridgeHost(QObject):
             self.changed.emit(key)
 
     def _check_direct_addrs(self, run: _Run, snap: dict) -> bool:
-        """仅 IPv6：本机地址或直连端口（房间码的内容）变了就提醒重新复制房间码。第一次拿到地址、地址暂时没了
-        （又回到原来的）都不提醒：只有换成了另一个地址，旧房间码才真的失效。返回房间码是否变了。"""
+        """不建隧道：房间码里的地址（本机 IPv6 与直连端口、公网 IPv4 或域名与端口）变了就提醒重新复制房间码。
+        IPv6 和公网 IPv4 分开看：第一次拿到、暂时没了（又回到原来的）都不提醒，只有换成了另一个地址，
+        旧房间码里那条路才真的失效。返回房间码是否变了。"""
+        changed = False
         addrs = (tuple(snap.get("local_addrs") or ()), snap.get("direct_port"))
-        if not addrs[0] or addrs == run.addrs:
-            return False
-        old, run.addrs = run.addrs, addrs
-        if old:
-            self._mark(run.cluster, f"本机 IPv6 或直连端口变了（{[mask_ipv6(a) for a in old[0]]}:{old[1]} → "
-                                    f"{[mask_ipv6(a) for a in addrs[0]]}:{addrs[1]}），旧房间码已失效，"
-                                    f"请重新复制房间码发给好友", TAG_DOWN)
-            self.notify.emit(t("netbridge.tray_code_invalid", room=host_setup.room_name(run.cluster)))
-        return True
+        if addrs[0] and addrs != run.addrs:
+            old, run.addrs, changed = run.addrs, addrs, True
+            if old:
+                self._code_invalid(run, f"本机 IPv6 或直连端口变了（{[mask_ipv6(a) for a in old[0]]}:{old[1]} → "
+                                        f"{[mask_ipv6(a) for a in addrs[0]]}:{addrs[1]}）")
+        v4 = self._v4_code(run)
+        if v4 and v4 != run.v4_code:
+            old, run.v4_code, changed = run.v4_code, v4, True
+            if old:
+                self._code_invalid(run, f"公网 IPv4 变了（{mask_ip(old[0])}:{old[1]} → {mask_ip(v4[0])}:{v4[1]}）")
+        return changed
+
+    def _code_invalid(self, run: _Run, why: str) -> None:
+        self._mark(run.cluster, f"{why}，旧房间码已失效，请重新复制房间码发给好友", TAG_DOWN)
+        self.notify.emit(t("netbridge.tray_code_invalid", room=host_setup.room_name(run.cluster)))
 
     def _stop(self, key: str, blocking: bool = False) -> None:
         run = self._runs.pop(key, None)

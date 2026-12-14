@@ -8,9 +8,9 @@
 - 樱花：远程端口由樱花随机分配，建好后把本地端口改成它；frpc 用樱花自己的客户端按 Token:隧道ID 启动，
   不写本地配置。免费账号只有 2 条隧道，带洞穴的存档开了游戏映射就没有名额了。
 
-仅 IPv6（provider 为 PROVIDER_DIRECT，不建隧道，reference/ipv6直连实施方案.md 第十三节）：没有中继口、
-节点和 frpc，房间码直接写房主本机的稳定 IPv6 和实际直连端口（取自运行中桥接的状态），本机 IPv6 变了就要
-重新复制。PROVIDERS 只列三种隧道，仅 IPv6 不在其中。
+不建隧道（provider 为 PROVIDER_DIRECT，reference/ipv6直连实施方案.md 第十三、十五节）：没有中继口、
+节点和 frpc，房间码直接写房主本机的稳定 IPv6 和实际直连端口（取自运行中桥接的状态），开了公网 IPv4 直连时
+还带公网 IPv4 或域名；地址变了就要重新复制。PROVIDERS 只列三种隧道，不建隧道不在其中。
 
 隧道相关函数会联网，必须在工作线程调用。
 """
@@ -37,7 +37,7 @@ PROVIDER_LOLIA = "lolia"
 PROVIDER_SELFHOST = "selfhost"
 PROVIDER_SAKURA = "sakura"
 PROVIDERS = (PROVIDER_LOLIA, PROVIDER_SELFHOST, PROVIDER_SAKURA)
-PROVIDER_DIRECT = "direct"      # 仅 IPv6：不建隧道（不在 PROVIDERS 里）
+PROVIDER_DIRECT = "direct"      # 不建隧道（IPv6 / 公网 IPv4，不在 PROVIDERS 里）
 # 樱花账号信息里取不到隧道上限时按免费账号算
 _SAKURA_FALLBACK_MAX_TUNNELS = 2
 # 隧道备注里的"世界名"：参与哈希区分存档，用不可能是真实世界文件夹名的写法
@@ -79,10 +79,10 @@ def is_direct(settings: dict | None) -> bool:
     return bool(settings) and settings.get("provider") == PROVIDER_DIRECT
 
 
-def prepare_direct_bridge() -> dict:
-    """仅 IPv6：没有隧道要建，返回与 prepare_*_bridge 相同结构的隧道信息（全部为空）。
-    本机没有稳定的公网 IPv6 时抛 ValueError（可直接显示的原因）。"""
-    if not ipv6_addr.stable_ipv6():
+def prepare_direct_bridge(public_v4: bool = False) -> dict:
+    """不建隧道：没有隧道要建，返回与 prepare_*_bridge 相同结构的隧道信息（全部为空）。
+    本机没有稳定的公网 IPv6、也没开公网 IPv4 直连（public_v4）时抛 ValueError（可直接显示的原因）。"""
+    if not public_v4 and not ipv6_addr.stable_ipv6():
         raise ValueError(t("netbridge.reason_no_ipv6"))
     return {"tunnel": None, "host": "", "relay_port": None, "node": None}
 
@@ -427,13 +427,14 @@ def room_name(cluster) -> str:
     return name or cluster.path.name
 
 
-def room_code_of(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0) -> room_code.RoomCode:
+def room_code_of(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0, direct_v4: str = "",
+                 direct_v4_port: int = 0) -> room_code.RoomCode:
     """这个存档当前的房间码内容。relay_ip 是调用方解析好的节点 IPv4（兜底用；解析不了或不是 IPv4 时不带）。
     只放连上房主必需的：节点域名、中继端口、房间密钥；改密码、改世界端口、节点换 IP 都不影响。
-    仅 IPv6：direct_addrs、direct_port 取运行中桥接状态里的本机地址和实际直连端口（端口被占用时会顺延，
-    不能用设置里的）；桥接还没绑上地址时抛 ValueError。"""
+    不建隧道：direct_addrs、direct_port 取运行中桥接状态里的本机地址和实际直连端口（端口被占用时会顺延，
+    不能用设置里的）；direct_v4、direct_v4_port 是公网 IPv4（或 DDNS 域名）与转发的端口；两样都没有时抛 ValueError。"""
     if is_direct(settings):
-        return room_code.direct(direct_addrs, direct_port, bytes.fromhex(settings["key"]))
+        return room_code.direct(direct_addrs, direct_port, bytes.fromhex(settings["key"]), direct_v4, direct_v4_port)
     host = settings["host"]
     try:
         fallback = relay_ip if relay_ip != host and ipaddress.ip_address(relay_ip).version == 4 else ""
@@ -442,5 +443,6 @@ def room_code_of(settings: dict, relay_ip: str = "", direct_addrs=(), direct_por
     return room_code.RoomCode(host, int(settings["relay_port"]), bytes.fromhex(settings["key"]), fallback)
 
 
-def build_room_code(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0) -> str:
-    return room_code.encode(room_code_of(settings, relay_ip, direct_addrs, direct_port))
+def build_room_code(settings: dict, relay_ip: str = "", direct_addrs=(), direct_port: int = 0, direct_v4: str = "",
+                    direct_v4_port: int = 0) -> str:
+    return room_code.encode(room_code_of(settings, relay_ip, direct_addrs, direct_port, direct_v4, direct_v4_port))

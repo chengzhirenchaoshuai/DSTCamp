@@ -19,8 +19,7 @@
 - 仅 IPv6（不建隧道）：下拉框最后一项，只要本机有稳定的公网 IPv6 就能开。房间码取自运行中的桥接（本机地址和
   实际直连端口），不缓存；开着房时标题行多一个「粘贴好友回码」（好友连不进来时发来的 DSR- 码，房主粘贴后主动
   打洞）。从隧道换成仅 IPv6 时删掉原来的牵线隧道（同换隧道类型）。
-- 公网 IPv4 直连：房间设置里牵线隧道下面一张卡片（一直显示，免得找不到；仅 IPv6 时开关变灰并说明原因），
-  开关按存档记（房主设置 public_v4），
+- 公网 IPv4 直连：房间设置里牵线隧道下面一张卡片（隧道牵线和不建隧道都能用），开关按存档记（房主设置 public_v4），
   开着房时切换就重启桥接；卡片下面一行显示是否已告诉好友、没告诉的原因（地址打码）。
 """
 
@@ -53,9 +52,10 @@ _CONTROL_PADDING = 44                        # 文字以外的边距、下拉箭
 # 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
 _OVERVIEW_TTL_S = 60
 _LOW_TRAFFIC = 1024 ** 3                    # 牵线隧道账号剩余流量低于 1 GB 时在房间卡片上提醒
-# 下拉框里的牵线方式：三种隧道 + 仅 IPv6（不建隧道）
+# 下拉框里的牵线方式：三种隧道 + 不建隧道（IPv6 / 公网 IPv4）
 _CHOICES = host_setup.PROVIDERS + (host_setup.PROVIDER_DIRECT,)
-_COPY_RETRY_MS, _COPY_RETRIES = 300, 10    # 仅 IPv6 刚开启时桥接还没绑上地址：复制房间码等一会儿再试
+# 不建隧道刚开启时桥接还没绑上地址、公网 IPv4 还在查（三个查询源各最多 4 秒）：复制房间码等一会儿再试
+_COPY_RETRY_MS, _COPY_RETRIES = 300, 40
 _REPLY_ERRORS = {"format": "netbridge.reply_err_format", "checksum": "netbridge.reply_err_checksum",
                  "room_code": "netbridge.reply_err_room_code", "room": "netbridge.reply_err_room",
                  "offline": "netbridge.reply_err_offline"}
@@ -402,7 +402,7 @@ class HostPanel(QWidget):
             self.body.show()
             dialog.body.addWidget(tunnel_card)
 
-            # 「公网 IPv4 直连」卡片：有公网 IPv4 的房主让没有 IPv6 的好友也能直连（隧道牵线才能用，仅 IPv6 时变灰）
+            # 「公网 IPv4 直连」卡片：有公网 IPv4 的房主让没有 IPv6 的好友也能直连（隧道牵线、不建隧道都能用）
             self._v4_card, v4_layout = section_card(t("netroom.v4_card"))
             v4_row = QHBoxLayout()
             v4_row.addWidget(dialog.text_label(t("netroom.v4_switch")), 1)
@@ -512,21 +512,21 @@ class HostPanel(QWidget):
 
     # ---- 公网 IPv4 直连 ----
     def _refresh_v4_card(self, enabled: bool) -> tuple:
-        """刷新「公网 IPv4 直连」卡片，返回影响弹窗高度的部分（状态行的文字）。
-        仅 IPv6（不建隧道）没有中继告诉好友公网 IPv4：开关变灰、显示为关，状态行说明换成隧道牵线后可用。"""
+        """刷新「公网 IPv4 直连」卡片，返回影响弹窗高度的部分（说明与状态行的文字）。
+        不建隧道时说明换成「地址写进房间码」的版本。"""
         settings = self._settings()
-        usable = self._selected_provider(settings) != host_setup.PROVIDER_DIRECT
-        on = usable and bool(settings and settings.get("public_v4"))
+        direct = self._selected_provider(settings) == host_setup.PROVIDER_DIRECT
+        on = bool(settings and settings.get("public_v4"))
         self._v4_switch.setChecked(on)
-        self._v4_switch.setEnabled(usable and not self._busy)
+        self._v4_switch.setEnabled(not self._busy)
         port = settings["direct_port"] if settings else host_setup.DEFAULT_DIRECT_PORT
-        self._v4_desc.setText(t("netroom.v4_desc", port=port))
-        text, color = self._v4_status_text(enabled, on) if usable else (t("netroom.v4_need_tunnel"), "TEXT_MUTED")
+        self._v4_desc.setText(t("netroom.v4_desc_direct" if direct else "netroom.v4_desc", port=port))
+        text, color = self._v4_status_text(enabled, on)
         self._v4_status.setText(text)
         self._v4_status.setVisible(bool(text))
         if color:
             self._v4_status.setStyleSheet(f"color: {theme.hex(color)};")   # 每次刷新重设，跟随主题切换
-        return (text,)
+        return direct, text
 
     def _v4_status_text(self, enabled: bool, on: bool) -> tuple[str, str | None]:
         """（文字, 颜色键）：开关打开时说明是否已告诉好友公网 IPv4；没打开时不显示。"""
@@ -549,7 +549,7 @@ class HostPanel(QWidget):
 
     def _on_v4_toggled(self, value: bool) -> None:
         cluster = self._cluster
-        if cluster is None or self._busy or self._selected_provider(self._settings()) == host_setup.PROVIDER_DIRECT:
+        if cluster is None or self._busy:
             self.refresh()
             return
         settings = dict(host_setup.ensure_host_settings(cluster))
@@ -557,6 +557,8 @@ class HostPanel(QWidget):
         app_settings.set_netbridge_host(cluster.path, settings)
         if settings["enabled"]:
             self.ctx.netbridge_host.restart(cluster)      # 按新设置重新拉起桥接（好友会自动重连）
+            if host_setup.is_direct(settings):            # 不建隧道：公网地址在房间码里，开关一变房间码就变
+                dialogs.show_toast(self._ui_parent(), t("netroom.v4_code_changed"))
         self.refresh()
 
     # ---- 留下的牵线隧道 ----
@@ -929,7 +931,9 @@ class HostPanel(QWidget):
             return False, None
         if provider == host_setup.PROVIDER_DIRECT:
             from dstools.features.netbridge import ipv6_addr
-            if not ipv6_addr.stable_ipv6():           # 本机读网卡，很快；没有就开不了，说明原因
+            settings = self._settings()
+            # 本机读网卡，很快；没有 IPv6 又没开公网 IPv4 就开不了，说明原因
+            if not ipv6_addr.stable_ipv6() and not (settings and settings.get("public_v4")):
                 dialogs.show_error(self._ui_parent(), t("netbridge.label"), t("netbridge.err_no_ipv6"))
                 return False, None
             return True, None
@@ -994,7 +998,7 @@ class HostPanel(QWidget):
         def work():
             settings = host_setup.ensure_host_settings(cluster)
             if provider == host_setup.PROVIDER_DIRECT:
-                return settings, host_setup.prepare_direct_bridge()
+                return settings, host_setup.prepare_direct_bridge(bool(settings.get("public_v4")))
             if provider == host_setup.PROVIDER_LOLIA:
                 return settings, host_setup.prepare_lolia_bridge(cluster, node_id)
             if provider == host_setup.PROVIDER_SAKURA:
