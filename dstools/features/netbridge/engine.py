@@ -20,6 +20,9 @@ IPv4 直连口（0.0.0.0:<端口>），ACK 之后经中继发 ADDR4 告诉玩家
 收到某玩家的包时（公网 IPv4 口的任何新来源；仅 IPv6 房间里在线玩家从新地址发来的 JOIN），先不采用这个地址，
 往它发一个带随机数的 PING（挑战），对方用房间密钥原样回 PONG 才认。重放旧包的人做不出新随机数的 PONG，
 伪造源地址的人收不到挑战。玩家本来就会回 PING，旧版玩家也兼容；代价是第一次连上多一个往返。
+不认识的玩家 ID 第一次 JOIN 也要先过挑战（隧道牵线经中继挑战），重放离线玩家的旧 JOIN 不会登记出「幽灵成员」；
+房主判断玩家还在不在按新鲜的往返（自己发的 PING 换回的 PONG，时间戳不超过 PONG_MAX_AGE_MS），不按收没收到包：
+重放的保活包只能证明有人在发，证明不了玩家还在。
 
 run() 阻塞运行直到 stop()，由调用方放进后台线程；日志与状态回调都在引擎线程里调用，界面要经
 post_to_ui 转到界面线程。日志用英文、IPv6 打码（日志包会被用户发到群里）。
@@ -51,6 +54,8 @@ PUNCH_TIMEOUT = 600.0           # 仅 IPv6：房主按回码往玩家打洞，�
 CHALLENGE_INTERVAL = 0.5        # 新来源验证：挑战多久重发一次
 CHALLENGE_TTL = 5.0             # 新来源验证：多久没回应就作废（对方再发包会重新挑战）
 MAX_CHALLENGES = 32             # 同时在验证的来源上限：伪造大量源地址时房主不跟着往外发一大片
+PONG_MAX_AGE_MS = 5000          # PONG 带回的发送时间早于这么久（或在未来）就当重放丢掉，不算往返
+VIA_RELAY, VIA_V4, VIA_V6 = "relay", "v4", "v6"   # 挑战走哪条路
 _SELECT_TIMEOUT = 0.1
 
 
@@ -216,7 +221,9 @@ class _BridgeBase:
         elif pkt.ptype == p.PONG:
             ping = p.decode_ping(pkt.body)
             if ping:
-                link.on_pong(path, time.monotonic(), (time.perf_counter() - ping[1]) * 1000)
+                rtt = (time.perf_counter() - ping[1]) * 1000
+                if 0 <= rtt <= PONG_MAX_AGE_MS:    # 重放的旧 PONG 不算往返（不续命、不污染延迟）
+                    link.on_pong(path, time.monotonic(), rtt)
 
     def _send_data(self, link: ps.Link, relay_sock, pid: int, game_port: int, client_port: int, payload: bytes):
         wire = p.wire_size(len(payload))
@@ -486,39 +493,41 @@ class HostBridge(_BridgeBase):
     def _links(self) -> list:
         return list(self.players.values())
 
-    def _challenge(self, pid: int, src: tuple, now: float, on_ok) -> None:
-        """没验证过的来源：往它发带随机数的 PING，等它回同样载荷的 PONG（见 _check_challenge）。
-        同一来源按 CHALLENGE_INTERVAL 重发同一个挑战；on_ok 用最新一次的（如最新的 JOIN 内容）。"""
-        key = (pid, src)
+    def _challenge(self, pid: int, via: str, src: tuple, now: float, on_ok) -> None:
+        """没验证过的来源：经 via（中继 / IPv4 直连口 / IPv6 直连口）往它发带随机数的 PING，等它回同样载荷的 PONG
+        （见 _check_challenge）。同一来源按 CHALLENGE_INTERVAL 重发同一个挑战；on_ok 用最新一次的（如最新的 JOIN 内容）。
+        经中继时 src 是本机 frpc 的地址（每个玩家一个）。"""
+        key = (pid, via, src)
         entry = self._challenges.get(key)
         if entry is None:
             if len(self._challenges) >= MAX_CHALLENGES:
                 return
             body = p.encode_ping(p.PATH_DIRECT, time.perf_counter()) + secrets.token_bytes(8)
             entry = self._challenges[key] = [body, 0.0, now, on_ok]
-            self.log(f"{self._who(pid)} new source {mask_ip(src[0])}, verifying")
+            where = "via relay" if via == VIA_RELAY else f"from {mask_ip(src[0])}"
+            self.log(f"{self._who(pid)} verifying {where}")
         entry[3] = on_ok
         if now - entry[1] < CHALLENGE_INTERVAL:
             return
         entry[1] = now
-        v6 = ":" in src[0]
-        sock = self.direct_sock if v6 else self.direct_sock4
+        sock = {VIA_RELAY: self.relay_sock, VIA_V4: self.direct_sock4, VIA_V6: self.direct_sock}[via]
         if sock is None:
             return
         try:
-            sock.sendto(p.seal(self.key, p.PING, pid, entry[0]), (src[0], src[1], 0, 0) if v6 else src)
+            sock.sendto(p.seal(self.key, p.PING, pid, entry[0]), (src[0], src[1], 0, 0) if via == VIA_V6 else src)
         except OSError:
             pass
 
-    def _check_challenge(self, pkt: p.Packet, src: tuple, now: float) -> bool:
+    def _check_challenge(self, pkt: p.Packet, via: str, src: tuple, now: float) -> bool:
         """是对某个挑战的正确回应：调用通过后的处理，返回 True（这个包不再按普通 PONG 处理）。"""
         if pkt.ptype != p.PONG:
             return False
-        entry = self._challenges.get((pkt.player_id, src))
+        key = (pkt.player_id, via, src)
+        entry = self._challenges.get(key)
         if entry is None or pkt.body != entry[0]:
             return False
-        del self._challenges[(pkt.player_id, src)]
-        self.log(f"{self._who(pkt.player_id)} source {mask_ip(src[0])} verified")
+        del self._challenges[key]
+        self.log(f"{self._who(pkt.player_id)} verified")
         entry[3](now)
         return True
 
@@ -563,6 +572,7 @@ class HostBridge(_BridgeBase):
         link = self.players.get(pid)
         if link is None:
             link = self.players[pid] = self._new_link(pid)
+            link.created_at = now
             how = " (direct)" if via_direct else ""
             self.log(f"{self._who(pid)} join{how} v{ep.version} ipv6={[mask_ipv6(a) for a in ep.addrs]}")
         if via_direct:
@@ -599,7 +609,14 @@ class HostBridge(_BridgeBase):
                 continue
             now = time.monotonic()
             link = self.players.get(pkt.player_id)
+            if self._check_challenge(pkt, VIA_RELAY, addr, now):
+                continue
             if pkt.ptype == p.JOIN:
+                if link is None:
+                    # 不认识的玩家 ID：经中继挑战，回得上才登记（中继节点等重放离线玩家的旧 JOIN 不会出幽灵成员）
+                    self._challenge(pkt.player_id, VIA_RELAY, addr, now, lambda t, k=pkt, a=addr, n=len(data):
+                                    self._on_join(k, a, t, n, via_direct=False))
+                    continue
                 self._on_join(pkt, addr, now, len(data), via_direct=False)
                 continue
             if link is None:
@@ -630,14 +647,14 @@ class HostBridge(_BridgeBase):
             except ValueError:
                 continue
             now = time.monotonic()
-            if self._check_challenge(pkt, (ip, addr[1]), now):
+            if self._check_challenge(pkt, VIA_V6, (ip, addr[1]), now):
                 continue
             if self.direct_only:
                 if pkt.ptype == p.JOIN:            # 仅 IPv6：JOIN 直接从直连进来（已过 HMAC 认证）
                     src = (ip, addr[1])
-                    if link is not None and link.direct.addr is not None and tuple(link.direct.addr[:2]) != src:
-                        # 在线玩家从新地址 JOIN（换了网，或别人重放它的旧 JOIN）：验证通过才改它的直连地址
-                        self._challenge(pkt.player_id, src, now, lambda t, k=pkt, a=src, n=len(data):
+                    if link is None or link.direct.addr is None or tuple(link.direct.addr[:2]) != src:
+                        # 新玩家，或在线玩家从新地址 JOIN（换了网，或别人重放它的旧 JOIN）：验证通过才登记、改地址
+                        self._challenge(pkt.player_id, VIA_V6, src, now, lambda t, k=pkt, a=src, n=len(data):
                                         self._on_join(k, a, t, n, via_direct=True))
                         continue
                     self._on_join(pkt, src, now, len(data), via_direct=True)
@@ -673,11 +690,12 @@ class HostBridge(_BridgeBase):
                 continue                           # JOIN 只走中继；不认识的等它经中继重新 JOIN
             now = time.monotonic()
             src = (addr[0], addr[1])
-            if self._check_challenge(pkt, src, now):
+            if self._check_challenge(pkt, VIA_V4, src, now):
                 continue
             if self._v4_src.get(pkt.player_id) != src:
                 # 没验证过的来源（第一次连上、玩家 NAT 换了映射，或别人重放的旧包）：先挑战，期间不收它的包
-                self._challenge(pkt.player_id, src, now, lambda t, i=pkt.player_id, a=src: self._v4_verified(i, a, t))
+                self._challenge(pkt.player_id, VIA_V4, src, now,
+                                lambda t, i=pkt.player_id, a=src: self._v4_verified(i, a, t))
                 continue
             d = link.direct
             if d.addr is None or _is_v4(d.addr) or not d.usable(now):
@@ -777,10 +795,11 @@ class HostBridge(_BridgeBase):
         if server is not None:
             self.server_state = server
         for pid, link in list(self.players.items()):
+            # 按新鲜往返（PONG 已核对过时间戳）判断，不按收没收到包：有人重放玩家离线前的包也续不了命
             if self.direct_only:
-                dead = now - link.direct.last_rx > DIRECT_ONLY_DROP
+                dead = now - max(link.direct.last_rt, link.created_at) > DIRECT_ONLY_DROP
             else:
-                dead = not link.relay.usable(now) and not link.direct.usable(now)
+                dead = now - max(link.relay.last_rt, link.direct.last_rt, link.created_at) > ps.RELAY_TIMEOUT
             if dead:
                 self._drop(pid, "timeout")
                 continue

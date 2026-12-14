@@ -374,6 +374,22 @@ def _replay_from_elsewhere(lb, family, host_addr, ptype, body):
         fake.close()
 
 
+def _replay_new_player(lb, family, host_addr):
+    """重放一个不在房间里的玩家的旧 JOIN：房主只回挑战，不登记成员（不出幽灵成员）。"""
+    ghost = 0x0BADBEEF
+    fake = socket.socket(family, socket.SOCK_DGRAM)
+    fake.bind((host_addr[0], 0))
+    fake.settimeout(2)
+    try:
+        fake.sendto(p.seal(bytes(16), p.JOIN, ghost, p.encode_join(bytes(16), [], 1, "幽灵")), host_addr)
+        pkt = p.open_packet(bytes(16), fake.recvfrom(2048)[0])
+        assert pkt and (pkt.ptype, pkt.player_id) == (p.PING, ghost)
+        time.sleep(0.3)
+        assert ghost not in lb.host.players and "幽灵" not in lb.host.names.values()
+    finally:
+        fake.close()
+
+
 def _free_udp_port(ip="127.0.0.1"):
     with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind((ip, 0))
@@ -508,6 +524,7 @@ def test_engine_direct_only_room_without_relay():
         finally:
             target.close()
 
+        _replay_new_player(lb, socket.AF_INET6, ("::1", lb.host.direct_port, 0, 0))
         # 别人重放这个玩家的旧 JOIN：房主先挑战新地址，不把玩家的直连地址改过去
         _replay_from_elsewhere(lb, socket.AF_INET6, ("::1", lb.host.direct_port, 0, 0), p.JOIN,
                                p.encode_join(bytes(16), ["::1"], 1, "小明"))
@@ -626,6 +643,37 @@ def test_engine_upgrades_to_direct_via_host_public_ipv4():
         assert lb.wait(lambda: lb.player.link.v4_peer is None and lb.player.link.current == ps.RELAY, 8)
         assert all(lb.echo_ok(f"r{i}".encode()) for i in range(5))
     finally:
+        lb.close()
+
+
+def test_engine_no_ghost_members_from_replayed_packets():
+    """防幽灵成员（隧道牵线）：重放不在房间里的玩家的旧 JOIN 只换来挑战，不登记；
+    玩家掉线（没发 BYE）后，有人继续经中继重放它的保活包和旧 PONG，房主仍按新鲜往返判它超时移出。"""
+    saved = ps.RELAY_TIMEOUT
+    lb = _Loopback([])
+    try:
+        assert lb.wait(lambda: lb.player.joined, 5)
+        relay = ("127.0.0.1", lb.host.relay_sock.getsockname()[1])
+        _replay_new_player(lb, socket.AF_INET, relay)
+        pid = lb.player.player_id
+        lb.player._shutdown = lambda: None              # 模拟掉线：退出时不发 BYE
+        lb.player.stop()
+        lb.threads[1].join(3)
+        ps.RELAY_TIMEOUT = 2.0
+        fake = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        fake.bind(("127.0.0.1", 0))
+        try:
+            end = time.monotonic() + 6
+            while pid in lb.host.players and time.monotonic() < end:
+                old = p.encode_ping(p.PATH_RELAY, time.perf_counter() - 10)
+                for ptype in (p.PING, p.PONG, p.HELLO):
+                    fake.sendto(p.seal(bytes(16), ptype, pid, old if ptype != p.HELLO else b""), relay)
+                time.sleep(0.2)
+            assert pid not in lb.host.players
+        finally:
+            fake.close()
+    finally:
+        ps.RELAY_TIMEOUT = saved
         lb.close()
 
 

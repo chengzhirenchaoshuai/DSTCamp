@@ -130,6 +130,7 @@ class Link:
         self.peer_path_at = 0.0
         self.trying_since = None      # 从何时起走中继、在尝试打通直连（对方报告了 IPv6 才算）；界面据此提示"仍在尝试"
         self.data_rx = self.data_tx = self.oversize = self.max_wire = 0
+        self.created_at = 0.0         # 房主视角：玩家通过验证、登记的时间（在线判断的起点）
 
     # ---- 收包 ----
     def on_rx(self, path: Path, now: float, size: int) -> None:
