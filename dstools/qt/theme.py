@@ -404,6 +404,7 @@ class Theme(QObject):
         level = app_settings.get_font_size_level()
         self._font_size_level = level if level in _FONT_SIZE_LEVEL_KEYS else "normal"
         self._registered_font_styles: set[str] = set()
+        self._button_tiers = app_settings.get_button_tiers_enabled()
         # 深浅色模式：light/dark/system。"跟随系统"要等 QApplication 建好后在 apply_to_app() 里才能确定
         self._scheme = app_settings.get_color_scheme()
         self._dark = self._scheme == "dark"
@@ -593,6 +594,22 @@ class Theme(QObject):
             self._refresh_explicit_fonts(self._font_size_level)
             self.changed.emit()
 
+    @property
+    def button_tiers(self) -> bool:
+        return self._button_tiers
+
+    def set_button_tiers(self, enabled: bool) -> None:
+        """开关按钮分主次（见 qss）：关掉后次要按钮也用实心主题色，给不习惯淡底色按钮的用户。"""
+        if enabled == self._button_tiers:
+            return
+        self._button_tiers = enabled
+        app_settings.set_button_tiers_enabled(enabled)
+        with _busy_cursor():
+            self.apply_to_app()
+            # 重设样式表会把控件字体还原成 Qt 存的旧字体，同切颜色主题，按层级重设一遍
+            self._refresh_explicit_fonts(self._font_size_level)
+            self.changed.emit()
+
     def set_color_scheme(self, scheme: str) -> None:
         """切换深浅色模式并保存；实际明暗没变（如系统本来就是浅色时选"跟随系统"）就不重设样式。"""
         if scheme == self._scheme or scheme not in app_settings.COLOR_SCHEMES:
@@ -756,6 +773,18 @@ class Theme(QObject):
         fw_bold = "normal" if self._font_style == "pixel" else "bold"
         # 字形左侧无留白的字体给文字标签留 1px，防止首列被控件边界裁掉；图片标签除外。
         label_pad = "1px" if self._font_style in _TIGHT_BEARING_STYLES else "0px"
+        # 按钮分主次（默认开）：次要按钮淡主题色底，有后果的悬停时文字、描边变红。用户在设置里关掉后，
+        # 次要按钮和主按钮一样实心，有后果的悬停时整块变红；设置窗口里的单选按钮（choice）靠主次表示
+        # 选中哪一项，始终保留次要样式。
+        if self._button_tiers:
+            secondary = 'QPushButton[variant="secondary"]'
+            risky_hover = (f'QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c["ERROR"]}; '
+                           f'border-color: {c["ERROR"]}; }}')
+        else:
+            secondary = 'QPushButton[variant="secondary"][choice="true"]'
+            risky_hover = (f'QPushButton[variant="secondary"][risky="true"]:hover, '
+                           f'QPushButton[variant="secondary"][risky="true"]:pressed {{ '
+                           f'background: {c["ERROR"]}; color: {c["ON_PRIMARY"]}; }}')
         return f"""
             QLabel {{ color: {c['TEXT']}; background: transparent; padding-left: {label_pad}; }}
             QLabel[{_LABEL_PIXMAP_PROP}="true"] {{ padding-left: 0px; }}
@@ -770,10 +799,10 @@ class Theme(QObject):
                主按钮本身无边框，加 1px 边框时内边距少 1px，切换可用状态时尺寸不变 */
             QPushButton:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
                 border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
-            QPushButton[variant="secondary"] {{ background: {_rgba(c['PRIMARY'], 105)}; color: {c['TEXT']};
+            {secondary} {{ background: {_rgba(c['PRIMARY'], 105)}; color: {c['TEXT']};
                 border: 1px solid {_rgba(c['PRIMARY'], 210)}; padding: 5px 15px; font-weight: normal; }}
-            QPushButton[variant="secondary"]:hover {{ background: {_rgba(c['PRIMARY'], 155)}; }}
-            QPushButton[variant="secondary"]:pressed {{ background: {_rgba(c['PRIMARY'], 185)}; }}
+            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 155)}; }}
+            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 185)}; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
                 background: {QColor(c['ERROR']).darker(120).name()}; }}
@@ -781,8 +810,7 @@ class Theme(QObject):
             QPushButton[variant="danger"]:disabled, QPushButton[variant="secondary"]:disabled {{
                 background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
                 border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
-            QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c['ERROR']};
-                border-color: {c['ERROR']}; }}
+            {risky_hover}
             QPushButton[flat="true"] {{ background: transparent; color: {c['TEXT']}; font-weight: normal;
                 border: none; border-radius: 5px; padding: 2px 8px; }}
             QPushButton[flat="true"]:disabled, QPushButton[link="true"]:disabled {{ border: none;

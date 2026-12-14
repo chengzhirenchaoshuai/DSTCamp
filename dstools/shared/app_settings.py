@@ -42,6 +42,7 @@ _KEY_CUSTOM_BG_DARK_MODE = "custom_bg_dark_mode"
 _KEY_CUSTOM_BG_LIGHT_ENABLED = "custom_bg_light_enabled"  # 浅色背景图「使用 / 不使用」，不使用时图片保留
 CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：沿用浅色 / 单独设置 / 不使用
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
+_KEY_BUTTON_TIERS = "button_tiers_enabled"
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
 _KEY_LITE_MODE_PROMPTED = "lite_mode_prompted"
@@ -706,6 +707,17 @@ def get_window_ornaments_enabled() -> bool:
 def set_window_ornaments_enabled(value: bool) -> None:
     data = load_settings()
     data[_KEY_WINDOW_ORNAMENTS] = value
+    save_settings(data)
+
+
+def get_button_tiers_enabled() -> bool:
+    """按钮是否分主次（次要按钮用淡底色），默认开启；关掉后所有按钮都是实心主题色。"""
+    return load_settings().get(_KEY_BUTTON_TIERS, True) is not False
+
+
+def set_button_tiers_enabled(value: bool) -> None:
+    data = load_settings()
+    data[_KEY_BUTTON_TIERS] = bool(value)
     save_settings(data)
 
 

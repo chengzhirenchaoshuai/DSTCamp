@@ -206,6 +206,8 @@ class SettingsWindow(dialogs.Dialog):
         for key, text in choices:
             btn = QPushButton(text)
             btn.setAutoDefault(False)
+            # 靠实心/淡底表示选中哪一项：关掉「区分主次按钮」后也保留次要样式（见 theme.qss）
+            btn.setProperty("choice", True)
             btn.clicked.connect(lambda _checked=False, k=key: (on_pick(k), sync()))
             row.addWidget(btn)
             buttons[key] = btn
@@ -299,6 +301,8 @@ class SettingsWindow(dialogs.Dialog):
         card, layout = section_card()
         self._switch(layout, t("theme.ornaments"), t("settings.ornaments_hint"),
                      app_settings.get_window_ornaments_enabled(), self._set_ornaments)
+        self._switch(layout, t("settings.button_tiers_label"), t("settings.button_tiers_hint"),
+                     theme.button_tiers, theme.set_button_tiers)
         page.addWidget(card)
         self._fill_font(page)
 
