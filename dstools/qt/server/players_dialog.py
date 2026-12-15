@@ -1,4 +1,4 @@
-"""控制台"在线玩家"弹窗：列出存档各世界的在线玩家（带角色头像），可复活鬼魂、杀死玩家。
+"""控制台"在线玩家"弹窗：列出存档各世界的在线玩家（带角色头像），可复活鬼魂、杀死、踢出或封禁玩家。
 
 查询方式：给每个已就绪的世界发一条带随机标记的 Lua 命令，轮询该进程最近的日志行，读到结束标记即完成
 （命令与解析见 features/local_service/player_commands.py）。命令按玩家所在世界发送：每个世界只认得自己的玩家。
@@ -208,12 +208,16 @@ class PlayersDialog(dialogs.Dialog):
         revive_btn.setEnabled(revivable)
         revive_btn.setToolTip("" if revivable else t("local.players_revive_disabled"))
         revive_btn.clicked.connect(lambda: self._act(proc, pc.revive_command(player.userid)))
-        kill_btn = dialogs.style_button(QPushButton(t("local.players_kill_btn")), "danger")
+        # 每行都有的操作统一用次要按钮，杀死、移出这类有后果的悬停才变红，列表不会一片红
+        kill_btn = dialogs.style_button(QPushButton(t("local.players_kill_btn")), "secondary", risky=True)
         kill_btn.setEnabled(alive)
         kill_btn.setToolTip("" if alive else t("local.players_kill_disabled"))
         kill_btn.clicked.connect(lambda: self._kill(proc, player))
-        layout.addWidget(revive_btn)
-        layout.addWidget(kill_btn)
+        remove_btn = dialogs.style_button(QPushButton(t("local.players_remove_btn")), "secondary", risky=True)
+        remove_btn.setToolTip(t("local.players_remove_hover"))
+        remove_btn.clicked.connect(lambda: self._remove(proc, player))
+        for button in (revive_btn, kill_btn, remove_btn):
+            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
     # ── 角色名与头像 ────────────────────────────────────────────────────
@@ -289,6 +293,23 @@ class PlayersDialog(dialogs.Dialog):
             return
         self._act(proc, pc.kill_command(player.userid))
 
+    def _remove(self, proc, player: pc.OnlinePlayer) -> None:
+        """踢出或封禁：命令发到玩家所在的世界（只有那个世界连着这名玩家）。"""
+        name = player.name or player.userid
+        choice = dialogs.ask_choice(
+            self, t("local.players_remove_title"), t("local.players_remove_text", name=name),
+            [(t("dlg.cancel_btn"), "cancel"), (t("local.players_kick_choice"), "kick"),
+             (t("local.players_ban_choice"), "ban")],
+            default="cancel", danger_values=("ban",))
+        if choice == "kick":
+            command, done_key = pc.kick_command(player.userid), "local.players_kicked"
+        elif choice == "ban":
+            command, done_key = pc.ban_command(player.userid), "local.players_banned"
+        else:
+            return
+        if self._send_then_refresh([(proc, command)]):
+            dialogs.show_toast(self, t(done_key, name=name), ms=2400)
+
     def _revive_all(self) -> None:
         procs = [proc for proc, players in self._results.values()
                  if any(p.state in pc.REVIVABLE_STATES for p in players)]
@@ -297,15 +318,16 @@ class PlayersDialog(dialogs.Dialog):
     def _act(self, proc, command: str) -> None:
         self._send_then_refresh([(proc, command)])
 
-    def _send_then_refresh(self, commands) -> None:
+    def _send_then_refresh(self, commands) -> bool:
         sent = [proc.send_command(command) for proc, command in commands if _ready(proc)]
         if not sent or not all(sent):
             self._status.setText(t("local.players_send_failed"))
-            return
+            return False
         self._status.setText(t("local.players_sent"))
         self._refresh_btn.setEnabled(False)
         self._set_revive_all(False, t("local.players_revive_all_loading"))
         self._refresh_later.start()
+        return True
 
     def done(self, result: int) -> None:
         # 关闭后不再轮询、不再发查询命令，后台头像结果也不再写回控件

@@ -13,6 +13,9 @@
   鬼魂发 "respawnfromghost"、尸体发 "respawnfromcorpse"（与 c_godmode 相同，事件不带参数也能处理）。
 - 杀死：游戏没有 c_kill；Health:Kill() 对无敌玩家无效，优先用能绕过无敌的 ForceKill()。
 - 每个世界的 AllPlayers 只有在本世界的玩家，所以按玩家所在世界发命令。
+- 踢出、封禁：与游戏内 /kick、/ban 相同（builtinusercommands.lua），TheNet:Kick/Ban 收的 clientid 就是 userid。
+  离线专服实测：任一世界执行 Ban，黑名单同步到所有世界，并把整份存档根目录的 blocklist.txt 按内存名单重写
+  （格式见 cluster_config/admin_manager.py）；关服不重写。运行中手工删掉的条目会在下一次游戏内封禁时被写回。
 """
 
 import re
@@ -166,3 +169,13 @@ def kill_command(userid: str) -> str:
             'if p and not p:HasTag("playerghost") and p.components.health~=nil '
             "and not p.components.health:IsDead() then local h=p.components.health "
             "if h.ForceKill then h:ForceKill() else h:Kill() end end")
+
+
+def kick_command(userid: str) -> str:
+    """把玩家踢出服务器（断开连接，对方可以马上重新加入）。与游戏内 /kick 相同，userid 即 clientid。"""
+    return f'TheNet:Kick("{_check_userid(userid)}")'
+
+
+def ban_command(userid: str) -> str:
+    """封禁玩家：断开连接并加入黑名单（与游戏内 /ban 相同）。"""
+    return f'TheNet:Ban("{_check_userid(userid)}")'

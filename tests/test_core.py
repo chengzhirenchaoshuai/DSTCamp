@@ -3383,5 +3383,22 @@ def test_connect_fetch_timeout_watchdog():
     assert len(calls["public_text"]) == 1, "穿透超时不该影响已经触发过的公网这一行"
 
 
+def test_blocklist_written_by_game_ban():
+    """游戏封禁后 blocklist.txt 是 0xBA 分隔的非 UTF-8 格式（离线专服实测样本），能读出 ID、删一条不动其余行。"""
+    from dstools.features.cluster_config.admin_manager import add_admin, read_adminlist, remove_admin
+
+    raw = (b"KU_manual01\xba\xba\xba\xba\xba\xba\n"
+           b"KU_cavesban1\xba\xba1797322064\xba\xbabantest\xba\n"
+           b"KU_masterban1\xba\xba1797322066\xba\xbabantest\xba\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "blocklist.txt"
+        path.write_bytes(raw)
+        assert read_adminlist(path) == ["KU_manual01", "KU_cavesban1", "KU_masterban1"]
+        assert remove_admin(path, "KU_cavesban1")
+        assert add_admin(path, "KU_new01") and not add_admin(path, "KU_masterban1")
+        assert path.read_bytes() == (b"KU_manual01\xba\xba\xba\xba\xba\xba\n"
+                                     b"KU_masterban1\xba\xba1797322066\xba\xbabantest\xba\nKU_new01\n")
+
+
 if __name__ == "__main__":
     run(globals())

@@ -2393,6 +2393,18 @@ STRINGS = {
         "local.players_kill_disabled": "玩家已经是鬼魂或尸体了",
         "local.players_refresh_btn": "刷新",
         "local.players_kill_confirm": "确定杀死“{name}”吗？玩家会变成鬼魂，开了无敌也会被杀死。",
+        "local.players_remove_btn": "移出…",
+        "local.players_remove_hover": "踢出或封禁这名玩家",
+        "local.players_remove_title": "移出玩家",
+        "local.players_remove_text": (
+            "要怎样移出“{name}”？\n\n"
+            "踢出：断开连接，对方可以马上重新进来。\n"
+            "封禁：断开连接并加入黑名单，之后再也进不来；要解除，到「服务器配置 → 黑名单」里删掉。"
+        ),
+        "local.players_kick_choice": "踢出",
+        "local.players_ban_choice": "封禁",
+        "local.players_kicked": "已踢出“{name}”",
+        "local.players_banned": "已封禁“{name}”，可在「服务器配置 → 黑名单」解除",
         "local.players_sent": "已发送，稍后自动刷新…",
         "local.players_send_failed": "发送失败：世界可能已停止，请刷新后重试。",
         "local.console_copy_log_btn": "复制{shard}日志",
@@ -5106,6 +5118,19 @@ STRINGS = {
         "local.players_kill_disabled": "This player is already a ghost or corpse",
         "local.players_refresh_btn": "Refresh",
         "local.players_kill_confirm": "Kill \"{name}\"? The player becomes a ghost, even with god mode on.",
+        "local.players_remove_btn": "Remove…",
+        "local.players_remove_hover": "Kick or ban this player",
+        "local.players_remove_title": "Remove Player",
+        "local.players_remove_text": (
+            "How do you want to remove \"{name}\"?\n\n"
+            "Kick: disconnects them; they can rejoin right away.\n"
+            "Ban: disconnects them and adds them to the blocklist so they can't come back. "
+            "To lift it, remove them under Server Config → Blocklist."
+        ),
+        "local.players_kick_choice": "Kick",
+        "local.players_ban_choice": "Ban",
+        "local.players_kicked": "Kicked \"{name}\"",
+        "local.players_banned": "Banned \"{name}\"; lift it under Server Config → Blocklist",
         "local.players_sent": "Sent; refreshing shortly…",
         "local.players_send_failed": "Failed to send: the world may have stopped. Refresh and try again.",
         "local.console_copy_log_btn": "Copy {shard} Log",
