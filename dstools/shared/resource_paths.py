@@ -89,6 +89,38 @@ def tool_binary_dir() -> Path:
     return Path(__file__).parent.parent.parent / "tools"
 
 
+# runtime_tool_path 的进程内结果：(工具相对路径, 落地目录) → (压缩源, 源签名, 落地文件, 落地签名)。
+# 解压加两次 SHA-256 每次约 0.2 秒，开服时每个世界都要取一次 frpc 路径，卡在界面线程上
+_runtime_tool_memo: dict[tuple[str, str], tuple[Path, tuple[int, int], Path, tuple[int, int]]] = {}
+
+
+def _file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _remembered_runtime_tool(key: tuple[str, str]) -> Path | None:
+    """上次校验过的落地文件：压缩源和落地文件的大小、修改时间都没变时直接沿用，否则作废重新解压校验。
+    落地文件被杀软隔离或删除时取不到签名，同样作废。"""
+    entry = _runtime_tool_memo.get(key)
+    if entry is None:
+        return None
+    packed, packed_sig, target, target_sig = entry
+    if _file_signature(packed) == packed_sig and _file_signature(target) == target_sig:
+        return target
+    _runtime_tool_memo.pop(key, None)
+    return None
+
+
+def _remember_runtime_tool(key: tuple[str, str], packed: Path, target: Path) -> None:
+    packed_sig, target_sig = _file_signature(packed), _file_signature(target)
+    if packed_sig is not None and target_sig is not None:
+        _runtime_tool_memo[key] = (packed, packed_sig, target, target_sig)
+
+
 def runtime_tool_path(relative: str | Path) -> Path:
     """返回长驻子进程可用的工具路径。
 
@@ -110,9 +142,17 @@ def runtime_tool_path(relative: str | Path) -> Path:
     if source.is_file() and not is_onefile_bundle:
         return source
 
+    runtime_root = data_dir("runtime_tools")
+    memo_key = (relative.as_posix(), str(runtime_root))
+    remembered = _remembered_runtime_tool(memo_key)
+    if remembered is not None:
+        return remembered
+
     if xz_source.is_file():
+        packed = xz_source
         data = lzma.decompress(xz_source.read_bytes())
     elif source.is_file():
+        packed = source
         data = source.read_bytes()
     else:
         # 不打进 EXE 的工具：用已下载或导入的副本，都没有时返回不存在的路径，由调用方提示下载
@@ -123,18 +163,20 @@ def runtime_tool_path(relative: str | Path) -> Path:
             # 旧版随包时解压过的副本（落地规则同下）还在就沿用，升级后不必为它重新下载
             tool = store_tool(relative.as_posix() + ".xz")
             if tool is not None and tool.unpacked_sha256:
-                previous = data_dir("runtime_tools") / tool.unpacked_sha256[:16] / relative
+                previous = runtime_root / tool.unpacked_sha256[:16] / relative
                 if previous.is_file() and hashlib.sha256(previous.read_bytes()).hexdigest() == tool.unpacked_sha256:
                     return previous
             return source
+        packed = stored
         data = lzma.decompress(stored.read_bytes()) if stored.suffix == ".xz" else stored.read_bytes()
 
     source_digest = hashlib.sha256(data).hexdigest()
-    target = data_dir("runtime_tools") / source_digest[:16] / relative
+    target = runtime_root / source_digest[:16] / relative
     if (
         target.is_file()
         and hashlib.sha256(target.read_bytes()).hexdigest() == source_digest
     ):
+        _remember_runtime_tool(memo_key, packed, target)
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
@@ -145,6 +187,7 @@ def runtime_tool_path(relative: str | Path) -> Path:
         temporary.unlink(missing_ok=True)
         if not target.is_file():
             raise
+    _remember_runtime_tool(memo_key, packed, target)
     return target
 
 

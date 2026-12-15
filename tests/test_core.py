@@ -987,6 +987,15 @@ def test_app_settings_toggles():
         assert xz_stable_tool.read_bytes() == b"frpc-compressed-payload"
         assert xz_stable_tool_again == xz_stable_tool
         assert xz_stable_tool_again.stat().st_mtime_ns == mtime_first
+        # 第二次起沿用进程内记住的结果；落地文件被杀软隔离（删掉）后要重新解压，不能返回不存在的路径
+        xz_stable_tool.unlink()
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "_MEIPASS", str(root / "bundle"), create=True),
+        ):
+            restored = runtime_tool_path("frpc-xz/frpc.exe")
+        assert restored == xz_stable_tool
+        assert restored.read_bytes() == b"frpc-compressed-payload"
 
         # 源码模式下仓库只有 .xz 没有裸文件时也要解压落地（曾因此误报"客户端文件缺失"）
         source_mode_tools = root / "source_mode_tools"
