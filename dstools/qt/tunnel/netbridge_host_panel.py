@@ -21,6 +21,8 @@
   打洞）。从隧道换成仅 IPv6 时删掉原来的牵线隧道（同换隧道类型）。
 - 公网 IPv4 直连：房间设置里牵线隧道下面一张卡片（隧道牵线和不建隧道都能用），开关按存档记（房主设置 public_v4），
   开着房时切换就重启桥接；卡片下面一行显示是否已告诉好友、没告诉的原因（地址打码）。
+  打开房间设置时后台用 UPnP 问路由器 WAN 口地址（shared/upnp_wan.py），在说明下面一行写是不是真公网
+  （运营商大内网、多层路由、路由器没开 UPnP 判断不了），不显示地址本身。
 """
 
 import html
@@ -42,7 +44,7 @@ from dstools.qt.tunnel.netbridge_log import TAG_DIRECT, TAG_DOWN, TAG_RELAY, chi
 from dstools.qt.tunnel.netbridge_room import RoomMembersView
 from dstools.qt.tunnel.node_picker import NodePickerDialog, lolia_choices, sakura_choices, sakura_rows
 from dstools.qt.widgets import ToggleSwitch, section_card
-from dstools.shared import app_settings
+from dstools.shared import app_settings, upnp_wan
 
 # 页面显示时多久刷新一次好友列表（延迟每秒都在变，NetbridgeHost 只在人数变化时发信号）
 _PLAYERS_REFRESH_MS = 2000
@@ -53,6 +55,8 @@ _CONTROL_PADDING = 44                        # 文字以外的边距、下拉箭
 # 名额用量多久重新查一次（每次切到这个页签时，距上次超过这么久才查，免得来回切页签反复联网）
 _OVERVIEW_TTL_S = 60
 _LOW_TRAFFIC = 1024 ** 3                    # 牵线隧道账号剩余流量低于 1 GB 时在房间卡片上提醒
+# 打开房间设置时问路由器 WAN 口地址（只在局域网收发，约 3 秒），距上次超过这么久才重问
+_V4_ROUTER_TTL_S = 120
 # 下拉框里的牵线方式：三种隧道 + 不建隧道（IPv6 / 公网 IPv4）
 _CHOICES = host_setup.PROVIDERS + (host_setup.PROVIDER_DIRECT,)
 # 不建隧道刚开启时桥接还没绑上地址、公网 IPv4 还在查（三个查询源各最多 4 秒）：复制房间码等一会儿再试
@@ -112,6 +116,9 @@ class HostPanel(QWidget):
         self._overview_at = 0.0
         self._overview_gen = 0
         self._room_names: dict[str, str] = {}     # 存档路径 -> 房间名（cluster.ini 的服务器名，保存配置时重读）
+        # 路由器 WAN 口查询：(查完的时刻, upnp_wan.WanResult；查询出错为 None)；路由器是整台电脑共用的，不分存档
+        self._v4_router: tuple[float, upnp_wan.WanResult | None] | None = None
+        self._v4_router_busy = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -426,6 +433,10 @@ class HostPanel(QWidget):
             self._v4_desc = dialog.text_label("", muted=True)
             self._v4_desc.setToolTip(t("netroom.v4_tip"))
             v4_layout.addWidget(self._v4_desc)
+            # 用 UPnP 问路由器 WAN 口地址，替用户判断是不是真公网（路由器没开 UPnP 时说明判断不了）
+            self._v4_router_label = dialog.text_label("")
+            self._v4_router_label.setToolTip(t("netroom.v4_tip"))
+            v4_layout.addWidget(self._v4_router_label)
             self._v4_need = dialog.text_label("")
             self._v4_need.setTextFormat(Qt.TextFormat.RichText)
             v4_layout.addWidget(self._v4_need)
@@ -481,6 +492,7 @@ class HostPanel(QWidget):
         self.refresh()
         self._update_row_widths()                  # 按弹窗里的实际字体量下拉框、节点按钮
         self._scan_bridges()                       # 后台查三种穿透上这个存档留下的牵线隧道
+        self._query_v4_router()                    # 后台问路由器 WAN 口地址，判断是不是真公网
         self._settings_dialog.adjustSize()
         # 弹窗只建一次、尺寸随内容变：每次打开都按当前尺寸摆到主窗口正中（Qt 只在第一次显示时居中）
         _center_frame_at(self._settings_dialog, self.window().frameGeometry().center())
@@ -550,7 +562,41 @@ class HostPanel(QWidget):
         self._v4_status.setVisible(bool(text))
         if color:
             self._v4_status.setStyleSheet(f"color: {theme.hex(color)};")   # 每次刷新重设，跟随主题切换
-        return direct, text
+        router_text, router_color = self._v4_router_text(enabled)
+        self._v4_router_label.setText(router_text)
+        self._v4_router_label.setStyleSheet(f"color: {theme.hex(router_color)};")
+        return direct, text, router_text
+
+    def _query_v4_router(self) -> None:
+        """后台用 UPnP 问路由器 WAN 口地址；距上次不到 _V4_ROUTER_TTL_S 秒或正在查时不重复。
+        只在局域网收发，不联网、不加端口映射。"""
+        entry = self._v4_router
+        if self._v4_router_busy or (entry is not None and time.monotonic() - entry[0] < _V4_ROUTER_TTL_S):
+            return
+        self._v4_router_busy = True
+
+        def finish(result) -> None:
+            self._v4_router_busy = False
+            self._v4_router = (time.monotonic(), result)
+            self.refresh()
+
+        run_async(upnp_wan.query_wan_ip, finish, lambda _exc: finish(None))
+
+    def _v4_router_text(self, enabled: bool) -> tuple[str, str]:
+        """（文字, 颜色键）：路由器 WAN 口是不是公网地址。WAN 口是公网、本机也查到了公网 IPv4 时再对一下，
+        不一样多半是开着代理或有多条宽带。不显示 WAN 口地址本身（截图、日志包会发到群里）。"""
+        if self._v4_router is None:
+            return t("netroom.v4_router_checking"), "TEXT_MUTED"
+        result = self._v4_router[1]
+        kind = upnp_wan.wan_kind(result.wan_ip) if result is not None and result.wan_ip else "unknown"
+        if kind == "public":
+            public = self.ctx.netbridge_host.status(self._cluster).get("public_v4") if enabled else None
+            if public and public != result.wan_ip:
+                return t("netroom.v4_router_mismatch"), "BANNER_TEXT"
+            return t("netroom.v4_router_public"), "SUCCESS"
+        if kind in ("cgnat", "private"):
+            return t(f"netroom.v4_router_{kind}"), "BANNER_TEXT"
+        return t("netroom.v4_router_unknown"), "TEXT_MUTED"
 
     def _v4_status_text(self, enabled: bool, on: bool) -> tuple[str, str | None]:
         """（文字, 颜色键）：开关打开时说明是否已告诉好友公网 IPv4；没打开时不显示。"""
