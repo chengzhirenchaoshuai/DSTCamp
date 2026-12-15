@@ -92,6 +92,10 @@ class _DraftContext:
         # 保存房间设置后的重启提示要用；缺了它向导里保存就抛 AttributeError（11-24 Cluster_1 用户）
         return []
 
+    def live_command_procs(self, _cluster) -> list:
+        # 草稿存档不会在运行，黑名单改动不用发给专服
+        return []
+
     def goto_tab(self, _key: str) -> None:
         pass
 

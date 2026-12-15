@@ -14,8 +14,10 @@
 - 杀死：游戏没有 c_kill；Health:Kill() 对无敌玩家无效，优先用能绕过无敌的 ForceKill()。
 - 每个世界的 AllPlayers 只有在本世界的玩家，所以按玩家所在世界发命令。
 - 踢出、封禁：与游戏内 /kick、/ban 相同（builtinusercommands.lua），TheNet:Kick/Ban 收的 clientid 就是 userid。
-  离线专服实测：任一世界执行 Ban，黑名单同步到所有世界，并把整份存档根目录的 blocklist.txt 按内存名单重写
-  （格式见 cluster_config/admin_manager.py）；关服不重写。运行中手工删掉的条目会在下一次游戏内封禁时被写回。
+  离线专服实测：各世界的内存黑名单互不同步，主世界那份是准的。从世界执行 Ban 会转交主世界，由主世界记下并把
+  存档根目录的 blocklist.txt 按它的内存名单整份重写（格式见 cluster_config/admin_manager.py）；关服不重写。
+  运行中只改文件不发命令的话，下一次游戏内封禁会按内存名单写回。运行中增删黑名单的发送顺序见
+  qt/pages/server_config.py 的 _blocklist_command。
   不能踢管理员：游戏内 /kick、/ban 对管理员直接拒绝（usercommands.lua 的 cantargetadmin）；真机对令牌主人
   执行 TheNet:Kick 无效（专服自身的 ClientObject 也用令牌主人的 userid），界面对管理员禁用移出。
 """
@@ -196,5 +198,11 @@ def kick_command(userid: str) -> str:
 
 
 def ban_command(userid: str) -> str:
-    """封禁玩家：断开连接并加入黑名单（与游戏内 /ban 相同）。"""
+    """封禁玩家：断开连接并加入黑名单（与游戏内 /ban 相同）。对不在线的 ID 也有效。"""
     return f'TheNet:Ban("{_check_userid(userid)}")'
+
+
+def unban_command(userid: str) -> str:
+    """解封：从运行中专服的内存黑名单里删掉这个 ID（与游戏「服务器管理 → 封禁」页删除一条的做法相同）。"""
+    return ('local l={} for _,v in ipairs(TheNet:GetBlacklist() or {}) do '
+            f'if v.userid~="{_check_userid(userid)}" then table.insert(l,v) end end TheNet:SetBlacklist(l)')

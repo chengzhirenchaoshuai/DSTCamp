@@ -19,6 +19,7 @@ from dstools.features.cluster_config.config_manager import save_cluster_config, 
 from dstools.features.cluster_config.local_server_data import (
     load_local_server_data, merge_local_values, save_local_server_data, validate_local_values,
 )
+from dstools.features.local_service import player_commands
 from dstools.features.mod.shardindex import (
     LOCAL_SAVE_HOSTED, LOCAL_SAVE_OPEN, LOCAL_SAVE_RUNNING, ShardIndexError,
 )
@@ -59,12 +60,30 @@ def _scroll(inner: QWidget) -> QScrollArea:
     return area
 
 
+def _blocklist_command(kid: str, added: bool, is_master: bool) -> str:
+    """黑名单增删时发给某个世界的命令（离线专服实测，主世界加洞穴）：
+
+    - 各世界各有一份内存名单、互不同步，只有主世界那份是准的：从世界执行 Ban 会转交主世界，
+      由主世界记下并重写 blocklist.txt，从世界自己的名单不变。所以封禁只发主世界，从世界只补一条踢出。
+    - 解封（SetBlacklist）只改执行它的世界，并按该世界的名单重写整份文件；从世界的名单是开服时读的旧版，
+      所以先发从世界、稍后再发主世界，让文件最后由主世界写成准的。
+    """
+    if added:
+        return player_commands.ban_command(kid) if is_master else player_commands.kick_command(kid)
+    return player_commands.unban_command(kid)
+
+
+_MASTER_UNBAN_DELAY_MS = 1500  # 等从世界执行完解封（会重写文件）再发主世界，文件以主世界为准
+
+
 class IdListPanel(QWidget):
     """管理员/黑名单共用："每行一个 Klei ID"的纯文本文件，区别只在路径存在 Cluster 的哪个属性上。"""
 
-    def __init__(self, ctx, title_key: str, path_attr: str, default_filename: str):
+    def __init__(self, ctx, title_key: str, path_attr: str, default_filename: str, live_command=None):
+        """live_command(ID, 是否添加, 是否主世界) 返回让运行中专服立即生效的命令；不给就只能重启生效。"""
         super().__init__()
         self._ctx, self._title_key = ctx, title_key
+        self._live_command = live_command
         self._path_attr, self._default_filename = path_attr, default_filename
         self._row_ids: list[str | None] = []
         layout = QVBoxLayout(self)
@@ -171,7 +190,7 @@ class IdListPanel(QWidget):
             setattr(cluster, self._path_attr, path)
             self._status.setText(t("admin.added", id=kid))
             self.load(cluster)
-            self._prompt_restart(cluster, t("admin.added", id=kid))
+            self._apply_change(cluster, kid, True, t("admin.added", id=kid))
             return
         self._status.setText(t("admin.already_exists"))
         dialogs.show_info(self.window(), t("admin.duplicate_title"), t("admin.already_exists_msg", id=kid))
@@ -189,10 +208,44 @@ class IdListPanel(QWidget):
             self._status.setText(t("admin.removed", id=kid))
         self.load(cluster)
         if removed:
-            self._prompt_restart(cluster, t("admin.removed", id=kid))
+            self._apply_change(cluster, kid, False, t("admin.removed", id=kid))
+
+    def _apply_change(self, cluster, kid: str, added: bool, text: str) -> None:
+        """名单只在开服时读取。黑名单例外：世界都已就绪时把封禁/解封发给专服，立即生效、不用重启；
+        其余情况（管理员名单、世界还在启动中、找不到主世界、发送失败）弹框说明重启后生效。没在运行就只更新状态行。"""
+        procs = self._ctx.live_command_procs(cluster) if self._live_command else []
+        master_name = master_shard_name(cluster) if procs else ""
+        master = next((proc for proc in procs if proc.shard_name == master_name), None)
+        if master is not None:
+            try:
+                commands = [(proc, self._live_command(kid, added, proc is master)) for proc in procs]
+            except ValueError:  # 不是标准格式的 ID 拼不进命令，按重启生效处理
+                commands = []
+            others = [(proc, command) for proc, command in commands if proc is not master]
+            path = getattr(cluster, self._path_attr)
+            saved = path.read_bytes()  # 刚改好的名单；从世界会先用旧名单重写文件，主世界没接上时据此恢复
+            if commands and all([proc.send_command(command) for proc, command in others]):
+                master_command = next(command for proc, command in commands if proc is master)
+                if added:
+                    self._finish_live(cluster, master, master_command, kid, added, text, path, saved)
+                else:
+                    QTimer.singleShot(_MASTER_UNBAN_DELAY_MS, lambda: self._finish_live(
+                        cluster, master, master_command, kid, added, text, path, saved))
+                return
+        self._prompt_restart(cluster, text)
+
+    def _finish_live(self, cluster, master, command: str, kid: str, added: bool, text: str,
+                     path, saved: bytes) -> None:
+        if not master.send_command(command):  # 主世界刚好停了：恢复刚改好的名单，下次开服生效
+            path.write_bytes(saved)
+            self._prompt_restart(cluster, text)
+            return
+        done = t("blocklist.live_added" if added else "blocklist.live_removed", id=kid)
+        self._status.setText(done)
+        dialogs.show_info(self.window(), t(self._title_key), done)
 
     def _prompt_restart(self, cluster, text: str) -> None:
-        """名单只在开服时读取：世界运行中改了，弹框说明重启后生效。没在运行就只更新状态行，不打扰。"""
+        """世界运行中改了名单、又没法立即生效时，弹框说明重启后生效。没在运行就只更新状态行，不打扰。"""
         if restart_prompt.running_hint(self._ctx, cluster):
             restart_prompt.show_saved(self.window(), self._ctx, cluster, t(self._title_key), text)
 
@@ -376,7 +429,7 @@ class ServerConfigPage(Page):
 
         # 3) 管理员 4) 黑名单 5) 令牌
         self._admin = IdListPanel(ctx, "admin.title", "adminlist_path", "adminlist.txt")
-        self._block = IdListPanel(ctx, "blocklist.title", "blocklist_path", "blocklist.txt")
+        self._block = IdListPanel(ctx, "blocklist.title", "blocklist_path", "blocklist.txt", _blocklist_command)
         self._token = TokenPanel(ctx)
         for widget in (self._admin, self._block, self._token):
             self._stack.addWidget(widget)

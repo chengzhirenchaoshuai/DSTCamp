@@ -310,7 +310,9 @@ class PlayersDialog(dialogs.Dialog):
         if choice == "kick":
             command, done_key = pc.kick_command(player.userid), "local.players_kicked"
         elif choice == "ban":
-            command, done_key = pc.ban_command(player.userid), "local.players_banned"
+            # 从世界的 Ban 会转交主世界记进黑名单，本世界是否同时断开没实测，补一条踢出确保断开
+            command = f"{pc.ban_command(player.userid)} {pc.kick_command(player.userid)}"
+            done_key = "local.players_banned"
         else:
             return
         if self._send_then_refresh([(proc, command)]):

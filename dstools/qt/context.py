@@ -217,6 +217,16 @@ class AppContext(QObject):
             return LOCAL_SAVE_HOSTED
         return local_save_play_state(cluster)
 
+    def live_command_procs(self, cluster: Cluster) -> list:
+        """能让改动立即生效的专服进程：存档所有在跑的世界都已就绪时返回它们，没有在跑或有世界还在启动/停止中时
+        返回空列表（启动中的世界可能已读过旧名单，这时只能重启生效）。"""
+        active = (ServerStatus.STARTING, ServerStatus.RUNNING, ServerStatus.STOPPING)
+        procs = [proc for shard in cluster.shards
+                 if (proc := self.manager.get(cluster.path, shard.name)) and proc.status in active]
+        if all(proc.status == ServerStatus.RUNNING and proc.world_ready for proc in procs):
+            return procs
+        return []
+
     def running_shard_names(self, cluster: Cluster) -> list[str]:
         """这个存档下仍在启动/运行/停止中的世界（世界文件被进程占着时不能覆盖或删除）。"""
         active = (ServerStatus.STARTING, ServerStatus.RUNNING, ServerStatus.STOPPING)

@@ -699,6 +699,8 @@ STRINGS = {
         # Blocklist / 黑名单 (NEW)
         "blocklist.title": "黑名单",
         "blocklist.empty": "(无黑名单人员)",
+        "blocklist.live_added": "已封禁 {id}，正在运行的服务器已立即生效（对方在线会被踢下线），不用重启。",
+        "blocklist.live_removed": "已解封 {id}，正在运行的服务器已立即生效，对方现在就能进来，不用重启。",
         # 令牌
         "token.title": "服务器令牌",
         "token.show": "显示",
@@ -3404,6 +3406,8 @@ STRINGS = {
         # 黑名单
         "blocklist.title": "Blocklist",
         "blocklist.empty": "(No blocked players)",
+        "blocklist.live_added": "Banned {id}. It took effect on the running server right away (they are kicked if online); no restart needed.",
+        "blocklist.live_removed": "Unbanned {id}. It took effect on the running server right away, so they can join now; no restart needed.",
         # 令牌
         "token.title": "Server Token",
         "token.show": "Show",

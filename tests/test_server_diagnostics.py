@@ -433,6 +433,12 @@ def test_console_player_commands_run_in_lua() -> None:
     lua.execute(pc.list_players_command("ab12cd35"))
     players, _done = pc.parse_player_lines(output, "ab12cd35")
     assert [(p.role, p.removable) for p in players] == [("owner", False), ("admin", False), ("", True)]
+    # 解封：只删掉这个 ID，其余条目（含它们的字段）原样交回 SetBlacklist
+    lua.execute('BL = {{userid="KU_a", name="x"}, {userid="KU_b"}} '
+                'TheNet.GetBlacklist = function(self) return BL end '
+                'TheNet.SetBlacklist = function(self, l) BL = l end')
+    lua.execute(pc.unban_command("KU_a"))
+    assert lua.eval("#BL") == 1 and lua.eval("BL[1].userid") == "KU_b"
     lua.execute("TheNet = nil")
     output.clear()
     assert pc.parse_player_lines(output, "ffff0000") == ([], False)  # 别的查询的结果不混进来
