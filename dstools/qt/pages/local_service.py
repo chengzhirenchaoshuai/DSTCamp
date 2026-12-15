@@ -4616,17 +4616,36 @@ class LocalServicePage(Page):
         """开机自动启动（命令行带 --autostart）后恢复上次在运行、且没被用户手动停止的服务器，全程不弹窗。"""
         if get_autostart_enabled():
             self._resume_shards(get_resume_shards(), after_restart=False)
+        else:
+            self._auto_restart.log_resume("开机恢复", "带 --autostart 启动，但「开机自动启动」已关闭，不恢复开服")
 
     def resume_after_restart(self, resume: dict[str, list[str]]) -> None:
         """程序自更新或重启后，拉回重启前为此停掉的服务器（app_settings.take_restart_resume），全程不弹窗。"""
         self._resume_shards(resume, after_restart=True)
 
     def _resume_shards(self, resume: dict[str, list[str]], *, after_restart: bool) -> None:
+        # 不恢复的原因都写进 auto_restart.log：用户反馈"软件起来了、存档没起来"时据此判断是哪种情况
+        label = "重启恢复" if after_restart else "开机恢复"
+        if not resume:
+            self._auto_restart.log_resume(
+                label, "没有要恢复的世界（上次的世界都已手动停止、退出程序时选了一并关闭，或还没开过服）")
+            return
+        found: set[str] = set()
         for cluster in self.ctx.env.clusters:
-            names = resume.get(str(cluster.path))
-            # 本地存档手动启动前要同步存档，不适合无人值守，只恢复服务器存档
-            if names and cluster.platform == Platform.STEAM and cluster.source == SaveSource.SERVER:
+            key = str(cluster.path)
+            names = resume.get(key)
+            if not names:
+                continue
+            found.add(key)
+            # 本地存档手动启动前要同步存档，不适合无人值守；WeGame 不支持直接启动专服。只恢复 Steam 服务器存档
+            if cluster.platform != Platform.STEAM:
+                self._auto_restart.log_resume(label, f"跳过 {cluster.name}：WeGame 存档不支持自动开服（{key}）")
+            elif cluster.source != SaveSource.SERVER:
+                self._auto_restart.log_resume(label, f"跳过 {cluster.name}：本地存档不支持自动开服，只恢复服务器存档（{key}）")
+            else:
                 self._auto_restart.start_resume(cluster, names, after_restart=after_restart)
+        for key in sorted(set(resume) - found):
+            self._auto_restart.log_resume(label, f"找不到存档，跳过：{key}（已删除、改名，或存档根目录变了）")
 
     def retranslate(self) -> None:
         self.on_cluster_changed(self.get_cluster())

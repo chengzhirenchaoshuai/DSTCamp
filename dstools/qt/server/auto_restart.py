@@ -231,8 +231,18 @@ class AutoRestartController(QObject):
         LuaJIT 副本过期等沿用崩溃重启的处理），拉起前先更新过期的 Mod。after_restart：程序自更新或重启后
         拉回重启前停掉的世界（流程相同，日志和提醒措辞不同）。"""
         names = {name for name in shard_names}
+        what = "程序重启后恢复开服" if after_restart else "开机自动恢复开服"
+        known = {s.name for s in ordered_shards(cluster)}
+        missing = sorted(names - known)
+        if missing:
+            self._log(cluster, f"{what}：存档里已没有世界 {'、'.join(missing)}，跳过")
         targets = [s for s in ordered_shards(cluster) if s.name in names and not self._running(cluster, s.name)]
-        if not targets or self.busy(cluster):
+        if not targets:
+            if names & known:
+                self._log(cluster, f"{what}：{'、'.join(sorted(names & known))} 已在运行，不用再拉起")
+            return
+        if self.busy(cluster):
+            self._log(cluster, f"{what}：存档正在自动重启或更新重启中，本次不再拉起")
             return
         state = self._state(cluster)
         self._stop_timer(state)
@@ -242,7 +252,6 @@ class AutoRestartController(QObject):
         state.crashed_at = time.time()
         state.attempts = state.conflicts = 0
         state.registered = state.switched = state.switch_pending = False
-        what = "程序重启后恢复开服" if after_restart else "开机自动恢复开服"
         self._log(cluster, f"{what}：{'、'.join(s.name for s in targets)}")
         self._update_mods_then(cluster, state, lambda: self._start(cluster, state, self._target_shards(cluster, state)))
 
@@ -629,6 +638,10 @@ class AutoRestartController(QObject):
 
     def _log(self, cluster, message: str) -> None:
         append_log(self._log_path, cluster.name, message)
+
+    def log_resume(self, label: str, message: str) -> None:
+        """开机/重启后恢复开服时与具体存档无关的记录（没有要恢复的世界、存档已不存在等）。"""
+        append_log(self._log_path, label, message)
 
     def _notify(self, message: str, title: str = "") -> None:
         tray = getattr(self._page.window(), "tray", None)
