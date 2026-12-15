@@ -45,6 +45,8 @@ _STEAMCMD_LOG_TAIL_BYTES = 256 * 1024
 _STEAMCMD_USER_RE = re.compile(r"(Logging in user ')[^']*(')")
 _STEAMCMD_STEAMID_RE = re.compile(r"\[U:1:[1-9]\d*\]")
 _FRPC_LOG_TAIL_BYTES = 512 * 1024
+# 无人值守日志（崩溃/更新重启、开机恢复开服）只追加不轮换，只收末尾一段
+_AUTO_RESTART_LOG_TAIL_BYTES = 256 * 1024
 _NAT_LABELS = {"sakura": "樱花", "lolia": "Lolia", "selfhost": "自建 frp"}
 # 本机客户端日志：当前一份加最新几份备份，只收与服务器日志同一时段的，每份只留末尾一段
 _CLIENT_LOG_TAIL_BYTES = 512 * 1024
@@ -526,6 +528,12 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     frpc_text = _read_tail(frpc_log_path(cluster_path), _FRPC_LOG_TAIL_BYTES)
     if frpc_text is not None:
         tails.append(("DSTCamp/frpc.log", frpc_text))
+    # 用户说"开机后软件起来了、存档没起来"或自动重启没生效时，看这里记的原因
+    from dstools.features.local_service.auto_restart import auto_restart_log_path
+
+    auto_restart_text = _read_tail(auto_restart_log_path(), _AUTO_RESTART_LOG_TAIL_BYTES)
+    if auto_restart_text is not None:
+        tails.append(("DSTCamp/auto_restart.log", auto_restart_text))
     tails.extend(client_tails)
     mods: dict[str, str] = {}
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -552,6 +560,8 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
             manifest.append("DSTCamp/frpc.log：没有记录（本存档没由 DSTCamp 启动过 frpc，或只接管过遗留的 frpc 进程）")
         if network_report is None:
             manifest.append("DSTCamp/network_check.txt：最近 3 天没做过网络体检")
+        if auto_restart_text is None:
+            manifest.append("DSTCamp/auto_restart.log：没有记录（没发生过自动重启、更新重启或开机恢复开服）")
         if not any(arcname == "DSTCamp/resubscribe.log" for _source, arcname in files):
             manifest.append("DSTCamp/resubscribe.log：没有记录（没在 DSTCamp 里修复过未登记的 Mod）")
         if not client_tails:

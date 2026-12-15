@@ -24,7 +24,7 @@ from dstools.features.cluster_config.config_manager import load_cluster_config
 from dstools.features.local_service import luajit_injector, save_integrity
 from dstools.features.local_service.auto_restart import (
     CRASH_RESTART_DELAY, MAX_CRASH_RESTARTS, TOKEN_BUSY_RECHECK, TOKEN_WAIT_LIMIT, CrashBudget, append_log,
-    is_restartable,
+    auto_restart_log_path, is_restartable,
 )
 from dstools.features.local_service.shard_helpers import RUNNING_LIKE, ordered_shards
 from dstools.i18n import t
@@ -32,7 +32,6 @@ from dstools.qt.threads import run_async
 from dstools.shared.app_settings import (
     get_auto_restart_enabled, get_token_switch_after_minutes, get_token_switch_on_timeout,
 )
-from dstools.shared.resource_paths import data_dir
 from dstools.shared.token_manager import read_token, token_fingerprint
 
 
@@ -66,7 +65,7 @@ class AutoRestartController(QObject):
         self._outdated: dict[str, set[str]] = {}
         # 运行中发现过的过期 Mod（存档路径 -> {工坊 ID: 名字}，横幅提示用）；存档的世界全部停下后清掉，重新开服仍过期会再报
         self._outdated_notice: dict[str, dict[str, str]] = {}
-        self._log_path = data_dir("auto_restart") / "auto_restart.log"
+        self._log_path = auto_restart_log_path()
         # 一起更新开服程序的一组存档：各自关服后在这里等，全部停下才更新一次（存档路径 -> 更新完后的回调）
         self._game_group: set[str] = set()
         self._game_waiters: dict[str, object] = {}

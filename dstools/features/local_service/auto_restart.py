@@ -76,6 +76,13 @@ def countdown_marks(total_seconds: int) -> list[int]:
     return [total] + [mark for mark in COUNTDOWN_MARKS if mark < total]
 
 
+def auto_restart_log_path() -> Path:
+    """无人值守（崩溃/更新重启、开机恢复开服）日志的位置；日志包也收录它。"""
+    from dstools.shared.resource_paths import data_dir
+
+    return data_dir("auto_restart") / "auto_restart.log"
+
+
 def append_log(log_path: Path, cluster_name: str, message: str) -> None:
     """每次自动重启的动作与结果追加到日志，用于统计 Klei 实际的令牌释放时长。"""
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

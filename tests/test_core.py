@@ -2772,11 +2772,15 @@ def test_console_only_log_in_bundle():
         for line in ("[ds-shell] DllMain mode=0", "[00:00:00]: CurlRequestManager::ClientThread::Main()",
                      "\tMemory Load: 22%", ""):
             second.line(line)
+        # 开机恢复开服、自动重启的记录也要进日志包（用户反馈"开机后存档没起来"时看原因）
+        from dstools.features.local_service.auto_restart import append_log, auto_restart_log_path
+        append_log(auto_restart_log_path(), "开机恢复", "跳过 Cluster_1：本地存档不支持自动开服")
 
         zip_path = create_log_bundle(cluster, output_dir=Path(tmp) / "out")
         with zipfile.ZipFile(zip_path) as archive:
             current = archive.read("Master/dstcamp_console.txt").decode("utf-8")
             previous = archive.read("Master/dstcamp_console_prev.txt").decode("utf-8")
+            assert "本地存档不支持自动开服" in archive.read("DSTCamp/auto_restart.log").decode("utf-8")
         assert "[ds-shell] DllMain" in current and "CurlRequestManager" not in current and "Memory Load" not in current
         assert "loaded Injector" in previous and "0xE06D7363" in previous, "上一次运行的记录和退出码要留下"
 

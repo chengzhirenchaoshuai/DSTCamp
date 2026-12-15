@@ -106,12 +106,20 @@ def main() -> int:
     # 程序自更新或重启前停掉的服务器：不论模式都取出清掉（切到客户端模式时作废，免得切回来时意外开服）
     from dstools.shared.app_settings import take_restart_resume
     restart_resume = take_restart_resume()
+    from dstools.features.local_service.autostart import AUTOSTART_FLAG
+    autostarted = AUTOSTART_FLAG in sys.argv[1:]
+    if autostarted:
+        # 一启动就记一行：日志里完全没有这行，说明开机启动项没生效（被任务管理器禁用、安全软件拦截或没登录 Windows）
+        from dstools.features.local_service.auto_restart import append_log, auto_restart_log_path
+        append_log(auto_restart_log_path(), "开机恢复",
+                   "客户端模式只加入别人的房间，不恢复开服" if window.client_mode
+                   else "开机自动启动了 DSTCamp，5 秒后恢复开服")
     if not window.client_mode:
         # 开机自动启动：按当前程序路径同步注册表；带 --autostart 启动时，稍等界面和启动检查起来后恢复开服
-        from dstools.features.local_service.autostart import AUTOSTART_FLAG, sync_registered
+        from dstools.features.local_service.autostart import sync_registered
         from dstools.shared.app_settings import get_autostart_enabled
         sync_registered(get_autostart_enabled())
-        if AUTOSTART_FLAG in sys.argv[1:]:
+        if autostarted:
             QTimer.singleShot(5000, window.pages["local"].resume_after_boot)
         elif restart_resume:
             QTimer.singleShot(5000, lambda: window.pages["local"].resume_after_restart(restart_resume))

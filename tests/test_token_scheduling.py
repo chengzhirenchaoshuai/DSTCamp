@@ -436,7 +436,7 @@ def test_auto_restart_controller_flow() -> None:
         crash = SimpleNamespace(category="unknown", title="服务器启动失败")
         conflict = SimpleNamespace(category="token_conflict", title="令牌注册冲突")
         key = str(cluster.path)
-        with patch.object(controller_module, "data_dir", return_value=root / "logs"), \
+        with patch.object(controller_module, "auto_restart_log_path", return_value=root / "logs" / "auto_restart.log"), \
                 patch.object(controller_module, "get_auto_restart_enabled", return_value=True), \
                 patch.object(controller_module, "get_token_switch_on_timeout", side_effect=lambda: opts["switch"]), \
                 patch.object(controller_module, "get_token_switch_after_minutes",
@@ -772,7 +772,7 @@ def test_game_update_group_restart() -> None:
             for proc, nonce in list(ustate.queries.items()):
                 controller.feed_lines(proc, [f"[00:01:00]: DSTCampA:{nonce}\t0\t0"])
 
-        with patch.object(controller_module, "data_dir", return_value=root / "logs"), \
+        with patch.object(controller_module, "auto_restart_log_path", return_value=root / "logs" / "auto_restart.log"), \
                 patch.object(controller_module, "get_auto_restart_enabled", return_value=False), \
                 patch.object(controller_module, "get_token_switch_on_timeout", return_value=False), \
                 patch.object(controller_module, "get_token_switch_after_minutes", return_value=0), \
