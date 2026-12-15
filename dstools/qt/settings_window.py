@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from dstools.i18n import get_lang, t
 from dstools.qt import dialogs
+from dstools.features.local_service.autostart import startup_problem
 from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
 from dstools.qt.widgets import ToggleSwitch, section_card
@@ -530,8 +531,31 @@ class SettingsWindow(dialogs.Dialog):
         card, layout = section_card(t("unattended.boot_section"))
         self._switch(layout, t("unattended.keep_awake_label"), t("unattended.keep_awake_hint"),
                      app_settings.get_keep_awake_enabled(), app_settings.set_keep_awake_enabled)
+
+        def show_autostart_status() -> None:
+            """开关开着时显示下次开机恢复哪些存档；启动项被禁用或被删时用醒目的颜色说明怎么办。"""
+            enabled = app_settings.get_autostart_enabled()
+            issue = startup_problem(enabled)
+            problem.setVisible(issue is not None)
+            if issue is not None:
+                problem.setText(t(f"unattended.autostart_{issue}"))
+            names = self._resume_cluster_names()
+            status.setVisible(enabled and issue is None)
+            status.setText(t("unattended.autostart_next", names=("、" if get_lang() == "zh" else ", ").join(names))
+                           if names else t("unattended.autostart_next_none"))
+
+        def autostart_toggled(enabled: bool) -> bool:
+            ok = self._set_autostart(enabled)
+            show_autostart_status()
+            return ok
+
         self._switch(layout, t("unattended.autostart_label"), t("unattended.autostart_hint"),
-                     app_settings.get_autostart_enabled(), self._set_autostart)
+                     app_settings.get_autostart_enabled(), autostart_toggled)
+        status = self._hint(layout, "")  # 状态放在开关和说明下面
+        problem = self.error_label()
+        layout.addWidget(problem)
+        show_autostart_status()
+        self._value_refreshers.append(show_autostart_status)
         page.addWidget(card)
 
     def _fill_network(self, page: QVBoxLayout) -> None:
@@ -615,6 +639,15 @@ class SettingsWindow(dialogs.Dialog):
             return True
         dialogs.show_warning(self, t("unattended.autostart_label"), t("unattended.autostart_failed"))
         return False
+
+    def _resume_cluster_names(self) -> list[str]:
+        """下次开机会恢复的存档名：记下的世界里属于 Steam 服务器存档的（本地存档、WeGame、已删除的不恢复）。"""
+        from dstools.models import Platform, SaveSource
+
+        resume = app_settings.get_resume_shards()
+        return [cluster.name for cluster in self._window.ctx.env.clusters
+                if resume.get(str(cluster.path)) and cluster.platform == Platform.STEAM
+                and cluster.source == SaveSource.SERVER]
 
     def _set_ornaments(self, enabled: bool):
         """轻量模式下点缀不显示，主窗口会弹提示并不保存，开关退回。"""

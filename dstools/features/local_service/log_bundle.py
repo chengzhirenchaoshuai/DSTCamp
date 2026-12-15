@@ -314,6 +314,19 @@ def _nat_summary(shard_names, nat_owners) -> list[str]:
     return [f"内网穿透：{nat}", f"大厅加速：{'已开启' if get_lobby_accel_enabled() else '未开启'}"]
 
 
+def _autostart_summary() -> str:
+    """开机自动恢复开服的开关与启动项状态：用户说"开机后存档没起来"时先看这一行。"""
+    from dstools.features.local_service.autostart import startup_problem
+    from dstools.shared.app_settings import get_autostart_enabled
+
+    enabled = get_autostart_enabled()
+    if not enabled:
+        return "开机自动启动：关闭"
+    detail = {"disabled": "但启动项在任务管理器「启动」页被禁用，开机不会运行",
+              "missing": "但注册表里没有启动项（可能被安全软件删除）"}.get(startup_problem(enabled), "启动项正常")
+    return f"开机自动启动：开启，{detail}"
+
+
 def _luajit_summary() -> str:
     """LuaJIT 补丁是否装在当前开服程序上及其版本；读不出来不影响打包。"""
     from dstools.features.local_service import luajit_injector, server_runtime
@@ -515,6 +528,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         f"世界：{'、'.join(shard_names) or '未识别'}",
         *_nat_summary(shard_names, nat_owners),
         _luajit_summary(),
+        _autostart_summary(),
         *(status_lines or []),
         *client_sound_lines(client_tails),
         registry_line,

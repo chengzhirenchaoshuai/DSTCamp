@@ -14,6 +14,7 @@ from pathlib import Path
 AUTOSTART_FLAG = "--autostart"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _VALUE_NAME = "DSTCamp"
+_APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 
 def launch_command() -> str:
@@ -55,6 +56,33 @@ def set_registered(enabled: bool) -> bool:
         return True
     except OSError:
         return False
+
+
+def disabled_by_windows() -> bool:
+    """开机启动项在任务管理器「启动」页（或 Windows 设置的启动应用）里被禁用：Run 项还在，但开机不运行。
+
+    禁用状态记在 Explorer 的 StartupApproved 下 Run 子键的同名值里（12 字节）：首字节 0x02/0x06 为启用，
+    0x03 为禁用、后 8 字节是禁用时间（本机实测 Steam 被禁用时为 03 加时间戳，与公开资料一致），按首字节为奇数判禁用。
+    没有这个值说明从没被改过，即启用。"""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APPROVED_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, _VALUE_NAME)
+    except OSError:
+        return False
+    return isinstance(value, bytes) and len(value) >= 4 and bool(value[0] & 1)
+
+
+def startup_problem(enabled: bool) -> str | None:
+    """开关开着时开机启动项是否真能生效：disabled（被系统禁用）、missing（注册表里没有，多半被安全软件删了）
+    或 None（正常，或开关本来就关着）。"""
+    if not enabled or sys.platform != "win32":
+        return None
+    if registered_command() is None:
+        return "missing"
+    return "disabled" if disabled_by_windows() else None
 
 
 def sync_registered(enabled: bool) -> None:
