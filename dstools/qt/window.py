@@ -944,15 +944,25 @@ class MainWindow(QWidget):
         if choice == "fix":
             self.show_cache_dir_dialog()
 
-    def start_update_check(self) -> None:
-        """启动时后台查一次最新 Release，失败不重试。有新版本时始终点亮状态栏提示，
-        "提醒更新"开关打开（默认）时才额外弹窗并在后台预下载。"""
+    # 查到新版本却取不到自动更新所需的清单时（网络抖动、发版后 Gitee 还没同步完），隔这么久静默重查，最多几次
+    _UPDATE_RECHECK_MS = 5 * 60 * 1000
+    _UPDATE_RECHECK_LIMIT = 3
+
+    def start_update_check(self, attempt: int = 0) -> None:
+        """启动时后台查一次最新 Release，查询失败不重试。有新版本时始终点亮状态栏提示，
+        "提醒更新"开关打开（默认）时才额外弹窗并在后台预下载。
+        打包版查到的新版本暂时不能自动更新时先不弹"手动下载"窗，过几分钟重查，几次仍不行才弹。"""
+        from dstools.qt.self_update import can_install_automatically
         from dstools.shared.update_check import check_latest_release
 
         def done(result) -> None:
             if not is_update_available(result):
                 return
             self.show_update_notice(result)
+            if (getattr(sys, "frozen", False) and not can_install_automatically(result)
+                    and attempt < self._UPDATE_RECHECK_LIMIT):
+                QTimer.singleShot(self._UPDATE_RECHECK_MS, lambda: self.start_update_check(attempt + 1))
+                return
             if get_remind_update_enabled():
                 # 先在后台预下载，用户读更新说明时已在下载；关了"提醒更新"就不主动占用流量
                 self._updater.prefetch(result)
@@ -998,8 +1008,30 @@ class MainWindow(QWidget):
         self._updater.prompt(release)
 
     def _open_update_notice(self, _url: str) -> None:
-        if self._update_release is not None:
-            self._updater.prompt(self._update_release)
+        release = self._update_release
+        if release is None:
+            return
+        from dstools.qt.self_update import can_install_automatically
+
+        if not getattr(sys, "frozen", False) or can_install_automatically(release):
+            self._updater.prompt(release)
+            return
+        # 记下的结果不能自动更新（多半是当时网络抖动或发版还没同步完）：点提示时先重查一次，
+        # 免得一直弹同一个只能去下载页的窗口
+        from dstools.shared.update_check import check_latest_release
+
+        self._update_notice.setText(t("about.checking_update"))
+
+        def done(result) -> None:
+            fresh = result if is_update_available(result) else release
+            self.show_update_notice(fresh)
+            self._updater.prompt(fresh)
+
+        def failed(_exc: Exception) -> None:
+            self.show_update_notice(release)
+            self._updater.prompt(release)
+
+        run_async(check_latest_release, done, failed)
 
     def set_update_progress(self, percent: int | None) -> None:
         """下载中显示进度条和百分比；None 恢复成"发现新版本"链接。"""
