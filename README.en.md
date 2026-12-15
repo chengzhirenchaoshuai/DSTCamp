@@ -94,7 +94,7 @@ security/       Credentials: SSH keys and host trust, WireGuard/Mihomo configs, 
 
 ## ☕ Sponsor
 
-DSTCamp is free and open source, maintained by the author in their spare time. If it helped you, feel free to buy the author a drink by scanning the code below with WeChat (also available from "Sponsor" in the app's menu bar). Every feature stays free for everyone. Every bit of support keeps the updates coming.
+DSTCamp is free and open source, maintained by the author in their spare time. If it helped you, feel free to buy the author a drink by scanning the code below with WeChat (also available from "Sponsor" in the app's menu bar). Every bit of support keeps the updates coming.
 
 <p align="center">
   <img alt="WeChat tip QR code" src="icons/ui/sponsor_wechat.png" width="220">
