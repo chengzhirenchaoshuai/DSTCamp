@@ -135,6 +135,7 @@ class NetbridgeHost(QObject):
         self._runs: dict[str, _Run] = {}
         self._tails: dict[str, deque] = {}   # 各桥接 frpc 最后几行输出，退出时据此给出原因
         self._logs: dict[str, LogBuffer] = {}  # 存档路径 -> 连接日志（DSTCamp 运行期间保留，停服后仍可查看）
+        self._supervise = supervise
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         if supervise:
@@ -147,9 +148,17 @@ class NetbridgeHost(QObject):
             app.aboutToQuit.connect(self.shutdown)
 
     # ---- 对外 ----
+    @property
+    def active(self) -> bool:
+        """本次运行是否启用房主侧（完整模式且没在设置里关掉好友直连；改设置要重启才变）。"""
+        return self._supervise
+
     def status(self, cluster) -> dict:
         """{"state": off|starting|running|error, "error": str, "server": offline|starting|ready,
-        "players": [...], "direct": n, "relay": n}。running 只表示房间开放（好友能连进来），专服状态看 server。"""
+        "players": [...], "direct": n, "relay": n}。running 只表示房间开放（好友能连进来），专服状态看 server。
+        不巡检（客户端模式、好友直连在设置里关掉）时桥接不会拉起，一律按未开启。"""
+        if not self._supervise:
+            return {"state": "off"}
         settings = app_settings.get_netbridge_host(cluster.path) if cluster else None
         if not settings or not settings["enabled"]:
             return {"state": "off"}
@@ -288,6 +297,8 @@ class NetbridgeHost(QObject):
     def bundle_line(self, cluster) -> str:
         """日志包里的一行状态（中文，给群机器人和开发者看）；不写房间码和节点地址。"""
         settings = app_settings.get_netbridge_host(cluster.path)
+        if not self._supervise:
+            return "好友直连：已在「设置 → 常规」里关闭"
         status = self.status(cluster)
         state = status["state"]
         if state == "off":
@@ -371,6 +382,8 @@ class NetbridgeHost(QObject):
         return cluster.path / "__netbridge__"
 
     def _tick(self) -> None:
+        if not self._supervise:      # restart() 等会直接调用；不巡检时一律不拉起
+            return
         self._watch_frpc()
         enabled = set(app_settings.get_netbridge_enabled_clusters())
         for key in list(self._runs):

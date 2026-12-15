@@ -1102,7 +1102,7 @@ class SelfHostPanel(QWidget):
             if (port := app_settings.get_selfhost_frp_mapping(cluster.path, shard.name)) is not None:
                 ports.append((port, "udp"))
         # 好友直连的桥接隧道也走自建节点时，它的端口一起检查
-        settings = app_settings.get_netbridge_host(cluster.path)
+        settings = app_settings.get_netbridge_host(cluster.path) if self.ctx.netbridge_host.active else None
         if settings and settings["enabled"] and settings["provider"] == netbridge_setup.PROVIDER_SELFHOST \
                 and (port := netbridge_setup.selfhost_bridge_port(cluster.path)) is not None:
             ports.append((port, "udp"))

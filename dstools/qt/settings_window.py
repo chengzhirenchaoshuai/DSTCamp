@@ -278,6 +278,10 @@ class SettingsWindow(dialogs.Dialog):
                      app_settings.get_remind_update_enabled(), app_settings.set_remind_update_enabled)
         self._switch(layout, t("settings.lite_mode_label"), t("settings.lite_mode_hint"),
                      app_settings.get_lite_mode_enabled(), self._window.set_lite_mode)
+        # 客户端模式只有加入房间一页，好友直连就是全部功能，不给关
+        if not self._window.client_mode:
+            self._switch(layout, t("settings.netbridge_feature_label"), t("settings.netbridge_feature_hint"),
+                         app_settings.get_netbridge_feature_enabled(), self._window.set_netbridge_feature)
         page.addWidget(card)
 
         card, layout = section_card()

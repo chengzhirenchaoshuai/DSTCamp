@@ -47,6 +47,7 @@ from dstools.qt.widgets import (
 from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
     get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
+    get_netbridge_feature_enabled, set_netbridge_feature_enabled,
     get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
     set_connect_code_use_ip, set_creation_wizard_size, set_hide_local_saves, set_lite_mode_enabled, set_lite_mode_prompted,
     set_window_ornaments_enabled, set_window_position, set_window_size,
@@ -639,7 +640,12 @@ class MainWindow(QWidget):
         self._settle = QTimer(self, singleShot=True, interval=150)
         self._settle.timeout.connect(self._end_resize)
         self.client_mode = is_client_mode()   # 启动时定下，切换模式要重启
-        self._tab_keys = CLIENT_TAB_KEYS if self.client_mode else TAB_KEYS
+        # 好友直连可在「设置 → 常规」关掉（同样重启生效）：关掉后不建它的页签，房主侧也不巡检、不拉起桥接
+        self.netbridge_enabled = not self.client_mode and get_netbridge_feature_enabled()
+        if self.client_mode:
+            self._tab_keys = CLIENT_TAB_KEYS
+        else:
+            self._tab_keys = [key for key in TAB_KEYS if key != "netbridge" or self.netbridge_enabled]
 
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(t("app.title"))
@@ -690,7 +696,8 @@ class MainWindow(QWidget):
         # 好友直连房主侧：随开服自动拉起，页面构造时就要能查状态，所以先于页面创建
         from dstools.qt.tunnel.netbridge_host import NetbridgeHost
         from dstools.qt.tunnel.netbridge_join import PlayerSession
-        ctx.netbridge_host = NetbridgeHost(ctx, supervise=not self.client_mode)   # 客户端模式不开服，不用巡检
+        # 客户端模式不开服、好友直连被关掉时都不巡检（不拉起房主桥接，状态一律按未开启）
+        ctx.netbridge_host = NetbridgeHost(ctx, supervise=self.netbridge_enabled)
         # 好友直连玩家侧连接：不随页面创建，切页签、关窗口都不影响
         ctx.netbridge_player = PlayerSession(self)
         # 好友进出房间、房主服务器开关、掉线重连等：窗口不在前台时发托盘通知
@@ -1364,6 +1371,14 @@ class MainWindow(QWidget):
         from dstools.shared.app_settings import forget_resume_shards
         forget_resume_shards([(str(proc.cluster_path), proc.shard_name) for proc in running])
         self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self.quit_app()))
+
+    def set_netbridge_feature(self, enabled: bool) -> None:
+        """「设置 → 常规」的好友直连开关：先写设置，再问要不要现在重启（页签和房主侧在启动时装配）。
+        选「否」或重启中途取消都不撤回设置，下次启动生效；改回本次运行的状态则不用重启。"""
+        set_netbridge_feature_enabled(enabled)
+        if enabled != self.netbridge_enabled and dialogs.ask_yes_no(
+                self, t("settings.netbridge_feature_label"), t("settings.netbridge_feature_restart")):
+            self.restart_app()
 
     def switch_app_mode(self) -> None:
         """设置菜单「切换到客户端模式 / 完整模式」：确认后重启生效（窗口按模式装配）。

@@ -1165,8 +1165,10 @@ class LocalServicePage(Page):
         for row in (self._lan_row, self._public_row, self._nat_row):
             connect_layout.addWidget(row)
         # 公网直连那行隐藏、也没开内网穿透和好友直连时，一句话告诉房主外地朋友怎么进（详细说明在悬停提示里）
-        self._remote_hint = QLabel(t("local.remote_join_short"))
-        self._remote_hint.setToolTip(t("local.remote_join_hint"))
+        # 好友直连在设置里关掉时，提示里不再叫人去用它
+        nofd = "" if self.ctx.netbridge_host.active else "_nofd"
+        self._remote_hint = QLabel(t(f"local.remote_join_short{nofd}"))
+        self._remote_hint.setToolTip(t(f"local.remote_join_hint{nofd}"))
         self._remote_hint.setProperty("muted", True)
         self._remote_hint.setWordWrap(True)
         self._remote_hint.setVisible(False)
@@ -4054,7 +4056,8 @@ class LocalServicePage(Page):
         没开映射时穿透行整行不显示，免得「未映射」让人以为还得去配；开了映射照常显示。
         三样都没有时，提示外地朋友用好友直连、开穿透或走大厅。"""
         cluster = self.get_cluster()
-        netbridge = bool(cluster) and bool((get_netbridge_host(cluster.path) or {}).get("enabled"))
+        netbridge = (bool(cluster) and self.ctx.netbridge_host.active
+                     and bool((get_netbridge_host(cluster.path) or {}).get("enabled")))
         no_remote = self._public_row.isHidden() and not netbridge
         unmapped = self._nat_state == "nomap"
         self._nat_row.setVisible(no_remote or not unmapped)

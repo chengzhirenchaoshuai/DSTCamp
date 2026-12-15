@@ -78,6 +78,7 @@ _KEY_LOLIA_LAST_NODE = "lolia_last_node_id"
 _KEY_LOLIA_CLIENT_ID = "lolia_oauth_client_id"
 _KEY_LOLIA_MAPPINGS = "lolia_mappings"
 _KEY_NETBRIDGE_HOSTS = "netbridge_hosts"  # {存档路径: 好友直连房主设置}，见 get_netbridge_host
+_KEY_NETBRIDGE_FEATURE = "netbridge_feature_enabled"  # 完整模式是否启用「好友直连」页签，见 get_netbridge_feature_enabled
 _KEY_NETBRIDGE_MY_NAME = "netbridge_my_name"  # 好友直连里显示的名字（用户自己设的），见 features/netbridge/identity
 _KEY_NETBRIDGE_RANDOM_NAME = "netbridge_random_name"  # 没设名字、读不到 Steam 昵称时用的随机名字（生成后不变）
 _KEY_NETBRIDGE_RECENT_ROOMS = "netbridge_recent_rooms"  # 好友直连玩家侧连上过的房间，见 features/netbridge/recent_rooms
@@ -729,6 +730,18 @@ def get_lite_mode_enabled() -> bool:
 def set_lite_mode_enabled(value: bool) -> None:
     data = load_settings()
     data[_KEY_LITE_MODE] = value
+    save_settings(data)
+
+
+def get_netbridge_feature_enabled() -> bool:
+    """完整模式是否启用好友直连，默认启用。关闭后（重启生效）不建「好友直连」页签、不拉起房主桥接；
+    各存档的房间设置和牵线隧道原样保留，重新启用即恢复。客户端模式只有加入房间一页，不受它影响。"""
+    return bool(load_settings().get(_KEY_NETBRIDGE_FEATURE, True))
+
+
+def set_netbridge_feature_enabled(value: bool) -> None:
+    data = load_settings()
+    data[_KEY_NETBRIDGE_FEATURE] = bool(value)
     save_settings(data)
 
 
