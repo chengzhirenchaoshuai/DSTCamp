@@ -1,10 +1,11 @@
-"""设置窗口与菜单触发的次级弹窗：Windows Defender 排除项、缓存目录、服务器存档目录、手动更新、关于。"""
+"""设置窗口与菜单触发的次级弹窗：Windows Defender 排除项、缓存目录、服务器存档目录、手动更新、关于、赞助。"""
 
 import os
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from dstools import __version__
@@ -19,7 +20,7 @@ from dstools.shared.app_settings import (
     set_remind_update_enabled,
 )
 from dstools.shared import tool_store
-from dstools.shared.resource_paths import cache_root_dir, default_cache_root_dir, validate_cache_root
+from dstools.shared.resource_paths import bundled_resource_dir, cache_root_dir, default_cache_root_dir, validate_cache_root
 from dstools.shared.update_check import check_latest_release, is_newer_version
 from dstools.shared.windows_defender import (
     DefenderState, change_defender_exclusion, check_defender_exclusion,
@@ -577,3 +578,33 @@ class AboutDialog(dialogs.Dialog):
             self._update_status.style().polish(self._update_status)
 
         run_async(check_latest_release, done, error)
+
+
+_SPONSOR_QR_PATH = bundled_resource_dir() / "icons" / "ui" / "sponsor_wechat.png"
+_SPONSOR_QR_SIZE = 240  # 二维码逻辑边长，手机扫码足够清楚，也不会把小窗口撑大
+
+
+class SponsorDialog(dialogs.Dialog):
+    """"赞助"：一句说明加作者的微信赞赏码。图片按屏幕缩放比缩到物理像素，避免高缩放屏上发糊。"""
+
+    def __init__(self, window):
+        super().__init__(window, t("menu.sponsor"), "sm")
+        self.body.addWidget(self.text_label(t("sponsor.message")))
+
+        pixmap = QPixmap(str(_SPONSOR_QR_PATH))
+        if pixmap.isNull():
+            self.body.addWidget(self.text_label(t("sponsor.qr_missing"), muted=True))
+        else:
+            dpr = self.devicePixelRatioF()
+            side = round(_SPONSOR_QR_SIZE * dpr)
+            scaled = pixmap.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+            scaled.setDevicePixelRatio(dpr)
+            image = QLabel()
+            image.setPixmap(scaled)
+            image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.body.addWidget(image)
+
+        close_btn = QPushButton(t("dlg.confirm_btn"))
+        close_btn.clicked.connect(self.accept)
+        self.add_footer(right=[close_btn])

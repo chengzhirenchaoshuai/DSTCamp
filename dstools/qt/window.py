@@ -202,7 +202,7 @@ class TitleBar(QWidget):
 
 
 class MenuStrip(QWidget):
-    """标题栏下方的文字菜单条：设置 / 关于，都直接打开窗口。主题、深浅色等都在设置窗口的「外观」里
+    """标题栏下方的文字菜单条：设置 / 关于 / 赞助，都直接打开窗口。主题、深浅色等都在设置窗口的「外观」里
     （浅色、深色模式各有自己的颜色主题，菜单里直接点主题分不清改的是哪个模式，所以不设主题菜单）。
     「刷新全部」在存档栏有按钮，另登记 F5 快捷键（客户端模式没有存档栏，不登记）。
 
@@ -218,7 +218,8 @@ class MenuStrip(QWidget):
         self._layout.setSpacing(10)
         self._buttons: dict[str, QPushButton] = {}
         for key, handler in (("menu.settings", lambda: self._window.show_settings_window()),
-                             ("menu.about", self._window.show_about_dialog)):
+                             ("menu.about", self._window.show_about_dialog),
+                             ("menu.sponsor", self._window.show_sponsor_dialog)):
             button = QPushButton()
             button.setFlat(True)
             button.clicked.connect(handler)
@@ -936,6 +937,11 @@ class MainWindow(QWidget):
         from dstools.qt.settings_dialogs import AboutDialog
 
         AboutDialog(self).exec()
+
+    def show_sponsor_dialog(self) -> None:
+        from dstools.qt.settings_dialogs import SponsorDialog
+
+        SponsorDialog(self).exec()
 
     def check_cache_dir_on_startup(self) -> None:
         """中文用户名导致默认缓存路径不可用时，在启动后主动引导修复。"""

@@ -59,6 +59,7 @@ STRINGS = {
         "menu.lang_en": "English",
         "menu.settings": "设置",
         "menu.about": "关于",
+        "menu.sponsor": "赞助",
         # Themes -- switching takes effect immediately, no restart needed
         "theme.gray": "灰色",
         "theme.ornaments": "窗口点缀",
@@ -218,6 +219,8 @@ STRINGS = {
         "about.repo_label": "项目地址：",
         "about.repo_link_text": "Github",
         "about.remind_update_label": "提醒更新",
+        "sponsor.message": "DSTCamp 免费开源，如果它帮到了你，可以用微信扫码请作者喝杯奶茶。\n赞助全凭自愿，不影响任何功能。",
+        "sponsor.qr_missing": "赞赏码图片缺失，请到交流群 463227692 联系作者。",
         "about.check_update_btn": "检查更新",
         "about.checking_update": "正在检查更新…",
         "about.check_update_failed": "检查失败，请检查网络连接",
@@ -2773,6 +2776,7 @@ STRINGS = {
         "menu.lang_en": "English",
         "menu.settings": "Settings",
         "menu.about": "About",
+        "menu.sponsor": "Sponsor",
         # Themes -- switching takes effect immediately, no restart needed
         "theme.gray": "Gray",
         "theme.ornaments": "Window Ornaments",
@@ -2932,6 +2936,8 @@ STRINGS = {
         "about.repo_label": "Project: ",
         "about.repo_link_text": "Github",
         "about.remind_update_label": "Remind Me of Updates",
+        "sponsor.message": "DSTCamp is free and open source. If it helped you, you can scan the code with WeChat to buy the author a drink.\nSponsoring is entirely optional and does not unlock anything.",
+        "sponsor.qr_missing": "The QR code image is missing. Please contact the author in QQ group 463227692.",
         "about.check_update_btn": "Check for Updates",
         "about.checking_update": "Checking for updates…",
         "about.check_update_failed": "Check failed, please verify your network connection",
