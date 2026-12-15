@@ -2393,8 +2393,12 @@ STRINGS = {
         "local.players_kill_disabled": "玩家已经是鬼魂或尸体了",
         "local.players_refresh_btn": "刷新",
         "local.players_kill_confirm": "确定杀死“{name}”吗？玩家会变成鬼魂，开了无敌也会被杀死。",
-        "local.players_remove_btn": "移出…",
+        "local.players_remove_btn": "移出",
         "local.players_remove_hover": "踢出或封禁这名玩家",
+        "local.players_remove_admin": "管理员不能踢出或封禁（游戏规定）。要移出，先在「服务器配置 → 管理员」里删掉并重启服务器",
+        "local.players_remove_owner": "这是开服令牌的主人，服务器自身也用这个账号，不能踢出或封禁",
+        "local.players_role_owner": "房主",
+        "local.players_role_admin": "管理员",
         "local.players_remove_title": "移出玩家",
         "local.players_remove_text": (
             "要怎样移出“{name}”？\n\n"
@@ -5118,8 +5122,12 @@ STRINGS = {
         "local.players_kill_disabled": "This player is already a ghost or corpse",
         "local.players_refresh_btn": "Refresh",
         "local.players_kill_confirm": "Kill \"{name}\"? The player becomes a ghost, even with god mode on.",
-        "local.players_remove_btn": "Remove…",
+        "local.players_remove_btn": "Remove",
         "local.players_remove_hover": "Kick or ban this player",
+        "local.players_remove_admin": "Admins can't be kicked or banned (a game rule). To remove them, delete them under Server Config → Admin and restart the server",
+        "local.players_remove_owner": "This is the owner of the server token; the server itself uses this account, so it can't be kicked or banned",
+        "local.players_role_owner": "Host",
+        "local.players_role_admin": "Admin",
         "local.players_remove_title": "Remove Player",
         "local.players_remove_text": (
             "How do you want to remove \"{name}\"?\n\n"

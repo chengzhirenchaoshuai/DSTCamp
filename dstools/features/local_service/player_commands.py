@@ -16,6 +16,8 @@
 - 踢出、封禁：与游戏内 /kick、/ban 相同（builtinusercommands.lua），TheNet:Kick/Ban 收的 clientid 就是 userid。
   离线专服实测：任一世界执行 Ban，黑名单同步到所有世界，并把整份存档根目录的 blocklist.txt 按内存名单重写
   （格式见 cluster_config/admin_manager.py）；关服不重写。运行中手工删掉的条目会在下一次游戏内封禁时被写回。
+  不能踢管理员：游戏内 /kick、/ban 对管理员直接拒绝（usercommands.lua 的 cantargetadmin）；真机对令牌主人
+  执行 TheNet:Kick 无效（专服自身的 ClientObject 也用令牌主人的 userid），界面对管理员禁用移出。
 """
 
 import re
@@ -44,12 +46,22 @@ PLAYER_DEAD = "dead"
 REVIVABLE_STATES = (PLAYER_GHOST, PLAYER_CORPSE)
 
 
+ROLE_OWNER = "owner"  # 开服令牌的主人：专服自身也用这个 userid
+ROLE_ADMIN = "admin"
+
+
 @dataclass(frozen=True)
 class OnlinePlayer:
     userid: str
     name: str
     prefab: str
     state: str  # PLAYER_* 之一；未知取值原样保留
+    role: str = ""  # ROLE_OWNER、ROLE_ADMIN 或空（普通玩家）
+
+    @property
+    def removable(self) -> bool:
+        """能否踢出/封禁：游戏内 /kick、/ban 不能对管理员用（cantargetadmin），这里保持一致。"""
+        return not self.role
 
 
 def pause_command(paused: bool) -> str:
@@ -77,17 +89,22 @@ def _find_player(userid: str) -> str:
 
 
 def list_players_command(nonce: str) -> str:
-    """打印本世界全部玩家，每人一行（标记、userid、名字、角色、状态以 \\t 分隔），最后一行是 END。"""
+    """打印本世界全部玩家，每人一行（标记、userid、名字、角色、状态、身份以 \\t 分隔），最后一行是 END。
+
+    身份取自 TheNet:GetClientTable()：带 performance 的一项是专服自身，它的 userid 就是令牌主人。"""
     if not _NONCE_RE.fullmatch(nonce):
         raise ValueError(f"非法的标记：{nonce!r}")
     return (
-        f'local m="DSTCamp".."P:{nonce}" '
+        f'local m="DSTCamp".."P:{nonce}" local r={{}} '
+        "for _,c in ipairs((TheNet~=nil and TheNet:GetClientTable()) or {}) do "
+        'if c.performance~=nil then r[c.userid]="owner" elseif c.admin and r[c.userid]==nil then r[c.userid]="admin" end '
+        "end "
         "for _,p in ipairs(AllPlayers) do "
         'local h=p.components.health '
         'local s=(p:HasTag("playerghost") and "ghost") or (p:HasTag("corpse") and "corpse") '
         'or ((h~=nil and h:IsDead()) and "dead") or "alive" '
         'local n=string.gsub(tostring(p.name),"[\\t\\r\\n]"," ") '
-        'print(m.."\\t"..tostring(p.userid).."\\t"..n.."\\t"..tostring(p.prefab).."\\t"..s) '
+        'print(m.."\\t"..tostring(p.userid).."\\t"..n.."\\t"..tostring(p.prefab).."\\t"..s.."\\t"..(r[p.userid] or "")) '
         "end "
         'print(m.."\\tEND")'
     )
@@ -107,7 +124,9 @@ def parse_player_lines(lines, nonce: str) -> tuple[list[OnlinePlayer], bool]:
             done = True
             break
         if len(fields) >= 4:
-            players.append(OnlinePlayer(fields[0], fields[1], fields[2], fields[3].strip()))
+            role = fields[4].strip() if len(fields) >= 5 else ""
+            players.append(OnlinePlayer(fields[0], fields[1], fields[2], fields[3].strip(),
+                                        role if role in (ROLE_OWNER, ROLE_ADMIN) else ""))
     return players, done
 
 

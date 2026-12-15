@@ -421,10 +421,20 @@ def test_console_player_commands_run_in_lua() -> None:
             make("KU_corpse", "Corpse", {corpse=true}, 0, false),
         }
     """)
-    lua.execute(pc.list_players_command("ab12cd34"))
+    lua.execute(pc.list_players_command("ab12cd34"))  # 没有 TheNet 时身份留空
     players, done = pc.parse_player_lines(output, "ab12cd34")
-    assert done and [(p.userid, p.name, p.state) for p in players] == [
-        ("KU_alive", "A B", "alive"), ("KU_ghost", "Ghost", "ghost"), ("KU_corpse", "Corpse", "corpse")]
+    assert done and [(p.userid, p.name, p.state, p.role) for p in players] == [
+        ("KU_alive", "A B", "alive", ""), ("KU_ghost", "Ghost", "ghost", ""), ("KU_corpse", "Corpse", "corpse", "")]
+    # 专服自身（带 performance）的 userid 是令牌主人，即使本人也在客户端表里且 admin=true
+    lua.execute('TheNet = {GetClientTable=function(self) return {{userid="KU_alive", admin=true}, '
+                '{userid="KU_alive", admin=true, performance=0}, {userid="KU_ghost", admin=true}, '
+                '{userid="KU_corpse", admin=false}} end}')
+    output.clear()
+    lua.execute(pc.list_players_command("ab12cd35"))
+    players, _done = pc.parse_player_lines(output, "ab12cd35")
+    assert [(p.role, p.removable) for p in players] == [("owner", False), ("admin", False), ("", True)]
+    lua.execute("TheNet = nil")
+    output.clear()
     assert pc.parse_player_lines(output, "ffff0000") == ([], False)  # 别的查询的结果不混进来
     assert all(pc.is_query_output(line) for line in output)
 

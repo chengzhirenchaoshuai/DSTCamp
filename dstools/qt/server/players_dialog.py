@@ -197,6 +197,9 @@ class PlayersDialog(dialogs.Dialog):
         state = _label(t(state_key) if state_key else player.state, bold=True)
         state.setStyleSheet(f"color: {theme.hex('SUCCESS' if alive else 'ERROR')};")
         detail.addWidget(state)
+        if player.role:
+            detail.addWidget(_label("·", muted=True))
+            detail.addWidget(_label(t("local.players_role_" + player.role), muted=True))
         detail.addStretch()
         body.addLayout(detail)
         layout.addLayout(body, 1)
@@ -214,7 +217,10 @@ class PlayersDialog(dialogs.Dialog):
         kill_btn.setToolTip("" if alive else t("local.players_kill_disabled"))
         kill_btn.clicked.connect(lambda: self._kill(proc, player))
         remove_btn = dialogs.style_button(QPushButton(t("local.players_remove_btn")), "secondary", risky=True)
-        remove_btn.setToolTip(t("local.players_remove_hover"))
+        remove_btn.setEnabled(player.removable)
+        remove_btn.setToolTip(t("local.players_remove_hover") if player.removable else
+                              t("local.players_remove_owner" if player.role == pc.ROLE_OWNER
+                                else "local.players_remove_admin"))
         remove_btn.clicked.connect(lambda: self._remove(proc, player))
         for button in (revive_btn, kill_btn, remove_btn):
             layout.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -298,8 +304,8 @@ class PlayersDialog(dialogs.Dialog):
         name = player.name or player.userid
         choice = dialogs.ask_choice(
             self, t("local.players_remove_title"), t("local.players_remove_text", name=name),
-            [(t("dlg.cancel_btn"), "cancel"), (t("local.players_kick_choice"), "kick"),
-             (t("local.players_ban_choice"), "ban")],
+            [(t("dlg.cancel_btn"), "cancel"), (t("local.players_ban_choice"), "ban"),
+             (t("local.players_kick_choice"), "kick")],
             default="cancel", danger_values=("ban",))
         if choice == "kick":
             command, done_key = pc.kick_command(player.userid), "local.players_kicked"
