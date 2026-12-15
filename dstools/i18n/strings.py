@@ -2588,8 +2588,7 @@ STRINGS = {
         "unattended.keep_awake_label": "专服运行时阻止电脑自动睡眠",
         "unattended.keep_awake_hint": "只阻止自动睡眠，不影响关屏和手动关机。",
         "unattended.autostart_label": "开机自动启动并恢复开服",
-        "unattended.autostart_hint": "登录 Windows 后拉起关机前还在运行的服务器存档；本地存档、手动停止或退出时一并关闭的不恢复。"
-                                     "无人登录时需另设 Windows 自动登录；没恢复的原因记在 auto_restart.log。",
+        "unattended.autostart_hint": "登录 Windows 后拉起关机前在运行的服务器存档（手动停止的和本地存档不恢复）；无人登录时需另设自动登录。",
         "unattended.autostart_failed": "写入开机启动项失败，可能被安全软件拦截了。",
         "unattended.hang_label": "世界卡死时强制结束并自动重启",
         "unattended.hang_hint": "连续 5 分钟无响应判定卡死；存档没开崩溃自动重启时只提醒。",
@@ -5302,9 +5301,7 @@ STRINGS = {
         "unattended.keep_awake_label": "Keep the computer awake while servers run",
         "unattended.keep_awake_hint": "Only blocks automatic sleep; screen-off and manual shutdown still work.",
         "unattended.autostart_label": "Start with Windows and resume servers",
-        "unattended.autostart_hint": "After signing in to Windows, restart the server saves that were running at shutdown. "
-                                     "Local saves, and servers you stopped or closed when exiting, are not resumed. "
-                                     "For no-one-signed-in boots, set up Windows auto sign-in; reasons for skipping are logged in auto_restart.log.",
+        "unattended.autostart_hint": "After Windows sign-in, restart server saves running at shutdown (not ones you stopped, nor local saves). Needs Windows auto sign-in if no one signs in.",
         "unattended.autostart_failed": "Could not write the startup entry; security software may have blocked it.",
         "unattended.hang_label": "Force-stop and restart frozen worlds",
         "unattended.hang_hint": "No response for 5 minutes counts as frozen. Saves without auto-restart on crash only get a notice.",
