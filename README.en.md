@@ -121,15 +121,37 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.3.1 changes
+## 2.3.2 changes
 
 ### ✨ New features
+
+- Online Players in the server console can kick and ban players; admins and the host cannot be removed.
+- Settings -> General adds a "Friend Direct" switch; when it is off, the tab is hidden and nothing runs in the background.
+
+### ✨ Improvements
+
+- Public IPv4 direct connection checks whether you really have a public IP.
+- Adding or removing blocklist entries takes effect while the server is running, without a restart.
+- Settings show whether auto-resume at startup will work and which saves it will resume; the reason a save was not resumed is logged.
+- "Start All" is faster with self-hosted FRP.
+- When a new version is found but its update files are not ready yet, the download page no longer pops up; the check retries automatically later.
+
+### 🐞 Fixes
+
+- Players banned in-game did not show up on the blocklist page.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.3.1)</strong></summary>
+
+### 2.3.1
+
+#### ✨ New features
 
 - Friend Direct supports public IPv4 direct connections, including rooms without a tunnel; room codes can use a DDNS domain.
 - The lobby acceleration sub-page shows whether acceleration is actually working.
 - Settings -> Appearance adds a "Primary and Secondary Buttons" switch.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - The status bar shows whether this PC has IPv6.
 - Exported Mod list images can choose the column count, and the preview closes after copying.
@@ -137,13 +159,10 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - Friend Direct guards against replayed packets, and the room card and room settings are simpler.
 - A banner appears when the Mod icon tool is not ready.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Some text was clipped after switching to a very large font size while running.
 - Servers inherited environment variables set by tools such as Clash, so the address registered in the lobby was wrong.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.3.0)</strong></summary>
 
 ### 2.3.0
 
