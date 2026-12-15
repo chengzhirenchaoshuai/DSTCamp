@@ -4,8 +4,8 @@ import os
 import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from dstools import __version__
@@ -13,7 +13,7 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import ToggleSwitch, text_width
+from dstools.qt.widgets import Card, ToggleSwitch, text_width
 from dstools.shared.discovery import auto_klei_root, list_clusters
 from dstools.shared.app_settings import (
     get_klei_root_override, get_remind_update_enabled, set_cache_dir_override, set_klei_root_override,
@@ -581,29 +581,73 @@ class AboutDialog(dialogs.Dialog):
 
 
 _SPONSOR_QR_PATH = bundled_resource_dir() / "icons" / "ui" / "sponsor_wechat.png"
-_SPONSOR_QR_SIZE = 240  # 二维码逻辑边长，手机扫码足够清楚，也不会把小窗口撑大
+_SPONSOR_QR_SIZE = 220  # 二维码逻辑边长，手机扫码足够清楚，也不会把小窗口撑大
+_SPONSOR_QR_RADIUS = 12  # 二维码圆角，与外层卡片的圆角呼应
+_SPONSOR_CARD_PADDING = 16
+
+
+def _rounded_qr_pixmap(source: QPixmap, side: int, radius: int, dpr: float) -> QPixmap:
+    """把赞赏码缩到物理像素后裁成圆角；在物理像素上画，再设 devicePixelRatio，避免二次放大发糊。"""
+    physical = round(side * dpr)
+    scaled = source.scaled(physical, physical, Qt.AspectRatioMode.KeepAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+    result = QPixmap(scaled.size())
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(result.rect()), radius * dpr, radius * dpr)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, scaled)
+    painter.end()
+    result.setDevicePixelRatio(dpr)
+    return result
 
 
 class SponsorDialog(dialogs.Dialog):
-    """"赞助"：一句说明加作者的微信赞赏码。图片按屏幕缩放比缩到物理像素，避免高缩放屏上发糊。"""
+    """"赞助"：标题、一句说明，圆角卡片里放作者的微信赞赏码和扫码提示，底部一行自愿说明。"""
 
     def __init__(self, window):
         super().__init__(window, t("menu.sponsor"), "sm")
-        self.body.addWidget(self.text_label(t("sponsor.message")))
+        center = Qt.AlignmentFlag.AlignHCenter
+
+        title = QLabel(t("sponsor.title"))
+        title.setFont(theme.font("FONT_SIZE_XL", bold=True))
+        title.setStyleSheet(f"color: {theme.hex('PRIMARY')};")
+        title.setAlignment(center)
+        self.body.addWidget(title)
+
+        message = self.text_label(t("sponsor.message"))
+        message.setAlignment(center)
+        self.body.addWidget(message)
 
         pixmap = QPixmap(str(_SPONSOR_QR_PATH))
         if pixmap.isNull():
-            self.body.addWidget(self.text_label(t("sponsor.qr_missing"), muted=True))
+            missing = self.text_label(t("sponsor.qr_missing"), muted=True)
+            missing.setAlignment(center)
+            self.body.addWidget(missing)
         else:
-            dpr = self.devicePixelRatioF()
-            side = round(_SPONSOR_QR_SIZE * dpr)
-            scaled = pixmap.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
-                                   Qt.TransformationMode.SmoothTransformation)
-            scaled.setDevicePixelRatio(dpr)
+            card = Card(radius=_SPONSOR_QR_RADIUS + _SPONSOR_CARD_PADDING // 2, alpha=255)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(*[_SPONSOR_CARD_PADDING] * 4)
+            card_layout.setSpacing(10)
             image = QLabel()
-            image.setPixmap(scaled)
-            image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.body.addWidget(image)
+            image.setPixmap(_rounded_qr_pixmap(pixmap, _SPONSOR_QR_SIZE, _SPONSOR_QR_RADIUS,
+                                               self.devicePixelRatioF()))
+            image.setAlignment(center)
+            card_layout.addWidget(image)
+            hint = QLabel(t("sponsor.scan_hint"))
+            hint.setFont(theme.font("FONT_SIZE_SM", bold=True))
+            hint.setStyleSheet(f"color: {theme.hex('ACCENT')};")
+            hint.setAlignment(center)
+            card_layout.addWidget(hint)
+            self.body.addSpacing(4)
+            self.body.addWidget(card, 0, center)
+
+        note = self.text_label(t("sponsor.note"), muted=True, size_key="FONT_SIZE_XS")
+        note.setAlignment(center)
+        self.body.addSpacing(2)
+        self.body.addWidget(note)
 
         close_btn = QPushButton(t("dlg.confirm_btn"))
         close_btn.clicked.connect(self.accept)

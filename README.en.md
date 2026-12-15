@@ -17,6 +17,7 @@
   <a href="#-download-and-run">Download</a> ·
   <a href="#-features">Features</a> ·
   <a href="#-storage-layout">Storage</a> ·
+  <a href="#-sponsor">Sponsor</a> ·
   <a href="#-development">Development</a> ·
   <a href="#179-changes">Changelog</a> ·
   <a href="README.md">中文</a>
@@ -90,6 +91,14 @@ security/       Credentials: SSH keys and host trust, WireGuard/Mihomo configs, 
 ```
 
 `cache/` can be moved under Settings → Cache folder (ASCII-only path). Clearing it never touches `data/` or `security/`.
+
+## ☕ Sponsor
+
+DSTCamp is free and open source, maintained by the author in their spare time. If it helped you, feel free to buy the author a drink by scanning the code below with WeChat (also available from "Sponsor" in the app's menu bar). Sponsoring is entirely optional and unlocks nothing. Thanks to everyone who supports the project!
+
+<p align="center">
+  <img alt="WeChat tip QR code" src="icons/ui/sponsor_wechat.png" width="220">
+</p>
 
 ## 🛠️ Development
 

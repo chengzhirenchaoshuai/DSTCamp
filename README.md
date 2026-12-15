@@ -17,6 +17,7 @@
   <a href="#-下载与运行">下载</a> ·
   <a href="#-功能一览">功能</a> ·
   <a href="#-数据目录">数据目录</a> ·
+  <a href="#-赞助">赞助</a> ·
   <a href="#-开发">开发</a> ·
   <a href="#179-更新">更新日志</a> ·
   <a href="README.en.md">English</a>
@@ -92,6 +93,14 @@ security/       凭据：SSH 密钥与主机信任、WireGuard/Mihomo 配置、L
 ```
 
 `cache/` 可在"设置 → 缓存目录"中改位置（须为纯英文路径），清理缓存不会影响 `data/` 与 `security/`。
+
+## ☕ 赞助
+
+DSTCamp 免费开源，一直由作者利用业余时间维护。如果它帮到了你，欢迎用微信扫码请作者喝杯奶茶（程序里也可以从菜单条「赞助」打开）。赞助全凭自愿，不影响任何功能，感谢每一位支持者！
+
+<p align="center">
+  <img alt="微信赞赏码" src="icons/ui/sponsor_wechat.png" width="220">
+</p>
 
 ## 🛠️ 开发
 
