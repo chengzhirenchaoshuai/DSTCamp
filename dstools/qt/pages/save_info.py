@@ -9,7 +9,8 @@ import zipfile
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetAction,
+    QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QWidgetAction,
 )
 
 from dstools.features.local_service.backup_manager import (
@@ -24,7 +25,9 @@ from dstools.features.save_browser.cluster_copy import (
 from dstools.features.save_browser.save_bundle import create_save_bundle, default_save_bundle_output_dir
 from dstools.features.save_browser.save_delete import recycle_cluster_dir
 from dstools.features.save_browser import session_switch
-from dstools.features.save_browser.world_reset import reset_worlds, shards_with_sessions
+from dstools.features.save_browser.world_reset import (
+    master_shard_dir_name, reset_worlds, shards_with_sessions,
+)
 from dstools.features.mod.shardindex import LOCAL_SAVE_OPEN, ShardIndexError, local_save_play_state
 from dstools.i18n import t
 from dstools.models import SaveSource
@@ -39,6 +42,45 @@ from dstools.shared.app_settings import set_player_note
 from dstools.shared.clipboard import copy_file_to_clipboard
 
 AVATAR_SIZE = 72
+
+
+class _ResetWorldsDialog(dialogs.Dialog):
+    """离线重置世界：勾选要重置的世界（默认全选），没勾的世界原样保留。
+
+    只有从世界能单独重置（已实测）；勾上主世界就是全部重置（同官方 c_regenerateworld 连带其它世界），
+    此时其它世界跟着勾上且不能取消，单独重置主世界没有实测过。"""
+
+    def __init__(self, parent, cluster_name: str, shards: list[str], master: str):
+        super().__init__(parent, t("save.reset_world_title"), "md", t("save.reset_world_confirm_btn"))
+        self.body.addWidget(self.heading_label(t("save.reset_world_pick_heading", name=cluster_name)))
+        self._master = master
+        self._checks: list[tuple[str, QCheckBox]] = []
+        for name in sorted(shards, key=lambda n: n != master):  # 主世界排第一，其余保持原顺序
+            label = t("world.shard_master_label", name=name) if name == master else name
+            check = QCheckBox(label)
+            check.setFont(theme.font("FONT_SIZE_BASE"))
+            check.setChecked(True)
+            check.toggled.connect(self._sync)
+            self.body.addWidget(check)
+            self._checks.append((name, check))
+        self.body.addWidget(self.text_label(t("save.reset_world_pick_hint"), muted=True))
+        self._confirm = self.add_buttons()
+        dialogs.style_button(self._confirm, "danger")
+        self._sync()
+
+    def _sync(self) -> None:
+        master_checked = any(name == self._master and check.isChecked() for name, check in self._checks)
+        for name, check in self._checks:
+            if name != self._master:
+                if master_checked and not check.isChecked():
+                    check.blockSignals(True)
+                    check.setChecked(True)
+                    check.blockSignals(False)
+                check.setEnabled(not master_checked)
+        self._confirm.setEnabled(bool(self.selected()))
+
+    def selected(self) -> list[str]:
+        return [name for name, check in self._checks if check.isChecked()]
 
 
 def _label(text: str = "", size_key: str = "FONT_SIZE_XS", bold: bool = False, muted: bool = True) -> QLabel:
@@ -457,17 +499,26 @@ class SaveInfoPage(Page):
         if not shards:
             dialogs.show_info(self._window(), title, t("save.reset_world_none", name=cluster.name))
             return
-        if not dialogs.ask_yes_no(self._window(), title,
-                                  t("save.reset_world_confirm", name=cluster.name, shards="、".join(shards)),
-                                  danger=True):
-            return
+        if len(shards) > 1:
+            # 多个世界时勾选要重置哪些（多层世界同样适用），默认全选
+            dialog = _ResetWorldsDialog(self._window(), cluster.name, shards,
+                                        master_shard_dir_name(cluster.path))
+            if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
+                return
+            only = dialog.selected()
+        else:
+            if not dialogs.ask_yes_no(self._window(), title,
+                                      t("save.reset_world_confirm", name=cluster.name, shards="、".join(shards)),
+                                      danger=True):
+                return
+            only = shards
         self._reset_running = True
         self._reset_button.setEnabled(False)
         self._reset_button.setText(t("save.reset_world_busy"))
 
         def work():
             create_backup(cluster.path, keep=True)
-            return reset_worlds(cluster.path)
+            return reset_worlds(cluster.path, only)
 
         def finish() -> None:
             self._reset_running = False

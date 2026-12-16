@@ -5,7 +5,9 @@ TheNet:DeleteSession() 删当前会话目录，保留 shardindex 里的世界选
 开服时 LoadSlot() 发现 CheckWorldFile() 找不到会话文件就走 DoGenerateWorld()。
 所以这里只删会话目录，shardindex（本地存档的世界设置与 Mod 都以它为准）和各配置文件一律不动。
 会话目录里同时存着玩家存档，重置后玩家要重新选角色，这与官方重置一致。
-所有世界一起删：只删主世界的话洞穴仍是旧世界，与官方重置连带重新生成其它世界的行为不符。
+默认所有世界一起删，与官方重置连带重新生成其它世界一致。
+也可以只删某个从世界（如洞穴），效果同官方在该世界执行 c_regenerateshard()：已实测下次开服
+这个世界重新生成、主世界原样，洞口与楼梯重新绑定。只开放从世界，单独重置主世界没有实测过。
 调用方须确认这个存档的所有世界都已停止。
 """
 
@@ -13,9 +15,11 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 
 from dstools.shared.discovery import list_shards
+from dstools.shared.shard_roles import find_master_dir
 
 
 def _session_dir(shard_dir: Path) -> Path:
@@ -32,12 +36,22 @@ def shards_with_sessions(cluster_path: Path) -> list[str]:
     return names
 
 
-def reset_worlds(cluster_path: Path) -> list[str]:
-    """删除每个世界 save/session/ 下的全部会话，返回被重置的世界目录名。
+def master_shard_dir_name(cluster_path: Path) -> str:
+    """主世界目录名（判定规则见 shared/shard_roles.py）；判定不出返回空字符串。"""
+    master = find_master_dir(list_shards(Path(cluster_path)))
+    return master.name if master is not None else ""
 
+
+def reset_worlds(cluster_path: Path, only: Iterable[str] | None = None) -> list[str]:
+    """删除世界 save/session/ 下的全部会话，返回被重置的世界目录名。
+
+    only 为 None 时重置所有世界，否则只重置其中列出的世界目录。
     遇到目录联接（junction）直接报错不删，免得删到联接目标里的内容。"""
+    wanted = None if only is None else set(only)
     reset = []
     for shard_dir in list_shards(Path(cluster_path)):
+        if wanted is not None and shard_dir.name not in wanted:
+            continue
         session_dir = _session_dir(shard_dir)
         if not session_dir.is_dir():
             continue

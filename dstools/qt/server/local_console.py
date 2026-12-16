@@ -582,6 +582,11 @@ class ConsolePane(QWidget):
             self.save_btn = QPushButton(t("local.console_save_btn"))
             self.save_btn.clicked.connect(lambda: self.proc.send_command("c_save()"))
             quick.addWidget(self.save_btn)
+        else:
+            # 从世界（如洞穴）用官方 c_regenerateshard() 只重新生成这一个世界，主世界不受影响（已实测）
+            self.reset_world_btn = QPushButton(t("local.console_reset_shard_btn"))
+            self.reset_world_btn.clicked.connect(self._reset_shard)
+            quick.addWidget(self.reset_world_btn)
         self.copy_log_btn = QPushButton(t("local.console_copy_log_btn", shard=self.proc.shard_name))
         self.copy_log_btn.clicked.connect(self._copy_world_log)
         quick.addWidget(self.copy_log_btn)
@@ -793,6 +798,14 @@ class ConsolePane(QWidget):
                 t("local.console_reset_world_confirm_msg"), min_width=520, danger=True):
             return
         self.proc.send_command("c_regenerateworld()")
+
+    def _reset_shard(self) -> None:
+        name = self.proc.shard_name
+        if not dialogs.ask_yes_no(
+                self.window(), t("local.console_reset_shard_btn"),
+                t("local.console_reset_shard_confirm_msg", shard=name), min_width=520, danger=True):
+            return
+        self.proc.send_command("c_regenerateshard()")
 
     def _copy_world_log(self) -> None:
         log_path = Path(self.proc.cluster_path) / self.proc.shard_name / "server_log.txt"
@@ -1034,7 +1047,9 @@ class ConsolePane(QWidget):
         self.copy_log_btn.setEnabled(has_log)
         if self.reset_world_btn is not None:
             self.reset_world_btn.setEnabled(world_ready)
-            self.reset_world_btn.setToolTip(hint or t("local.console_reset_world_hover"))
+            self.reset_world_btn.setToolTip(hint or t(
+                "local.console_reset_world_hover" if getattr(self.proc, "is_master", True)
+                else "local.console_reset_shard_hover"))
         if self.save_btn is not None:
             self.save_btn.setEnabled(world_ready)
             self.save_btn.setToolTip(hint)

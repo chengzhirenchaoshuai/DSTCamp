@@ -2390,6 +2390,10 @@ def test_reset_worlds_only_removes_sessions():
         (cluster / "Empty" / "server.ini").write_text("[SHARD]\n")
 
         assert shards_with_sessions(cluster) == ["Caves", "Master"]
+        # 只重置洞穴：主世界会话原样保留
+        assert reset_worlds(cluster, ["Caves"]) == ["Caves"]
+        assert shards_with_sessions(cluster) == ["Master"]
+        (cluster / "Caves" / "save" / "session" / "07803E27BB6F0C05").mkdir()
         assert reset_worlds(cluster) == ["Caves", "Master"]
         assert shards_with_sessions(cluster) == []
         for shard in ("Master", "Caves"):
