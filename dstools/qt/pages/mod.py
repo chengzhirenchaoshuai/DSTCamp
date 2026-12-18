@@ -800,7 +800,8 @@ class ModPage(Page):
         first_screen = (self._row_filter_args(), self._first_screen_count())
 
         worker_args = (overrides_path, full, platform, wegame_client_mods_dir, steam_runtime_mods_dir,
-                       luajit_bin64_dir, full_resolved_cache, local_index, first_screen, dict(self._mod_stamps))
+                       luajit_bin64_dir, full_resolved_cache, local_index, first_screen, dict(self._mod_stamps),
+                       {} if full else dict(self._mod_infos))
         snapshot = None if full else take_mod_preload_snapshot(
             (platform, wegame_client_mods_dir, steam_runtime_mods_dir))
 
@@ -842,12 +843,14 @@ class ModPage(Page):
 
     def _load_mods_worker(self, overrides_path, full, platform, wegame_client_mods_dir,
                           steam_runtime_mods_dir, luajit_bin64_dir, full_resolved_cache, local_index=None,
-                          first_screen=None, known_stamps=None, snapshot=None):
+                          first_screen=None, known_stamps=None, known_infos=None, snapshot=None):
         """跑在线程池里——不能碰任何 Qt 对象。本地存档以 Master/save/shardindex 为准（游戏开服时据此重写 modoverrides.lua）。
 
         给了启动预热的 snapshot 时，快照里的 Mod 直接用其目录、解析结果和图标路径，不再扫盘；
         stamps 记录各 Mod 的 modinfo 指纹（快照里的取预热时的值），供事后核对。
-        known_stamps 为上次加载时的指纹：与本次不同的 Mod（本地 Mod 改了 modinfo）不用内存里的完整解析结果。"""
+        known_stamps 为上次加载时的指纹：与本次不同的 Mod（本地 Mod 改了 modinfo）不用内存里的完整解析结果。
+        known_infos 为上次加载、已经后台补齐过名称和版本的结果：指纹没变的 Mod 直接沿用，不退回静态解析，
+        否则重新加载时约四十个 Mod 先显示英文名或空名，几秒后补齐任务再改回来（真机实测）。补齐任务照常跑。"""
         full_resolved_cache = dict(full_resolved_cache)  # 预热核对会用同一份参数再跑一遍，不改调用方的字典
         mod_data, mod_infos, mod_paths, icon_imgs, stamps = {}, {}, {}, {}, {}
         icon_targets = []
@@ -900,6 +903,9 @@ class ModPage(Page):
                     mod_info = cached
                 elif known:
                     mod_info = snapshot.infos[wid]
+                elif (mod_folder is not None and known_infos and known_infos.get(wid) is not None
+                      and known_stamps is not None and known_stamps.get(wid) == stamps[wid]):
+                    mod_info = known_infos[wid]  # modinfo 没变：沿用已补齐的名称与版本，不让名称先跳回静态解析值
                 else:
                     mod_info = parse_modinfo_cached(mod_folder) if mod_folder else None
                     if full and mod_info and mod_folder:
