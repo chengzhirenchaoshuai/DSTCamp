@@ -121,14 +121,27 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.3.2 changes
+## 2.3.3 changes
 
 ### ✨ New features
+
+- Caves and other worlds can be reset on their own: "Reset World Offline" lets you pick which worlds to reset, and the consoles of caves and other worlds add "Reset This World".
+
+### 🐞 Fixes
+
+- "Export Mod List Image", "Save as Preset" and "Apply Preset" could not be used for local saves.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.3.2)</strong></summary>
+
+### 2.3.2
+
+#### ✨ New features
 
 - Online Players in the server console can kick and ban players; admins and the host cannot be removed.
 - Settings -> General adds a "Friend Direct" switch; when it is off, the tab is hidden and nothing runs in the background.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - Public IPv4 direct connection checks whether you really have a public IP.
 - Adding or removing blocklist entries takes effect while the server is running, without a restart.
@@ -136,12 +149,9 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - "Start All" is faster with self-hosted FRP.
 - When a new version is found but its update files are not ready yet, the download page no longer pops up; the check retries automatically later.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Players banned in-game did not show up on the blocklist page.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.3.1)</strong></summary>
 
 ### 2.3.1
 
