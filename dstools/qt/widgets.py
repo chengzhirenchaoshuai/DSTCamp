@@ -95,6 +95,7 @@ class ShardSelector(QWidget):
     activated = Signal(int)
     MAX_PILLS = 3
     MAX_PILLS_WIDTH = 420  # 页签总宽上限（逻辑像素），世界名很长时退回下拉框，免得把同一行的按钮挤开
+    PILLS_RIGHT_GAP = 10  # 页签模式下底槽右侧额外留出的间距（逻辑像素）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -126,6 +127,8 @@ class ShardSelector(QWidget):
         # 先隐藏再显示，避免两者同时可见的一瞬撑宽布局
         (self.combo if use_pills else self._pills).setVisible(False)
         (self._pills if use_pills else self.combo).setVisible(True)
+        # 页签底槽右侧多留一点，与同一行后面的按钮拉开；下拉框保持原来的间距
+        self.layout().setContentsMargins(0, 0, self.PILLS_RIGHT_GAP if use_pills else 0, 0)
 
     def uses_pills(self) -> bool:
         return not self._pills.isHidden()
@@ -600,11 +603,7 @@ class PillTabBar(QWidget):
 
 class _SegmentedPillBar(PillTabBar):
     """带底槽的胶囊页签（分段选择器）：底色、边框与下拉框一致（theme 里 QComboBox 的样式），
-    悬停时边框变强调色；未选中的页签也有清楚的边界，不会和同一行后面的按钮粘在一起。"""
-
-    def enterEvent(self, event):
-        self.update()  # 悬停边框要立即变色（基类只在移动和离开时重绘）
-        super().enterEvent(event)
+    未选中的页签也有清楚的边界，不会和同一行后面的按钮粘在一起。悬停时边框不变色。"""
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -612,7 +611,7 @@ class _SegmentedPillBar(PillTabBar):
         background = theme.color("INPUT_BG")
         background.setAlpha(200)
         painter.setBrush(background)
-        painter.setPen(QPen(theme.color("ACCENT" if self.underMouse() else "CARD_BORDER"), 1))
+        painter.setPen(QPen(theme.color("CARD_BORDER"), 1))
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         # 底槽圆角 = 页签圆角 + 内缩，同心圆角看着更齐
         radius = track.height() / 2
