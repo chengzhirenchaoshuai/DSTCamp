@@ -45,9 +45,13 @@ class ShardCombo(QComboBox):
         return t("world.shard_master_label", name=name) if name and name == self._master else name
 
     def set_shards(self, names, master: str = "") -> None:
-        """整体替换列表（调用方自行 blockSignals）；master 为主世界的文件夹名。"""
+        """整体替换列表（调用方自行 blockSignals）；master 为主世界的文件夹名，排在第一位，其余保持原顺序。"""
         self._master = master
         self.clear()
+        names = list(names)
+        if master in names:
+            names.remove(master)
+            names.insert(0, master)
         for name in names:
             self.addItem(self._label(name), name)
 
@@ -99,8 +103,9 @@ class ShardSelector(QWidget):
         layout.setSpacing(0)
         self.combo = ShardCombo(self)
         self.combo.activated.connect(self.activated)
-        # 样式与各页面的子页签一致；左右不留白，紧跟前面的「世界：」标签
-        self._pills = PillTabBar([], self, height=32, pill_height=24, font_size_key="FONT_SIZE_SM", margin=0)
+        # 页签字号、高度与各页面的子页签一致，外面套一条与下拉框同底色同边框的底槽
+        self._pills = _SegmentedPillBar([], self, height=32, pill_height=24, font_size_key="FONT_SIZE_SM",
+                                        gap=2, margin=4)
         self._pills.current_changed.connect(self._on_pill_clicked)
         layout.addWidget(self.combo)
         layout.addWidget(self._pills)
@@ -591,6 +596,29 @@ class PillTabBar(QWidget):
             else:  # 未选中页签的文字直接压在背景上，自定义背景图时随底下明暗调整
                 draw_adaptive_text(painter, self, rect, Qt.AlignmentFlag.AlignCenter, self._labels[i],
                                    theme.color("TEXT_MUTED"))
+
+
+class _SegmentedPillBar(PillTabBar):
+    """带底槽的胶囊页签（分段选择器）：底色、边框与下拉框一致（theme 里 QComboBox 的样式），
+    悬停时边框变强调色；未选中的页签也有清楚的边界，不会和同一行后面的按钮粘在一起。"""
+
+    def enterEvent(self, event):
+        self.update()  # 悬停边框要立即变色（基类只在移动和离开时重绘）
+        super().enterEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        background = theme.color("INPUT_BG")
+        background.setAlpha(200)
+        painter.setBrush(background)
+        painter.setPen(QPen(theme.color("ACCENT" if self.underMouse() else "CARD_BORDER"), 1))
+        track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        # 底槽圆角 = 页签圆角 + 内缩，同心圆角看着更齐
+        radius = track.height() / 2
+        painter.drawRoundedRect(track, radius, radius)
+        painter.end()
+        super().paintEvent(event)
 
 
 WM_SETCURSOR, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK = 0x0020, 0x0084, 0x00A1, 0x00A3
