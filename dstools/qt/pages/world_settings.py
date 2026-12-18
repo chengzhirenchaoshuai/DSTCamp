@@ -27,7 +27,7 @@ from dstools.qt.pages.base import Page
 from dstools.qt.server import restart_prompt
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import Banner, Card, PillTabBar, ShardCombo
+from dstools.qt.widgets import Banner, Card, PillTabBar, ShardSelector
 from dstools.qt.world.world_manage import ManageWorldsDialog
 from dstools.qt.world.world_panel import WorldPanel
 from dstools.qt.world.world_presets_dialogs import (
@@ -109,8 +109,8 @@ class WorldSettingsPage(Page):
         shard_row = QHBoxLayout()
         self._shard_label = QLabel()
         self._shard_label.setFont(theme.font("FONT_SIZE_BASE"))
-        self._shard_combo = ShardCombo()
-        self._shard_combo.setMinimumWidth(180)
+        self._shard_combo = ShardSelector()
+        self._shard_combo.combo.setMinimumWidth(180)
         self._shard_combo.activated.connect(self._on_shard_picked)
         # 新增、管理两个按钮只对专服存档显示（本地存档由游戏前端管理世界），见 on_cluster_changed
         self._add_shard_button = dialogs.style_button(QPushButton(), "secondary")

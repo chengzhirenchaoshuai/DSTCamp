@@ -36,7 +36,7 @@ from dstools.qt.tunnel.lan_mapping_guard import mapping_method_names
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async, run_async_with_log
-from dstools.qt.widgets import Card, FrostedMenu, MenuTextItem, ShardCombo, clear_layout
+from dstools.qt.widgets import Card, FrostedMenu, MenuTextItem, ShardSelector, clear_layout
 from dstools.shared.shard_roles import master_shard_name
 from dstools.shared.app_settings import set_player_note
 from dstools.shared.clipboard import copy_file_to_clipboard
@@ -162,8 +162,8 @@ class SaveInfoPage(Page):
 
         shard_row = QHBoxLayout()
         self._shard_label = _label(size_key="FONT_SIZE_BASE", muted=False)
-        self._shard_combo = ShardCombo()
-        self._shard_combo.setMinimumWidth(180)
+        self._shard_combo = ShardSelector()
+        self._shard_combo.combo.setMinimumWidth(180)
         self._shard_combo.activated.connect(self._on_shard_picked)
         shard_row.addWidget(self._shard_label)
         shard_row.addWidget(self._shard_combo)

@@ -5,8 +5,8 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QComboBox, QFrame, QLabel, QMenu, QScrollArea, QSizePolicy,
-                               QStyle, QStyleOptionComboBox, QStylePainter, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea,
+                               QSizePolicy, QStyle, QStyleOptionComboBox, QStylePainter, QToolTip, QVBoxLayout, QWidget)
 
 from dstools.i18n import t
 from dstools.qt.text_halo import draw_adaptive_text
@@ -76,6 +76,106 @@ class ShardCombo(QComboBox):
 
     def set_current_shard(self, name: str) -> None:
         index = self.findData(name)
+        if index >= 0:
+            self.setCurrentIndex(index)
+
+
+class ShardSelector(QWidget):
+    """世界选择：世界不多于 3 个且放得下时平铺成胶囊页签，一眼看全、点一下就切换；否则显示下拉框。
+
+    接口与 ShardCombo 相同（取值、定位用 shard_name()/set_current_shard()/find_shard()）。列表以内部的
+    下拉框 combo 为准，页签只是它的另一种显示；改列表的方法都会重新决定用哪种显示。
+    activated(index) 只在用户选择时发出（与 QComboBox 一致），程序设置当前项不发；调用方 blockSignals 照常有效。
+    下拉框专有的外观设置（最小宽度、objectName 等）直接设在 combo 上，页签模式下不会撑出空白。"""
+
+    activated = Signal(int)
+    MAX_PILLS = 3
+    MAX_PILLS_WIDTH = 420  # 页签总宽上限（逻辑像素），世界名很长时退回下拉框，免得把同一行的按钮挤开
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.combo = ShardCombo(self)
+        self.combo.activated.connect(self.activated)
+        # 样式与各页面的子页签一致；左右不留白，紧跟前面的「世界：」标签
+        self._pills = PillTabBar([], self, height=32, pill_height=24, font_size_key="FONT_SIZE_SM", margin=0)
+        self._pills.current_changed.connect(self._on_pill_clicked)
+        layout.addWidget(self.combo)
+        layout.addWidget(self._pills)
+        # 字号随主题设置变化，页签宽度跟着变，要重新判断放不放得下
+        theme.changed.connect(self._sync)
+        self._sync()
+
+    def _on_pill_clicked(self, index: int) -> None:
+        self.combo.setCurrentIndex(index)
+        self.activated.emit(index)
+
+    def _sync(self) -> None:
+        """把列表同步到页签，并决定显示页签还是下拉框。"""
+        labels = [self.combo.itemText(index) for index in range(self.combo.count())]
+        self._pills.set_labels(labels)
+        self._pills.set_current_index(self.combo.currentIndex())
+        use_pills = 0 < len(labels) <= self.MAX_PILLS and self._pills.sizeHint().width() <= self.MAX_PILLS_WIDTH
+        # 先隐藏再显示，避免两者同时可见的一瞬撑宽布局
+        (self.combo if use_pills else self._pills).setVisible(False)
+        (self._pills if use_pills else self.combo).setVisible(True)
+
+    def uses_pills(self) -> bool:
+        return not self._pills.isHidden()
+
+    # ── 与 ShardCombo 相同的接口 ──────────────────────────────────────
+    def set_shards(self, names, master: str = "") -> None:
+        self.combo.set_shards(names, master)
+        self._sync()
+
+    def set_master(self, master: str) -> None:
+        self.combo.set_master(master)
+        self._sync()
+
+    def add_shard(self, name: str) -> None:
+        self.combo.add_shard(name)
+        self._sync()
+
+    def insert_shard(self, index: int, name: str) -> None:
+        self.combo.insert_shard(index, name)
+        self._sync()
+
+    def removeItem(self, index: int) -> None:
+        self.combo.removeItem(index)
+        self._sync()
+
+    def clear(self) -> None:
+        self.combo.clear()
+        self._sync()
+
+    def refresh_labels(self) -> None:
+        # 切换语言时由 retranslate 调用：重拼“（主世界）”后缀，页签文字跟着换
+        self.combo.refresh_labels()
+        self._sync()
+
+    def count(self) -> int:
+        return self.combo.count()
+
+    def currentIndex(self) -> int:
+        return self.combo.currentIndex()
+
+    def setCurrentIndex(self, index: int) -> None:
+        self.combo.setCurrentIndex(index)
+        self._pills.set_current_index(self.combo.currentIndex())
+
+    def shard_name(self) -> str:
+        return self.combo.shard_name()
+
+    def shard_names(self) -> list[str]:
+        return self.combo.shard_names()
+
+    def find_shard(self, name: str) -> int:
+        return self.combo.find_shard(name)
+
+    def set_current_shard(self, name: str) -> None:
+        index = self.combo.find_shard(name)
         if index >= 0:
             self.setCurrentIndex(index)
 

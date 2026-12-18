@@ -32,7 +32,7 @@ from dstools.qt.pages.base import Page
 from dstools.qt.server import restart_prompt
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import Banner, Card, PillTabBar, ShardCombo, clear_layout
+from dstools.qt.widgets import Banner, Card, PillTabBar, ShardSelector, clear_layout
 from dstools.shared.server_ports import (
     collect_cluster_port_claims, format_lan_port_issues, lan_restriction_names,
     rewrite_lan_server_ports_atomic, scan_udp_ports,
@@ -411,8 +411,8 @@ class ServerConfigPage(Page):
         selector = QHBoxLayout()
         self._shard_label = QLabel()
         self._shard_label.setFont(theme.font("FONT_SIZE_SM"))
-        self._shard_combo = ShardCombo()
-        self._shard_combo.setMinimumWidth(180)
+        self._shard_combo = ShardSelector()
+        self._shard_combo.combo.setMinimumWidth(180)
         self._shard_combo.activated.connect(self._on_shard_picked)
         selector.addWidget(self._shard_label)
         selector.addWidget(self._shard_combo)

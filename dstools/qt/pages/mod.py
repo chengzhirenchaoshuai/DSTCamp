@@ -68,7 +68,7 @@ from dstools.qt.pages.base import Page
 from dstools.qt.server import restart_prompt
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
-from dstools.qt.widgets import Banner, Card, PillTabBar, ShardCombo
+from dstools.qt.widgets import Banner, Card, PillTabBar, ShardSelector
 from dstools.shared import app_settings, tex_convert
 from dstools.shared.resource_paths import bundled_runtime_damaged
 from dstools.shared.shard_roles import master_shard_name
@@ -164,8 +164,8 @@ class ModPage(Page):
 
         tool_row = QHBoxLayout()
         tool_row.addWidget(QLabel(t("mod.shard")))
-        self._shard_combo = ShardCombo()
-        self._shard_combo.setMinimumWidth(160)
+        self._shard_combo = ShardSelector()
+        self._shard_combo.combo.setMinimumWidth(160)
         self._shard_combo.activated.connect(self._on_shard_select)
         tool_row.addWidget(self._shard_combo)
         self._global_defaults_btn = dialogs.style_button(QPushButton(t("mod.global_defaults_btn")), "secondary")

@@ -50,7 +50,7 @@ from dstools.qt.pages.server_config import ServerConfigPage
 from dstools.qt.theme import theme
 from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.steam_discovery import read_steam_persona_name
-from dstools.qt.widgets import PillTabBar, ShardCombo, TitleButton, resize_border_result
+from dstools.qt.widgets import PillTabBar, ShardSelector, TitleButton, resize_border_result
 from dstools.qt.world.world_panel import WorldPanel
 from dstools.qt.world.world_presets_dialogs import (
     ApplyWorldPresetDialog, BuiltinSettingsPresetDialog, SaveWorldPresetDialog,
@@ -403,10 +403,10 @@ class CreationWizardDialog(QDialog):
         layout = QVBoxLayout(self._world_page)
         toolbar = QHBoxLayout()
         toolbar.addWidget(QLabel(t("world.creation_world_label")))
-        self._shard_combo = ShardCombo()
+        self._shard_combo = ShardSelector()
         # 宽度跟最长的世界名走；展开列表用更不透明的底色（QSS 的 #opaquePopup 规则）。
-        self._shard_combo.setObjectName("opaquePopup")
-        self._shard_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._shard_combo.combo.setObjectName("opaquePopup")
+        self._shard_combo.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._shard_combo.set_shards([MASTER_SHARD, CAVES_SHARD], MASTER_SHARD)
         self._shard_combo.activated.connect(self._on_shard_changed)
         toolbar.addWidget(self._shard_combo)
