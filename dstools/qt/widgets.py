@@ -94,7 +94,7 @@ class ShardSelector(QWidget):
 
     activated = Signal(int)
     MAX_PILLS = 3
-    MAX_PILLS_WIDTH = 420  # 页签总宽上限（逻辑像素），世界名很长时退回下拉框，免得把同一行的按钮挤开
+    MAX_PILLS_WIDTH = 460  # 页签总宽上限（逻辑像素），世界名很长时退回下拉框，免得把同一行的按钮挤开
     PILLS_RIGHT_GAP = 10  # 页签模式下底槽右侧额外留出的间距（逻辑像素）
 
     def __init__(self, parent=None):
@@ -106,7 +106,7 @@ class ShardSelector(QWidget):
         self.combo.activated.connect(self.activated)
         # 页签字号、高度与各页面的子页签一致，外面套一条与下拉框同底色同边框的底槽
         self._pills = _SegmentedPillBar([], self, height=32, pill_height=24, font_size_key="FONT_SIZE_SM",
-                                        gap=2, margin=4)
+                                        gap=8, margin=4)
         self._pills.current_changed.connect(self._on_pill_clicked)
         layout.addWidget(self.combo)
         layout.addWidget(self._pills)
