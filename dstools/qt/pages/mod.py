@@ -98,6 +98,8 @@ class ModPage(Page):
         self._icon_imgs: dict = {}
         self._full_resolved_cache: dict = {}
         self._mod_stamps: dict = {}  # 上次加载时各 Mod 的 modinfo 指纹，变了就丢掉内存里的完整解析结果
+        # 上次完整加载时本机已装的 Mod；同一存档内切换世界据此只重读启用与配置，None 表示没有可用的清单
+        self._installed_ids: list | None = None
         self._luajit_mod_locked = False
         self._dirty = False
         self._loading = False
@@ -426,7 +428,73 @@ class ModPage(Page):
                 self._shard_combo.set_current_shard(self._current_shard_name)
                 return
         self._current_shard_name = name
-        self._refresh_mods()
+        if not self._switch_shard_in_place():
+            self._refresh_mods()
+
+    def _switch_shard_in_place(self) -> bool:
+        """同一存档内切换世界：已装 Mod、解析结果和图标与世界无关，只在后台重读新世界的启用与配置，
+        读完直接换掉勾选和配置，列表不清空、不显示「加载中」、不重扫 Mod 目录。
+        条件不满足（还在加载、换了存档、没有已装 Mod 清单）时返回 False，由调用方走完整加载。"""
+        c = self.get_cluster()
+        shard = next((s for s in c.shards if s.name == self._current_shard_name), None) if c else None
+        if (self._loading or not self._mods_loaded or self._installed_ids is None or shard is None
+                or str(c.path) != self._edited_cluster_path):
+            return False
+        local_index = self._local_shardindex(c)
+        overrides_path = shard.mod_overrides_path
+        if not (overrides_path or local_index):
+            return False
+        luajit_locked = self._luajit_mod_locked
+        self._refresh_gen += 1  # 作废上一次加载留下的图标、版本后台任务和未完成的切换
+        gen = self._refresh_gen
+
+        def work():
+            # 与 _load_mods_worker 读取启用与配置的部分一致（含 LuaJIT 补丁 Mod 强制启用）
+            if local_index is not None:
+                overrides = ModOverrides(path=local_index, mods=load_shardindex_mods(local_index))
+            else:
+                overrides = load_mod_overrides(overrides_path)
+            if luajit_locked:
+                entry = overrides.mods.get(luajit_injector.WORKSHOP_MOD_KEY)
+                if entry is None or not entry.enabled:
+                    enable_mod(overrides, luajit_injector.WORKSHOP_MOD_KEY)
+                    save_mod_overrides(overrides)
+            return overrides
+
+        def done(overrides) -> None:
+            if gen != self._refresh_gen:
+                return
+            self._apply_shard_overrides(overrides)
+
+        def error(_exc: Exception) -> None:
+            if gen == self._refresh_gen:
+                self._refresh_mods()  # 读不出来时走完整加载，由它显示错误
+
+        run_async(work, done, error)
+        return True
+
+    def _apply_shard_overrides(self, overrides: ModOverrides) -> None:
+        """把新世界的启用与配置套到已加载的 Mod 上（_switch_shard_in_place 的后半段）。"""
+        ids = merge_visible_mod_ids(self._installed_ids, overrides.mods)
+        mod_data = {wid: overrides.mods.get(wid) or ModEntry(workshop_id=wid, enabled=False, configuration_options={})
+                    for wid in ids}
+        # 只留新世界可见的 Mod；新世界引用、本机没装的 Mod 跟完整加载一样没有解析结果
+        mod_infos = {wid: self._mod_infos.get(wid) for wid in ids}
+        self._mod_paths = {wid: path for wid, path in self._mod_paths.items() if wid in mod_data}
+        self._icon_imgs = {wid: icon for wid, icon in self._icon_imgs.items() if wid in mod_data}
+        self._mod_stamps = {wid: self._mod_stamps[wid] if wid in self._mod_stamps else modinfo_stamp(None)
+                            for wid in ids}
+        priority_mod_id = luajit_injector.WORKSHOP_MOD_KEY if self._luajit_mod_locked else None
+        self._mod_data = sort_mod_data(mod_data, mod_infos, priority_mod_id=priority_mod_id)
+        self._sort_enabled_ids = frozenset(wid for wid, mod in self._mod_data.items() if mod.enabled)
+        self._mod_infos = mod_infos
+        self._client_mods_disabled = self._client_mods_sort_enabled = overrides.client_mods_disabled
+        self._set_dirty(False)  # 刚从磁盘读出，跟已保存内容一致
+        self._remember_saved_state()
+        self._update_scan_status_label()
+        self._update_enabled_count()
+        self._refresh_workshop_update_button_state()
+        self._render_list()
 
     def _on_columns_changed(self, index: int) -> None:
         columns = self._column_choices[index]
@@ -682,6 +750,7 @@ class ModPage(Page):
             return
         self._refresh_gen += 1
         gen = self._refresh_gen
+        self._installed_ids = None  # 加载完成（_apply_loaded_mods）前不能走切换世界的快速路径
         self._edited_cluster_path = str(c.path) if c else ""
         local_index = self._local_shardindex(c)
         if not shard or not (shard.mod_overrides_path or local_index):
@@ -860,7 +929,7 @@ class ModPage(Page):
                    full_resolved_cache=full_resolved_cache,
                    luajit_active=luajit_active, platform=platform,
                    wegame_client_mods_dir=wegame_client_mods_dir, stamps=stamps,
-                   client_mods_disabled=overrides.client_mods_disabled)
+                   client_mods_disabled=overrides.client_mods_disabled, installed_ids=list(installed_ids))
 
     @staticmethod
     def _preload_first_screen_icons(first_screen, mod_data, mod_infos, platform, luajit_active,
@@ -896,6 +965,7 @@ class ModPage(Page):
         self._icon_imgs = result["icon_imgs"]
         self._full_resolved_cache = result["full_resolved_cache"]
         self._mod_stamps = result["stamps"]
+        self._installed_ids = result["installed_ids"]
         self._luajit_mod_locked = result["luajit_active"]
         self._client_mods_disabled = self._client_mods_sort_enabled = result["client_mods_disabled"]
         self._set_dirty(False)  # 刚从磁盘读出，跟已保存内容一致
