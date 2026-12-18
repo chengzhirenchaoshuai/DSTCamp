@@ -125,11 +125,20 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 ### ✨ New features
 
+- World settings are updated for the latest game version, adding a dozen or so options such as Ghosts, Tallbirds, Buzzards, Volt Goats and Ink Blight Events; the latest Heap of Foods and Tropical Adventures remake are supported as well.
 - Caves and other worlds can be reset on their own: "Reset World Offline" lets you pick which worlds to reset, and the consoles of caves and other worlds add "Reset This World".
+
+### ✨ Improvements
+
+- With 3 worlds or fewer, the world picker shows as tabs you can switch with one click; the master world comes first.
+- Switching worlds on the Mod page is faster and no longer reloads the whole page.
+- When Above the Clouds and Island Adventures are both enabled without the Three Worlds Patch, a hint explains what to do instead of a "Failed to Create Save" error.
 
 ### 🐞 Fixes
 
 - "Export Mod List Image", "Save as Preset" and "Apply Preset" could not be used for local saves.
+- Remaining Mod icons stopped showing if you switched worlds before they finished loading.
+- When the Mod page reloaded, names briefly showed in English or blank before coming back.
 
 <details>
 <summary><strong>Earlier versions (1.3.5 ~ 2.3.2)</strong></summary>
