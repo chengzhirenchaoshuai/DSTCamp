@@ -17,6 +17,8 @@ from dstools.i18n import t
 from dstools.models import ModEntry
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from dstools.features.mod.parser import ModInfo
     from dstools.models import Cluster
 
@@ -242,14 +244,50 @@ def plan_apply_preset(preset: ModPreset, mod_infos: dict) -> ApplyPlan:
     return plan
 
 
-def apply_preset(cluster: "Cluster", plan: ApplyPlan, clear_first: bool = False) -> int:
+def _merge_preset(overrides, plan: ApplyPlan, clear_first: bool, switch_supported: bool) -> None:
+    """把 plan.ok_ids 的 Mod 状态合并进 overrides（原地修改）。"""
+    if clear_first:
+        overrides.mods.clear()
+        overrides.client_mods_disabled = False
+    if switch_supported and plan.preset.client_mods_disabled is not None:
+        overrides.client_mods_disabled = plan.preset.client_mods_disabled
+    for wid in plan.ok_ids:
+        saved = plan.preset.mods.get(wid)
+        if not saved:
+            continue
+        config = dict(saved.get("configuration_options") or {})
+        for stale_key in plan.stale_options.get(wid, ()):
+            config.pop(stale_key, None)
+        overrides.mods[wid] = ModEntry(
+            workshop_id=wid,
+            enabled=bool(saved.get("enabled", True)),
+            configuration_options=config,
+        )
+
+
+def apply_preset(cluster: "Cluster", plan: ApplyPlan, clear_first: bool = False,
+                 shardindex: "Path | None" = None) -> int:
     """把 plan.ok_ids 的 Mod 状态写入存档每个世界的 modoverrides.lua，返回处理的世界数。
 
     默认合并：只覆盖配置集中的 Mod；clear_first=True 先清空现有 Mod 状态（调用方须已获用户确认）。
     "禁用客户端 Mod"开关只写服务器存档：本地存档开服时游戏会重写 modoverrides.lua，留不住它。
+    给了 shardindex（可编辑的本地存档）时以它为准：合并后写回 shardindex，再把同一份同步到各世界
+    modoverrides.lua，与 Mod 页「保存修改」写本地存档的方式一致。
     """
-    from dstools.features.mod.manager import load_mod_overrides, save_mod_overrides
-    from dstools.models import SaveSource
+    from dstools.features.mod.manager import load_mod_overrides, save_mod_overrides, sync_mods
+    from dstools.models import ModOverrides, SaveSource
+
+    if shardindex is not None:
+        from dstools.features.mod.shardindex import load_shardindex_mods, save_shardindex_mods
+
+        overrides = ModOverrides(path=shardindex, mods=load_shardindex_mods(shardindex))
+        _merge_preset(overrides, plan, clear_first, switch_supported=False)
+        save_shardindex_mods(shardindex, overrides.mods)
+        for shard in cluster.shards:
+            dst = ModOverrides(path=shard.mod_overrides_path or shard.path / "modoverrides.lua")
+            sync_mods(overrides, dst)
+            save_mod_overrides(dst)
+        return len(cluster.shards)
 
     switch_supported = cluster.source == SaveSource.SERVER
     count = 0
@@ -257,23 +295,7 @@ def apply_preset(cluster: "Cluster", plan: ApplyPlan, clear_first: bool = False)
         if not shard.mod_overrides_path:
             continue
         overrides = load_mod_overrides(shard.mod_overrides_path)
-        if clear_first:
-            overrides.mods.clear()
-            overrides.client_mods_disabled = False
-        if switch_supported and plan.preset.client_mods_disabled is not None:
-            overrides.client_mods_disabled = plan.preset.client_mods_disabled
-        for wid in plan.ok_ids:
-            saved = plan.preset.mods.get(wid)
-            if not saved:
-                continue
-            config = dict(saved.get("configuration_options") or {})
-            for stale_key in plan.stale_options.get(wid, ()):
-                config.pop(stale_key, None)
-            overrides.mods[wid] = ModEntry(
-                workshop_id=wid,
-                enabled=bool(saved.get("enabled", True)),
-                configuration_options=config,
-            )
+        _merge_preset(overrides, plan, clear_first, switch_supported)
         save_mod_overrides(overrides)
         count += 1
     return count

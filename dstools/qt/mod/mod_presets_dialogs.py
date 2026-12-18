@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton
 
 from dstools.features.mod import presets
+from dstools.features.mod.shardindex import ShardIndexError
 from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.icon_picker import add_icon_item, selected_row, setup_icon_list
@@ -216,7 +217,15 @@ class ApplyPresetDialog(PresetPickerDialog):
         report = ApplyReportDialog(self, plan)
         if not report.exec():
             return
-        count = presets.apply_preset(cluster, plan, clear_first=report.clear_first)
+        # 本地存档以 shardindex 为准，和「保存修改」一样：运行中拦下，游戏开着先确认
+        index_path = self.page._local_shardindex(cluster)
+        if index_path is not None and not self._local_save_writable(cluster):
+            return
+        try:
+            count = presets.apply_preset(cluster, plan, clear_first=report.clear_first, shardindex=index_path)
+        except (OSError, ShardIndexError) as exc:
+            dialogs.show_error(self, t("preset.apply_dialog_title"), str(exc), exc=exc)
+            return
         # 配置集直接写盘（不经过"保存修改"按钮）；世界设置页"来自 Mod"的显示依据
         # 的是这份磁盘内容，必须通知它下次打开时重新读取。
         self.page.ctx.cluster_config_saved.emit(cluster)
@@ -225,3 +234,19 @@ class ApplyPresetDialog(PresetPickerDialog):
         # 先关掉配置集窗口再提示，选「立即重启」时不会压着它弹后续窗口
         restart_prompt.show_saved(self.page.window(), self.page.ctx, cluster, t("preset.apply_dialog_title"),
                                   t("preset.applied_done", count=count))
+
+    def _local_save_writable(self, cluster) -> bool:
+        """本地存档写盘前检测游戏状态：存档正在运行（或被房主开着）时不能写，游戏开着时先确认。"""
+        from dstools.features.mod.shardindex import LOCAL_SAVE_HOSTED, LOCAL_SAVE_OPEN, LOCAL_SAVE_RUNNING
+
+        title = t("preset.apply_dialog_title")
+        try:
+            state = self.page.ctx.local_save_play_state(cluster)
+        except Exception as exc:
+            dialogs.show_error(self, title, str(exc), exc=exc)
+            return False
+        if state in (LOCAL_SAVE_RUNNING, LOCAL_SAVE_HOSTED):
+            dialogs.show_warning(self, title, t(
+                "local.local_save_hosted_edit" if state == LOCAL_SAVE_HOSTED else "mod.local_save_running"))
+            return False
+        return state != LOCAL_SAVE_OPEN or dialogs.ask_yes_no(self, title, t("mod.local_save_game_open_confirm"))

@@ -366,10 +366,11 @@ class ModPage(Page):
         self._save_btn.setEnabled(save_state)
         self._discard_btn.setEnabled(save_state)
         self._apply_current_btn.setEnabled(save_state and is_server)
-        preset_state = is_server
-        self._preset_save_btn.setEnabled(preset_state)
-        self._preset_apply_btn.setEnabled(preset_state)
-        self._export_image_btn.setEnabled(preset_state)
+        # 保存配置集和导出图片只读当前列表；载入配置集要写盘，本地存档走 shardindex（只支持可编辑的）
+        has_cluster = c is not None
+        self._preset_save_btn.setEnabled(has_cluster)
+        self._preset_apply_btn.setEnabled(self._editable(c))
+        self._export_image_btn.setEnabled(has_cluster)
         if is_server:
             self._local_banner.set_text("")
         elif self._local_shardindex(c):

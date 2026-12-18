@@ -1507,9 +1507,10 @@ def test_public_connect_host_check():
 
 
 def test_preset_apply_client_mods_switch():
-    """配置集带的"禁用客户端 Mod"开关只写服务器存档；没带开关时保留存档现状，清空后套用时关闭。"""
+    """配置集带的"禁用客户端 Mod"开关只写服务器存档；没带开关时保留存档现状，清空后套用时关闭；本地存档写 shardindex。"""
     from dstools.features.mod.manager import load_mod_overrides, save_mod_overrides
     from dstools.features.mod.presets import ModPreset, apply_preset, plan_apply_preset
+    from dstools.features.mod.shardindex import load_shardindex_mods
     from dstools.models import Cluster, ModOverrides, SaveSource, Shard
 
     def make_cluster(root: Path, source, switch_on: bool) -> Cluster:
@@ -1536,6 +1537,17 @@ def test_preset_apply_client_mods_switch():
         local = make_cluster(Path(td) / "Local", SaveSource.LOCAL, False)
         apply_preset(local, plan_apply_preset(ModPreset("on", mods, client_mods_disabled=True), {}))
         assert switch_states(local) == {False}
+
+        # 可编辑的本地存档以 shardindex 为准：合并写回 shardindex，再整份同步到各世界 modoverrides.lua
+        index = Path(td) / "shardindex"
+        index.write_bytes(b'KLEI     1 return { enabled_mods={ ["workshop-9"]={ enabled=true,'
+                          b' configuration_options={ } } }, session_id="S" }')
+        apply_preset(local, plan_apply_preset(ModPreset("on", mods, client_mods_disabled=True), {}),
+                     shardindex=index)
+        assert set(load_shardindex_mods(index)) == {"workshop-1", "workshop-9"}
+        for shard in local.shards:
+            synced = load_mod_overrides(shard.mod_overrides_path)
+            assert set(synced.mods) == {"workshop-1", "workshop-9"} and not synced.client_mods_disabled
 
 
 def test_mod_resolve_cache():
