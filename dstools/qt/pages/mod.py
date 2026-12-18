@@ -107,6 +107,7 @@ class ModPage(Page):
         self._loading_full = False
         self._mods_loaded = False
         self._refresh_gen = 0
+        self._shard_switch_gen = 0  # 同一存档内快速切换世界的代数，见 _switch_shard_in_place
         self._sync_check_gen = 0
         self._filter_timer = QTimer(self, singleShot=True, interval=_FILTER_DEBOUNCE_MS)
         self._filter_timer.timeout.connect(self._render_list)
@@ -445,8 +446,13 @@ class ModPage(Page):
         if not (overrides_path or local_index):
             return False
         luajit_locked = self._luajit_mod_locked
-        self._refresh_gen += 1  # 作废上一次加载留下的图标、版本后台任务和未完成的切换
-        gen = self._refresh_gen
+        # 不能动 _refresh_gen：首次加载的图标读取/转换、版本补齐还在后台跑，靠它判断是否过期，
+        # 加一就会把它们的结果全丢掉（切换后图标不再出现）。切换另用 _shard_switch_gen 作废未完成的切换
+        self._shard_switch_gen += 1
+        switch_gen, gen = self._shard_switch_gen, self._refresh_gen
+
+        def current() -> bool:
+            return switch_gen == self._shard_switch_gen and gen == self._refresh_gen
 
         def work():
             # 与 _load_mods_worker 读取启用与配置的部分一致（含 LuaJIT 补丁 Mod 强制启用）
@@ -462,12 +468,11 @@ class ModPage(Page):
             return overrides
 
         def done(overrides) -> None:
-            if gen != self._refresh_gen:
-                return
-            self._apply_shard_overrides(overrides)
+            if current():
+                self._apply_shard_overrides(overrides)
 
         def error(_exc: Exception) -> None:
-            if gen == self._refresh_gen:
+            if current():
                 self._refresh_mods()  # 读不出来时走完整加载，由它显示错误
 
         run_async(work, done, error)
@@ -820,11 +825,15 @@ class ModPage(Page):
     def _verify_preloaded_mods(self, gen: int, worker_args: tuple, shown_stamps: dict) -> None:
         """按预热快照显示后，后台照常重扫一遍；Mod 在启动后有增删改时以重扫结果重新显示。
         用户已改了勾选（有未保存改动）时不覆盖，下次加载自然纠正。"""
+        switch_gen = self._shard_switch_gen
+
         def work():
             return self._load_mods_worker(*worker_args)
 
         def done(result) -> None:
-            if gen != self._refresh_gen or self._dirty or result["stamps"] == shown_stamps:
+            # 期间切换过世界时，重扫结果还是旧世界的启用与配置，不能套用
+            if (gen != self._refresh_gen or switch_gen != self._shard_switch_gen or self._dirty
+                    or result["stamps"] == shown_stamps):
                 return
             self._refresh_gen += 1  # 作废按快照启动的图标、版本后台任务
             self._apply_loaded_mods(self._refresh_gen, result)
