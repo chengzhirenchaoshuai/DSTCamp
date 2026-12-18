@@ -76,6 +76,7 @@ VALUE_SETS = {
     "lightning": ["never", "rare", "default", "often", "always"],
     "weather": ["never", "rare", "default", "often", "always"],
     "frograin": ["never", "rare", "default", "often", "always"],
+    "lunarthrall_plants": ["never", "rare", "default", "often", "always"],
     # 资源再生|regrowth
     "regrowth": ["never", "veryslow", "slow", "default", "fast", "veryfast"],
     "cactus_regrowth": ["never", "veryslow", "slow", "default", "fast", "veryfast"],
@@ -112,6 +113,8 @@ VALUE_SETS = {
     "birds": ["never", "rare", "default", "often", "always"],
     "moles_setting": ["never", "rare", "default", "often", "always"],
     "wobsters": ["never", "rare", "default", "often", "always"],
+    "lightninggoat_setting": ["never", "rare", "default", "often", "always"],
+    "buzzard_setting": ["never", "rare", "default", "often", "always"],
     # 敌对生物|hostile_creatures
     "pirateraids": ["never", "rare", "default", "often", "always"],
     "wasps": ["never", "rare", "default", "often", "always"],
@@ -127,6 +130,8 @@ VALUE_SETS = {
     "merms": ["never", "rare", "default", "often", "always"],
     "squid": ["never", "rare", "default", "often", "always"],
     "sharks": ["never", "rare", "default", "often", "always"],
+    "ghosts": ["never", "rare", "default", "often", "always"],
+    "tallbirds_setting": ["never", "rare", "default", "often", "always"],
     # 巨兽|bosses
     "klaus": ["never", "rare", "default", "often", "always"],
     "sharkboi": ["never", "rare", "default", "often", "always"],
@@ -168,6 +173,7 @@ VALUE_SETS = {
     "rifts_frequency_cave": ["never", "rare", "default", "often", "always"],
     "atriumgate": ["veryslow", "slow", "default", "fast", "veryfast"],
     "acidrain_enabled": ["none", "always"],
+    "ink_blights": ["never", "rare", "default", "often", "always"],
     # 资源再生|regrowth
     "lightflier_flower_regrowth": ["never", "veryslow", "slow", "default", "fast", "veryfast"],
     "tree_rock_regrowth": ["never", "veryslow", "slow", "default", "fast", "veryfast"],
@@ -182,6 +188,7 @@ VALUE_SETS = {
     "mushgnome": ["never", "rare", "default", "often", "always"],
     "slurtles_setting": ["never", "rare", "default", "often", "always"],
     "snurtles": ["never", "rare", "default", "often", "always"],
+    "shadowthrall_centipede": ["never", "default"],
     # 敌对生物|hostile_creatures
     "spider_spitter": ["never", "rare", "default", "often", "always"],
     "itemmimics": ["never", "rare", "default", "often", "always"],
@@ -192,6 +199,9 @@ VALUE_SETS = {
     "bat_boss": ["never", "rare", "default", "often", "always"],
     "rocky_boss": ["never", "rare", "default", "often", "always"],
     "nightmarecreatures": ["never", "rare", "default", "often", "always"],
+    "cave_vent_mite": ["never", "rare", "default", "often", "always"],
+    "shadowthrall_parasites": ["never", "rare", "default", "often", "always"],
+    "gelblobs": ["never", "rare", "default", "often", "always"],
     # 巨兽|bosses
     "daywalker": ["never", "rare", "default", "often", "always"],
     "toadstool": ["never", "rare", "default", "often", "always"],
@@ -220,6 +230,8 @@ GEN_VALUE_SETS = {
     "terrariumchest": ["never", "default"],
     "balatro": ["never", "default"],
     "stageplays": ["never", "default"],
+    # 海象营地用 worldgen_frequency_nolittle_descriptions：去掉 rare/uncommon（"少于 1 个"没有意义）
+    "walrus": ["never", "default", "often", "mostly", "always", "insane"],
 }
 
 OCEAN_WORLDGEN_SET = [f"ocean_{value}" for value in WORLDGEN_FREQUENCY_SET]

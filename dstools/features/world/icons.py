@@ -92,6 +92,7 @@ FOREST_RULES_ICONS = {
     "lightning": "Lightning_Settings_Icon.png",  # 闪电
     "weather": "Weather_Settings_Icon.png",  # 雨
     "frograin": "Frog_Rain_Settings_Icon.png",  # 青蛙雨
+    "lunarthrall_plants": "lunarthrall_plant.png",  # 致命亮茄群袭
     # 资源再生|regrowth
     "regrowth": "World_Regrowth_Settings_Icon.png",  # 再生速度
     "cactus_regrowth": "Cactus_Settings_Icon.png",  # 仙人掌
@@ -128,6 +129,8 @@ FOREST_RULES_ICONS = {
     "birds": "Birds_Settings_Icon.png",  # 鸟
     "moles_setting": "Mole_Burrow_Settings_Icon.png",  # 鼹鼠
     "wobsters": "Wobster_DST_Settings_Icon.png",  # 龙虾
+    "lightninggoat_setting": "lightning_goat.png",  # 伏特羊
+    "buzzard_setting": "buzzard.png",  # 秃鹫
     # 敌对生物|hostile_creatures
     "pirateraids": "Moon_Quay_Pirates_Settings_Icon.png",  # 月亮码头海盗
     "wasps": "Killer_Bee_Settings_Icon.png",  # 杀人蜂
@@ -143,6 +146,8 @@ FOREST_RULES_ICONS = {
     "merms": "Merm_Settings_Icon.png",  # 鱼人
     "squid": "Skittersquid_Settings_Icon.png",  # 鱿鱼
     "sharks": "Shark_Settings_Icon.png",  # 鲨鱼
+    "ghosts": "ghosts.png",  # 幽灵
+    "tallbirds_setting": "tallbirds.png",  # 高脚鸟
     # 巨兽|boss
     "klaus": "Klaus_Settings_Icon.png",  # 克劳斯
     "sharkboi": "Frostjaw_Settings_Icon.png",  # 大霜鲨
@@ -261,6 +266,7 @@ CAVE_RULES_ICONS = {
     "atriumgate": "Ancient_Gateway_Settings_Icon.png",  # 远古大门
     "acidrain_enabled": "Acid_Rain_Settings_Icon.png",  # 酸雨
     "weather": "Weather_Settings_Icon.png",  # 雨
+    "ink_blights": "ink_blights.png",  # 墨荒事件
     # 资源再生|regrowth
     "regrowth": "World_Regrowth_Settings_Icon.png",  # 再生速度
     "lightflier_flower_regrowth": "LightFlier_Flower_Settings_Icon.png",  # 光虫花
@@ -283,6 +289,7 @@ CAVE_RULES_ICONS = {
     "slurtles_setting": "slurtles.png",  # 蛞蝓龟
     "snurtles": "snurtles.png",  # 蜗牛龟
     "moles_setting": "Moleworm_Settings_Icon.png",  # 鼹鼠
+    "shadowthrall_centipede": "shadowthrall_centipede.png",  # 巨荒蜈
     "spider_spitter": "spider_spitter.png",  # 喷射蜘蛛
     "itemmimics": "itemmimics.png", # 拟态蠕虫
     "chest_mimics": "Ornery_Chest.png",  # 暴躁箱子
@@ -296,6 +303,9 @@ CAVE_RULES_ICONS = {
     "rocky_boss": "rocky_boss.png",  # 岩石大师
     "nightmarecreatures": "Nightmare_Fissure_Settings_Icon.png",  # 遗迹梦魇
     "merms": "Merm_Settings_Icon.png",  # 鱼人
+    "cave_vent_mite": "cave_vent_mite.png",  # 地热螨
+    "shadowthrall_parasites": "shadowthrall_parasite.png",  # 虚空面具
+    "gelblobs": "gelblob.png",  # 恶液
     # 巨兽|boss
     "fruitfly": "Lord_of_the_Fruit_Flies_Settings_Icon.png",  # 果蝇王
     "liefs": "Treeguard_Settings_Icon.png",  # 树精守卫

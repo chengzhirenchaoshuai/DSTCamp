@@ -16,11 +16,11 @@ SURFACE_RULES = [
     ("survivor", {"zh": "冒险家", "en": "Survivor"}),
     ("world", {"zh": "世界", "en": "World"}),
     ("regrowth", {"zh": "资源再生", "en": "Regrowth"}),
-    ("portal_resources", {"zh": "非自然传送门资源", "en": "Portal Resources"}),
     ("creatures", {"zh": "生物", "en": "Creatures"}),
     ("hostile_creatures", {"zh": "敌对生物", "en": "Hostile Creatures"}),
     ("bosses", {"zh": "巨兽", "en": "Giants"}),
     ("lunar", {"zh": "月亮变异", "en": "Lunar Mutations"}),
+    ("portal_resources", {"zh": "非自然传送门资源", "en": "Portal Resources"}),
 ]
 
 SURFACE_GEN = [
@@ -120,6 +120,7 @@ FOREST_RULES_DICT = {
     "lightning": ("world", {"zh": "闪电", "en": "Lightning"}),
     "weather": ("world", {"zh": "雨", "en": "Rain"}),
     "frograin": ("world", {"zh": "青蛙雨", "en": "Frog Rain"}),
+    "lunarthrall_plants": ("world", {"zh": "致命亮茄群袭", "en": "Deadly Brightshade Waves"}),
     # 资源再生|regrowth
     "regrowth": ("regrowth", {"zh": "再生速度", "en": "Regrowth Rate"}),
     "cactus_regrowth": ("regrowth", {"zh": "仙人掌", "en": "Cactus"}),
@@ -156,6 +157,8 @@ FOREST_RULES_DICT = {
     "birds": ("creatures", {"zh": "鸟", "en": "Birds"}),
     "moles_setting": ("creatures", {"zh": "鼹鼠", "en": "Moles"}),
     "wobsters": ("creatures", {"zh": "龙虾", "en": "Wobsters"}),
+    "lightninggoat_setting": ("creatures", {"zh": "伏特羊", "en": "Volt Goats"}),
+    "buzzard_setting": ("creatures", {"zh": "秃鹫", "en": "Buzzards"}),
     # 敌对生物|hostile_creatures
     "pirateraids": ("hostile_creatures", {"zh": "月亮码头海盗", "en": "Pirate Raids"}),
     "wasps": ("hostile_creatures", {"zh": "杀人蜂", "en": "Killer Bees"}),
@@ -171,6 +174,8 @@ FOREST_RULES_DICT = {
     "merms": ("hostile_creatures", {"zh": "鱼人", "en": "Merms"}),
     "squid": ("hostile_creatures", {"zh": "鱿鱼", "en": "Squid"}),
     "sharks": ("hostile_creatures", {"zh": "鲨鱼", "en": "Sharks"}),
+    "ghosts": ("hostile_creatures", {"zh": "幽灵", "en": "Ghosts"}),
+    "tallbirds_setting": ("hostile_creatures", {"zh": "高脚鸟", "en": "Tallbirds"}),
     # 巨兽|bosses
     "klaus": ("bosses", {"zh": "克劳斯", "en": "Klaus"}),
     "sharkboi": ("bosses", {"zh": "大霜鲨", "en": "Sharkboi"}),
@@ -290,6 +295,7 @@ CAVE_RULES_DICT = {
     "atriumgate": ("world", {"zh": "远古大门", "en": "Ancient Gateway"}),
     "acidrain_enabled": ("world", {"zh": "酸雨", "en": "Acid Rain"}),
     "weather": ("world", {"zh": "雨", "en": "Rain"}),
+    "ink_blights": ("world", {"zh": "墨荒事件", "en": "Ink Blight Events"}),
     # 资源再生|regrowth
     "regrowth": ("regrowth", {"zh": "再生速度", "en": "Regrowth Rate"}),
     "lightflier_flower_regrowth": ("regrowth", {"zh": "光虫花", "en": "Lureflower"}),
@@ -312,6 +318,8 @@ CAVE_RULES_DICT = {
     "slurtles_setting": ("creatures", {"zh": "蛞蝓龟", "en": "Slurtles"}),
     "snurtles": ("creatures", {"zh": "蜗牛龟", "en": "Snurtles"}),
     "moles_setting": ("creatures", {"zh": "鼹鼠", "en": "Moles"}),
+    "rabbits_setting": ("creatures", {"zh": "兔子", "en": "Rabbits"}),
+    "shadowthrall_centipede": ("creatures", {"zh": "巨荒蜈", "en": "Mega Blight"}),
     # 敌对生物|hostile_creatures
     "spider_spitter": ("hostile_creatures", {"zh": "喷射蜘蛛", "en": "Spitter Spiders"}),
     "itemmimics": ("hostile_creatures", {"zh": "拟态蠕虫", "en": "Mimics"}),
@@ -326,6 +334,11 @@ CAVE_RULES_DICT = {
     "rocky_boss": ("hostile_creatures", {"zh": "岩石大师", "en": "Rock Masters"}),
     "nightmarecreatures": ("hostile_creatures", {"zh": "遗迹梦魇", "en": "Nightmare Creatures"}),
     "merms": ("hostile_creatures", {"zh": "鱼人", "en": "Merms"}),
+    "ghosts": ("hostile_creatures", {"zh": "幽灵", "en": "Ghosts"}),
+    "tallbirds_setting": ("hostile_creatures", {"zh": "高脚鸟", "en": "Tallbirds"}),
+    "cave_vent_mite": ("hostile_creatures", {"zh": "地热螨", "en": "Geothermites"}),
+    "shadowthrall_parasites": ("hostile_creatures", {"zh": "虚空面具", "en": "Void Masques"}),
+    "gelblobs": ("hostile_creatures", {"zh": "恶液", "en": "Ickers"}),
     # 巨兽|bosses
     "fruitfly": ("bosses", {"zh": "果蝇王", "en": "Fruit Fly King"}),
     "liefs": ("bosses", {"zh": "树精守卫", "en": "Treeguards"}),
@@ -435,8 +448,14 @@ RULE_ITEM_ORDER = {
     "dropeverythingondespawn": 4, "healthpenalty": 5, "lessdamagetaken": 6,
     "temperaturedamage": 7, "hunger": 8, "darkness": 9, "shadowcreatures": 10,
     "brightmarecreatures": 11,
-    # 世界
-    "hounds": 1, "winterhounds": 2, "summerhounds": 3,
+    # 世界（森林）
+    "hounds": 1, "winterhounds": 2, "summerhounds": 3, "weather": 4, "lightning": 5, "frograin": 6,
+    "wildfires": 7, "petrification": 8, "meteorshowers": 9, "hunt": 10, "alternatehunt": 11,
+    "wanderingtrader_enabled": 12, "rifts_enabled": 13, "rifts_frequency": 14, "lunarhail_frequency": 15,
+    "lunarthrall_plants": 16,
+    # 世界（洞穴）
+    "wormattacks": 5, "wormattacks_boss": 6, "earthquakes": 7, "atriumgate": 8, "rifts_enabled_cave": 9,
+    "rifts_frequency_cave": 10, "acidrain_enabled": 11, "ink_blights": 12,
     # 资源再生
     "regrowth": 1,
 }

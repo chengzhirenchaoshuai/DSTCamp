@@ -1195,11 +1195,11 @@ MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _CHERRY_FOREST_ID: "1.6.107",
     _IA_CORE_ID: "1.0.83",
     _IA_SHIPWRECKED_ID: "1.0.66",
-    _PORKLAND_ID: "1.0.50",
+    _PORKLAND_ID: "1.0.51",
     _BWB_ID: "0.4.17.4",
     _TA_ID: "9999999",
-    _HOF_ID: "7.9-B",
-    _TA_REMAKE_ID: "26.12.13.1",
+    _HOF_ID: "8.0-B",
+    _TA_REMAKE_ID: "26.12.18.2",
 }
 
 
