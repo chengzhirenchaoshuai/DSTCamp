@@ -7,6 +7,8 @@
 import copy
 from dataclasses import dataclass
 
+from dstools.i18n import t
+
 
 FOREST_LOCATION = "forest"
 CAVE_LOCATION = "cave"
@@ -378,9 +380,9 @@ def resolve_world_location_profile(enabled_mod_ids) -> WorldLocationProfile:
         )
 
     if PORKLAND_MOD_ID in effective and IA_CORE_MOD_ID in effective:
-        warnings.append(
-            "猪镇与岛屿冒险都会修改选择世界界面；该组合的加载结果需要真机验证。"
-        )
+        # 两者都改选择世界界面，不装补丁同时启用的结果未经真机验证；创建时据此拦下（creation.CreationBlocked）
+        warnings.append(t("world.combo_needs_three_worlds_patch",
+                          patch=dependency_label((THREE_WORLDS_PATCH_MOD_ID,))))
 
     if IA_SHIPWRECKED_MOD_ID in effective:
         island_locations = (

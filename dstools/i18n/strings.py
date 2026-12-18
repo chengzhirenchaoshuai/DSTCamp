@@ -1688,6 +1688,9 @@ STRINGS = {
         "world.creation_name_exists": "存档名称“{name}”已存在，请换一个名称。",
         "world.creation_launch_now": "存档“{name}”已创建。\n\n是否立即启动该世界的专用服务器？",
         "world.creation_failed_title": "创建存档失败",
+        "world.creation_blocked_title": "无法创建存档",
+        "world.combo_needs_three_worlds_patch": "云霄国度与岛屿冒险同时启用需要配合「{patch}」，不用补丁的组合未经验证，"
+                                                "暂不支持创建。\n请在「Mod 管理」页签启用该补丁，或只保留其中一个。",
         "world.creation_mod_scanning_hint": "Mod 仍在扫描，请稍候完成后再创建存档",
         "world.creation_mod_dirty_hint": "Mod 配置已修改，创建存档时写入",
         "world.creation_preset_loaded": "已载入 Mod 配置集：{name}",
@@ -4434,6 +4437,11 @@ STRINGS = {
         "world.creation_name_exists": 'A save named "{name}" already exists. Please choose a different name.',
         "world.creation_launch_now": "The save \"{name}\" has been created.\n\nLaunch its dedicated server now?",
         "world.creation_failed_title": "Failed to Create Save",
+        "world.creation_blocked_title": "Cannot Create Save",
+        "world.combo_needs_three_worlds_patch": "Enabling Above the Clouds together with Island Adventures requires "
+                                                "\"{patch}\". Without the patch this combination is unverified and "
+                                                "cannot be created yet.\nEnable the patch on the \"Mods\" tab, or keep "
+                                                "only one of them.",
         "world.creation_mod_scanning_hint": "Mods are still being scanned; please wait before creating the save",
         "world.creation_mod_dirty_hint": "Mod configuration changed; it will be written when the save is created",
         "world.creation_preset_loaded": "Mod preset loaded: {name}",

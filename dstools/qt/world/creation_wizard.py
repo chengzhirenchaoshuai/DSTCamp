@@ -1026,6 +1026,9 @@ class CreationWizardDialog(QDialog):
                 [(t("dlg.yes_btn"), "launch"), (t("dlg.no_btn"), "cancel")],
                 default="launch", min_width=420) == "launch"
             self.accept()
+        except creation.CreationBlocked as exc:
+            # 有意拦下的 Mod 组合，提示怎么解决，不用「创建存档失败」的错误框
+            dialogs.show_warning(self, t("world.creation_blocked_title"), str(exc))
         except Exception as exc:
             dialogs.show_error(self, t("world.creation_failed_title"), str(exc), exc=exc)
 

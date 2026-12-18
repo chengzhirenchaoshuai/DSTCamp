@@ -105,6 +105,10 @@ def shard_is_master(plan: WorldCreationPlan, shard_name: str) -> bool:
     return shard_name == "Master"
 
 
+class CreationBlocked(ValueError):
+    """按设计不支持创建的组合（不是程序出错）：界面用「无法创建存档」提示，不当失败报错。"""
+
+
 def validate_creation_plan(plan: WorldCreationPlan) -> None:
     if not plan.cluster_name or any(ch in plan.cluster_name for ch in '\\/:*?"<>|'):
         raise ValueError("非法存档名称")
@@ -113,7 +117,7 @@ def validate_creation_plan(plan: WorldCreationPlan) -> None:
     effective = with_required_dependencies(selected)
     profile = resolve_world_location_profile(effective)
     if profile.warnings:
-        raise ValueError(profile.warnings[0])
+        raise CreationBlocked(profile.warnings[0])
 
     all_locations = set(profile.master_locations) | set(profile.caves_locations)
     shards = creation_shards(plan)
