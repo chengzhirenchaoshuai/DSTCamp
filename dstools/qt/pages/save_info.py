@@ -7,11 +7,11 @@ import logging
 import os
 import zipfile
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
-    QWidgetAction,
+    QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout,
+    QWidget, QWidgetAction,
 )
 
 from dstools.features.local_service.backup_manager import (
@@ -33,6 +33,7 @@ from dstools.features.mod.shardindex import LOCAL_SAVE_OPEN, ShardIndexError, lo
 from dstools.i18n import t
 from dstools.models import SaveSource
 from dstools.qt import dialogs
+from dstools.qt.option_cards import OptionCard, OptionCardsDialog
 from dstools.qt.tunnel.lan_mapping_guard import mapping_method_names
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
@@ -45,36 +46,57 @@ from dstools.shared.clipboard import copy_file_to_clipboard
 AVATAR_SIZE = 72
 
 
-class _ResetWorldsDialog(dialogs.Dialog):
-    """离线重置世界：勾选要重置的世界（默认全选），没勾的世界原样保留。
+class _ResetWorldsDialog(OptionCardsDialog):
+    """离线重置世界：勾选要重置的世界（默认全选），再二选一：生成新地图 / 保留原来的地图。
 
     只有从世界能单独重置（已实测）；勾上主世界就是全部重置（同官方 c_regenerateworld 连带其它世界），
     此时其它世界跟着勾上且不能取消，单独重置主世界没有实测过。
-    「保留地图」只在勾选的世界都留有初始快照时可用，否则说明缺哪几个。"""
+    勾选的世界都留有初始快照才能保留地图，否则那张卡片不可选并说明缺哪几个。"""
+
+    _WORLDS_PER_ROW = 3
 
     def __init__(self, parent, cluster_name: str, shards: list[str], master: str,
                  no_map: list[str]):
         super().__init__(parent, t("save.reset_world_title"), "md", t("save.reset_world_confirm_btn"))
-        self.body.addWidget(self.heading_label(t("save.reset_world_pick_heading", name=cluster_name)))
         self._master = master
         self._no_map = no_map
         self._checks: list[tuple[str, QCheckBox]] = []
-        for name in sorted(shards, key=lambda n: n != master):  # 主世界排第一，其余保持原顺序
-            label = t("world.shard_master_label", name=name) if name == master else name
-            check = QCheckBox(label)
+        single = len(shards) == 1
+        self.body.addWidget(self.heading_label(
+            t("save.reset_world_single_heading", name=cluster_name, shard=shards[0]) if single
+            else t("save.reset_world_pick_heading", name=cluster_name)))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(20)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(self._WORLDS_PER_ROW, 1)
+        for index, name in enumerate(sorted(shards, key=lambda n: n != master)):  # 主世界排第一，其余保持原顺序
+            check = QCheckBox(t("world.shard_master_label", name=name) if name == master else name, self)
             check.setFont(theme.font("FONT_SIZE_BASE"))
             check.setChecked(True)
             check.toggled.connect(self._sync)
-            self.body.addWidget(check)
             self._checks.append((name, check))
-        self._keep_map = QCheckBox(t("save.reset_world_keep_map"))
-        self._keep_map.setFont(theme.font("FONT_SIZE_BASE"))
-        self._keep_hint = self.text_label("", muted=True)
-        self.body.addSpacing(8)
-        self.body.addWidget(self._keep_map)
-        self.body.addWidget(self._keep_hint)
-        self.body.addSpacing(8)
-        self.body.addWidget(self.text_label(t("save.reset_world_pick_hint"), muted=True))
+            if single:
+                check.hide()  # 只有一个世界没得选，标题已写明是哪个
+            else:
+                grid.addWidget(check, *divmod(index, self._WORLDS_PER_ROW))
+        self._scope_hint = self.text_label("", muted=True)
+        if single:
+            self._scope_hint.hide()
+        else:
+            self.body.addLayout(grid)
+        self.body.addWidget(self._scope_hint)
+
+        self._keep_card = OptionCard(t("save.reset_world_keep_map"), t("save.reset_world_keep_map_points"),
+                                     recommended=False)
+        self._add_cards([
+            (False, OptionCard(t("save.reset_world_new_map"), t("save.reset_world_new_map_points"),
+                               recommended=False)),
+            (True, self._keep_card),
+        ], False)
+        wiped = self.error_label()
+        wiped.setText(t("save.reset_world_wiped"))
+        self.body.addWidget(wiped)
+        self.body.addWidget(self.text_label(t("save.reset_world_kept"), muted=True))
         self._confirm = self.add_buttons()
         dialogs.style_button(self._confirm, "danger")
         self._sync()
@@ -88,20 +110,23 @@ class _ResetWorldsDialog(dialogs.Dialog):
                     check.setChecked(True)
                     check.blockSignals(False)
                 check.setEnabled(not master_checked)
+        self._scope_hint.setText(t("save.reset_world_scope_all" if master_checked else "save.reset_world_scope_part"))
         selected = self.selected()
         self._confirm.setEnabled(bool(selected))
         missing = [name for name in selected if name in self._no_map]
-        self._keep_map.setEnabled(bool(selected) and not missing)
+        self._keep_card.set_blocked(t("save.reset_world_keep_map_missing", shards="、".join(missing)) if missing else "")
         if missing:
-            self._keep_map.setChecked(False)
-        self._keep_hint.setText(t("save.reset_world_keep_map_missing", shards="、".join(missing)) if missing
-                                else t("save.reset_world_keep_map_hint"))
+            self._cards[False].radio.setChecked(True)
+        self._restyle_cards()
+        if self.isVisible():  # 说明文字行数变了，高度跟着收放；先让嵌套布局按新文字重算，否则高度晚一步
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            self._fit_height()
 
     def selected(self) -> list[str]:
         return [name for name, check in self._checks if check.isChecked()]
 
     def keep_map(self) -> bool:
-        return self._keep_map.isChecked()
+        return self._selected()
 
 
 def _label(text: str = "", size_key: str = "FONT_SIZE_XS", bold: bool = False, muted: bool = True) -> QLabel:

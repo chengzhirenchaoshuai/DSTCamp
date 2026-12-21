@@ -49,6 +49,7 @@ class OptionCard(QFrame):
         details.setContentsMargins(indent, 0, 0, 0)
         details.setSpacing(1)
         point_list = points.split("\n")
+        self._details: list[QLabel] = []  # 不可选时整体换成原因说明
         for index, point in enumerate(point_list):
             row = QHBoxLayout()
             row.setSpacing(6)
@@ -62,6 +63,7 @@ class OptionCard(QFrame):
             text.setStyleSheet("background: transparent;")
             row.addWidget(dot)
             row.addWidget(text, 1)
+            self._details += [dot, text]
             if corner and index == len(point_list) - 1:
                 corner_label = QLabel(corner)
                 corner_label.setFont(theme.font("FONT_SIZE_SM"))
@@ -74,13 +76,30 @@ class OptionCard(QFrame):
             hint_label.setFont(theme.font("FONT_SIZE_SM"))
             hint_label.setStyleSheet(f"color: {theme.hex('TEXT_MUTED')}; background: transparent;")
             details.addWidget(hint_label)
+            self._details.append(hint_label)
+        self._blocked_label = QLabel(self)
+        self._blocked_label.setWordWrap(True)
+        self._blocked_label.setFont(theme.font("FONT_SIZE_BASE"))
+        self._blocked_label.setStyleSheet(f"color: {theme.hex('TEXT_MUTED')}; background: transparent;")
+        self._blocked_label.hide()
+        details.addWidget(self._blocked_label)
         layout.addLayout(details)
+
+    def set_blocked(self, reason: str) -> None:
+        """reason 不为空时这一项不可选，要点换成原因；为空恢复可选。调用方负责改选别的卡片。"""
+        self.radio.setEnabled(not reason)
+        self.setCursor(Qt.CursorShape.ArrowCursor if reason else Qt.CursorShape.PointingHandCursor)
+        for label in self._details:
+            label.setVisible(not reason)
+        self._blocked_label.setText(reason)
+        self._blocked_label.setVisible(bool(reason))
 
     def set_selected(self, selected: bool) -> None:
         border, background = ("PRIMARY", "PRIMARY_LIGHT") if selected else ("CARD_BORDER", "CARD_BG")
         self.setStyleSheet(f"QFrame#optionCard {{ border: 2px solid {theme.hex(border)}; border-radius: 10px; "
                            f"background: {theme.hex(background)}; }}")
-        self.radio.setStyleSheet(f"color: {theme.hex('ACCENT' if selected else 'HEADING')};")
+        title_color = "TEXT_MUTED" if not self.radio.isEnabled() else "ACCENT" if selected else "HEADING"
+        self.radio.setStyleSheet(f"color: {theme.hex(title_color)};")
 
     def mousePressEvent(self, event) -> None:
         self.radio.click()
