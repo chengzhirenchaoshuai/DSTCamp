@@ -52,6 +52,7 @@ from dstools.features.local_service.local_save_launch import (
     can_host as _can_launch, local_storage_args, sync_local_save_for_launch,
 )
 from dstools.features.mod import sound_limit, sound_registry
+from dstools.features.save_browser import initial_map
 from dstools.features.mod.shardindex import LOCAL_SAVE_RUNNING, ShardIndexError, local_save_play_state
 from dstools.shared.lua_parser import LuaParseError
 from dstools.features.local_service.log_bundle import create_log_bundle
@@ -3045,6 +3046,10 @@ class LocalServicePage(Page):
         self._auto_restart.feed_lines(proc, lines)
         self.ctx.player_routes.feed(proc.cluster_path, proc.shard_name, proc, lines, is_master=proc.is_master)
         self.ctx.lobby_registrations.feed(proc.cluster_path, proc, lines, is_master=proc.is_master)
+        if any(initial_map.WORLD_LOADED_MARK in line for line in lines):
+            # 世界刚载入（含控制台重置后重新生成）：趁初始快照还没被游戏清掉留一份，供重置时保留地图
+            run_async(lambda: initial_map.capture(Path(proc.cluster_path) / proc.shard_name), lambda _saved: None,
+                      lambda exc: logging.getLogger(__name__).warning("留存初始地图失败：%s", exc))
 
     def _on_sounds_read(self, proc, mods) -> None:
         """主世界就绪后读到了各 Mod 登记的音效：按启动时的指纹记下来。加载失败的 Mod 清单不完整，不记。"""

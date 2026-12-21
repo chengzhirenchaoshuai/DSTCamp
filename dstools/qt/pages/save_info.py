@@ -3,6 +3,7 @@
 取数在后台线程（features/save_browser/view_data.py），连续切换时用"代数"丢弃过期结果。
 """
 
+import logging
 import os
 import zipfile
 
@@ -24,9 +25,9 @@ from dstools.features.save_browser.cluster_copy import (
 )
 from dstools.features.save_browser.save_bundle import create_save_bundle, default_save_bundle_output_dir
 from dstools.features.save_browser.save_delete import recycle_cluster_dir
-from dstools.features.save_browser import session_switch
+from dstools.features.save_browser import initial_map, session_switch
 from dstools.features.save_browser.world_reset import (
-    master_shard_dir_name, reset_worlds, shards_with_sessions,
+    master_shard_dir_name, reset_worlds, shards_with_sessions, shards_without_initial_map,
 )
 from dstools.features.mod.shardindex import LOCAL_SAVE_OPEN, ShardIndexError, local_save_play_state
 from dstools.i18n import t
@@ -48,12 +49,15 @@ class _ResetWorldsDialog(dialogs.Dialog):
     """离线重置世界：勾选要重置的世界（默认全选），没勾的世界原样保留。
 
     只有从世界能单独重置（已实测）；勾上主世界就是全部重置（同官方 c_regenerateworld 连带其它世界），
-    此时其它世界跟着勾上且不能取消，单独重置主世界没有实测过。"""
+    此时其它世界跟着勾上且不能取消，单独重置主世界没有实测过。
+    「保留地图」只在勾选的世界都留有初始快照时可用，否则说明缺哪几个。"""
 
-    def __init__(self, parent, cluster_name: str, shards: list[str], master: str):
+    def __init__(self, parent, cluster_name: str, shards: list[str], master: str,
+                 no_map: list[str]):
         super().__init__(parent, t("save.reset_world_title"), "md", t("save.reset_world_confirm_btn"))
         self.body.addWidget(self.heading_label(t("save.reset_world_pick_heading", name=cluster_name)))
         self._master = master
+        self._no_map = no_map
         self._checks: list[tuple[str, QCheckBox]] = []
         for name in sorted(shards, key=lambda n: n != master):  # 主世界排第一，其余保持原顺序
             label = t("world.shard_master_label", name=name) if name == master else name
@@ -63,6 +67,13 @@ class _ResetWorldsDialog(dialogs.Dialog):
             check.toggled.connect(self._sync)
             self.body.addWidget(check)
             self._checks.append((name, check))
+        self._keep_map = QCheckBox(t("save.reset_world_keep_map"))
+        self._keep_map.setFont(theme.font("FONT_SIZE_BASE"))
+        self._keep_hint = self.text_label("", muted=True)
+        self.body.addSpacing(8)
+        self.body.addWidget(self._keep_map)
+        self.body.addWidget(self._keep_hint)
+        self.body.addSpacing(8)
         self.body.addWidget(self.text_label(t("save.reset_world_pick_hint"), muted=True))
         self._confirm = self.add_buttons()
         dialogs.style_button(self._confirm, "danger")
@@ -77,10 +88,20 @@ class _ResetWorldsDialog(dialogs.Dialog):
                     check.setChecked(True)
                     check.blockSignals(False)
                 check.setEnabled(not master_checked)
-        self._confirm.setEnabled(bool(self.selected()))
+        selected = self.selected()
+        self._confirm.setEnabled(bool(selected))
+        missing = [name for name in selected if name in self._no_map]
+        self._keep_map.setEnabled(bool(selected) and not missing)
+        if missing:
+            self._keep_map.setChecked(False)
+        self._keep_hint.setText(t("save.reset_world_keep_map_missing", shards="、".join(missing)) if missing
+                                else t("save.reset_world_keep_map_hint"))
 
     def selected(self) -> list[str]:
         return [name for name, check in self._checks if check.isChecked()]
+
+    def keep_map(self) -> bool:
+        return self._keep_map.isChecked()
 
 
 def _label(text: str = "", size_key: str = "FONT_SIZE_XS", bold: bool = False, muted: bool = True) -> QLabel:
@@ -285,6 +306,10 @@ class SaveInfoPage(Page):
                 for s in overview.shards))
 
         run_async(lambda: view_data.load_cluster_overview(cluster), done, self._show_error)
+        # 顺便留存初始快照：在游戏里自己开的存档和以前的存档不经过专服启动，靠这里补上
+        paths = [shard.path for shard in cluster.shards]
+        run_async(lambda: [initial_map.capture(path) for path in paths], lambda _saved: None,
+                  lambda exc: logging.getLogger(__name__).warning("留存初始地图失败：%s", exc))
 
     def _load_session(self, cluster) -> None:
         generation = self._generation
@@ -499,26 +524,19 @@ class SaveInfoPage(Page):
         if not shards:
             dialogs.show_info(self._window(), title, t("save.reset_world_none", name=cluster.name))
             return
-        if len(shards) > 1:
-            # 多个世界时勾选要重置哪些（多层世界同样适用），默认全选
-            dialog = _ResetWorldsDialog(self._window(), cluster.name, shards,
-                                        master_shard_dir_name(cluster.path))
-            if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
-                return
-            only = dialog.selected()
-        else:
-            if not dialogs.ask_yes_no(self._window(), title,
-                                      t("save.reset_world_confirm", name=cluster.name, shards="、".join(shards)),
-                                      danger=True):
-                return
-            only = shards
+        # 勾选要重置哪些世界（多层世界同样适用），默认全选
+        dialog = _ResetWorldsDialog(self._window(), cluster.name, shards, master_shard_dir_name(cluster.path),
+                                    shards_without_initial_map(cluster.path))
+        if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
+            return
+        only, keep_map = dialog.selected(), dialog.keep_map()
         self._reset_running = True
         self._reset_button.setEnabled(False)
         self._reset_button.setText(t("save.reset_world_busy"))
 
         def work():
             create_backup(cluster.path, keep=True)
-            return reset_worlds(cluster.path, only)
+            return reset_worlds(cluster.path, only, keep_map)
 
         def finish() -> None:
             self._reset_running = False
@@ -528,7 +546,8 @@ class SaveInfoPage(Page):
         def done(reset: list[str]) -> None:
             finish()
             self.load()
-            dialogs.show_info(self._window(), title, t("save.reset_world_done", shards="、".join(reset)))
+            dialogs.show_info(self._window(), title, t("save.reset_world_done_keep_map" if keep_map
+                                                         else "save.reset_world_done", shards="、".join(reset)))
 
         def failed(exc: Exception) -> None:
             finish()

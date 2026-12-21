@@ -2414,6 +2414,52 @@ def test_reset_worlds_only_removes_sessions():
             assert (cluster / shard / "leveldataoverride.lua").exists()
 
 
+def test_reset_worlds_keep_map_puts_initial_snapshot_back():
+    """保留地图：初始快照被游戏清掉后仍能放回原会话；缺一个世界就整体不动；换了会话后旧留存清掉。"""
+    from dstools.features.save_browser import initial_map
+    from dstools.features.save_browser.world_reset import reset_worlds, shards_without_initial_map
+
+    def slot(session: Path, number: str, data: str, clock: str) -> None:
+        (session / number).write_text(data)
+        (session / f"{number}.meta").write_text(f"return {{clock={{{clock}}},seasons={{}}}}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cluster = Path(tmp) / "Cluster_1"
+        sessions = {}
+        for shard, session_id in (("Master", "48AA04095102666C"), ("Caves", "07803E27BB6F0C05")):
+            session = sessions[shard] = cluster / shard / "save" / "session" / session_id
+            (session / "KU_test_").mkdir(parents=True)
+            (cluster / shard / "save" / "shardindex").write_text(f'return {{session_id="{session_id}"}}')
+            (cluster / shard / "server.ini").write_text("[SHARD]\n")
+            slot(session, "0000000009", "played", "cycles=9")
+        slot(sessions["Master"], "0000000002", "fresh", "")
+        assert initial_map.capture(cluster / "Master") and not initial_map.capture(cluster / "Master")
+        (sessions["Master"] / "0000000002").unlink()  # 游戏滚动清掉旧快照
+        (sessions["Master"] / "0000000002.meta").unlink()
+
+        assert shards_without_initial_map(cluster) == ["Caves"]
+        try:
+            reset_worlds(cluster, keep_map=True)
+            raise AssertionError("缺初始快照时应报错")
+        except FileNotFoundError:
+            pass
+        assert (sessions["Master"] / "0000000009").exists() and (sessions["Caves"] / "0000000009").exists()
+
+        assert reset_worlds(cluster, ["Master"], keep_map=True) == ["Master"]
+        assert sorted(p.name for p in sessions["Master"].iterdir()) == ["0000000002", "0000000002.meta"]
+        assert (sessions["Master"] / "0000000002").read_text() == "fresh"
+        assert shards_without_initial_map(cluster) == ["Caves"]  # 还能再保留一次
+
+        # 普通重置后生成了新世界：留存新会话的，旧会话的清掉
+        reset_worlds(cluster, ["Master"])
+        new = cluster / "Master" / "save" / "session" / "1111222233334444"
+        new.mkdir()
+        slot(new, "0000000002", "new", "")
+        (cluster / "Master" / "save" / "shardindex").write_text('return {session_id="1111222233334444"}')
+        assert initial_map.capture(cluster / "Master")
+        assert [p.name for p in (cluster / "Master/save/dstcamp_initial_map").iterdir()] == ["1111222233334444.zip"]
+
+
 def test_save_bundle_contains_complete_cluster():
     """分享包应保留存档根目录，并包含备份功能会主动跳过的日志等文件。"""
 
