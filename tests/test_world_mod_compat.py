@@ -212,8 +212,8 @@ def test_setting_location_isolation() -> None:
     bwb_forest = get_mod_world_settings({"3360553731"}, FOREST_LOCATION, True)
     bwb_cave = get_mod_world_settings({"3360553731"}, CAVE_LOCATION, True)
     bwb_secondary = get_mod_world_settings({"3360553731"}, CAVE_LOCATION, False)
-    assert len(get_mod_world_settings({"3360553731"})) == 25
-    assert {"horrorhounds", "wargwave", "lunarthrall_plant"} <= set(bwb_forest)
+    assert len(get_mod_world_settings({"3360553731"})) == 21
+    assert {"horrorhounds", "wargwave"} <= set(bwb_forest)
     assert "nightmareclock" not in bwb_forest
     assert {"nightmareclock", "fungusfog", "worm_megaboss_setting"} <= set(bwb_cave)
     assert "horrorhounds" not in bwb_cave
@@ -247,7 +247,7 @@ def test_bwb_dstu_combination_settings() -> None:
         combined = get_mod_world_settings({
             f"workshop-{bwb_id}", f"workshop-{dstu_id}",
         })
-        assert len(combined) == 27
+        assert len(combined) == 23
         assert combined["widow_setting"].name == {
             "zh": "黑寡妇", "en": "Hooded Widow",
         }
@@ -267,7 +267,7 @@ def test_bwb_dstu_combination_settings() -> None:
 
     assert len(get_mod_world_settings({
         bwb_id, dstu_live_id, dstu_beta_id,
-    })) == 27
+    })) == 23
 
     forest = get_mod_world_settings(
         {bwb_id, dstu_beta_id}, FOREST_LOCATION, True,

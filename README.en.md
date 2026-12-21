@@ -127,6 +127,10 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 - "Reset World Offline" adds "Keep the original map": terrain and resource locations stay the same, and the world goes back to how it was when first generated. For older saves whose initial map the game has cleaned up, it is recovered from backups automatically; if none has it, the option is unavailable.
 
+### ✨ Improvements
+
+- World settings are updated for the latest Beneath the World Below and Tropical Adventures remake.
+
 ### 🐞 Fixes
 
 - Another program's winmm.dll in the game folder was mistaken for the LuaJIT patch, and could be deleted or overwritten when uninstalling or updating before server start.

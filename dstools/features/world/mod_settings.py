@@ -101,7 +101,7 @@ class ModWorldSetting:
         return is_master_world or not self.master_controlled
 
 
-# workshop-1289779251 == Cherry Forest（新版樱花林），1.6.107
+# workshop-1289779251 == Cherry Forest（新版樱花林），1.6.108
 # 来源（content/322330/1289779251/）：
 #   - key/category：scripts/map/cherry_customizations.lua 的 customizations 表
 #     （init/init_worldgen.lua 循环调用 AddCustomizeItem）；
@@ -776,7 +776,7 @@ _set_verified_scope(PORKLAND_SETTINGS, {"porkland_season_start"}, {PORKLAND_LOCA
 # 与岛屿冒险的四个季节一样跟着主世界走（任何世界类型做主世界都显示）
 _set_verified_scope(PORKLAND_SETTINGS, {"temperate", "humid", "lush"}, None, master_controlled=True)
 
-# workshop-3360553731 == Beneath the World Below（深埋之下），0.4.17.4
+# workshop-3360553731 == Beneath the World Below（深埋之下），0.4.17.5
 # 来源（content/322330/3360553731/）：
 #   - 25 个无条件条目：scripts/mains/init/bwb_customizations.lua，init_worldgen.lua 逐条注册；
 #     0.4.16 起原版测试版重做石虾，Mod 注释掉了 rocky_gold/rocky_master（旧存档里的会被换成普通石虾），
@@ -865,29 +865,9 @@ BENEATH_WORLD_BELOW_SETTINGS: dict[str, ModWorldSetting] = {
         _BWB_FREQUENCY, _BWB_ID, "wormbosshole.tex",
         locations=frozenset({CAVE_LOCATION}), group="giants",
     ),
-    "lunarthrall_plant": ModWorldSetting(
-        "lunarthrall_plant", True, {"zh": "致命亮茄", "en": "Deadly Brightshades"},
-        _BWB_FREQUENCY, _BWB_ID, "lunarthrall_plant.tex",
-        locations=frozenset({FOREST_LOCATION}), group="lunar_mutations",
-    ),
-    "icker": ModWorldSetting(
-        "icker", True, {"zh": "恶液", "en": "Ickers"},
-        _BWB_FREQUENCY, _BWB_ID, "icker.tex",
-        locations=frozenset({CAVE_LOCATION}), group="monsters",
-    ),
     "lurking_shadows": ModWorldSetting(
         "lurking_shadows", True, {"zh": "潜伏暗影", "en": "Lurking Shadows"},
         _BWB_FREQUENCY, _BWB_ID, "ruinsshadow.tex",
-        locations=frozenset({CAVE_LOCATION}), group="monsters",
-    ),
-    "parasitehat": ModWorldSetting(
-        "parasitehat", True, {"zh": "暗域先驱", "en": "Void Masques"},
-        _BWB_FREQUENCY, _BWB_ID, "parasitehat.tex",
-        locations=frozenset({CAVE_LOCATION}), group="monsters",
-    ),
-    "inkblight": ModWorldSetting(
-        "inkblight", True, {"zh": "墨荒", "en": "Ink Blights"},
-        _BWB_FREQUENCY, _BWB_ID, "inkblight.tex",
         locations=frozenset({CAVE_LOCATION}), group="monsters",
     ),
     "cave_season_start": ModWorldSetting(
@@ -1192,14 +1172,14 @@ def location_icon_key(key: str, location: str) -> str | None:
 # workshop id -> 登记表核对时的 modinfo version。本机版本不同时世界设置页提示"可能未适配"；
 # Mod 更新后用 reference/dev_scripts/audit_world_settings.py 核对差异，改完登记表再更新这里。
 MOD_VERIFIED_VERSIONS: dict[str, str] = {
-    _CHERRY_FOREST_ID: "1.6.107",
+    _CHERRY_FOREST_ID: "1.6.108",
     _IA_CORE_ID: "1.0.83",
     _IA_SHIPWRECKED_ID: "1.0.66",
     _PORKLAND_ID: "1.0.51",
-    _BWB_ID: "0.4.17.4",
+    _BWB_ID: "0.4.17.5",
     _TA_ID: "9999999",
-    _HOF_ID: "8.0-B",
-    _TA_REMAKE_ID: "26.12.18.2",
+    _HOF_ID: "8.1-B",
+    _TA_REMAKE_ID: "26.12.21.1",
 }
 
 
