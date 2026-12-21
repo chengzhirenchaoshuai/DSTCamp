@@ -413,7 +413,8 @@ class ServerProcess:
             else self.install_dir / _BIN_DIRS[bitness]
         exe = bin64_dir / _EXE_NAMES[bitness]
         self.exe_path = exe
-        self.luajit_injected = (exe.parent / "Winmm.dll").is_file()
+        from dstools.features.local_service.luajit_injector import has_luajit_shell
+        self.luajit_injected = has_luajit_shell(exe.parent)
         self._console_log = ConsoleOnlyLog(self.cluster_path, self.shard_name, exe.parent)
         args = build_launch_args(
             self.cluster_name, self.shard_name, self.storage_args,

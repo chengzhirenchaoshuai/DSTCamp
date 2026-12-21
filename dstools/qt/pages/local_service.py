@@ -2049,6 +2049,11 @@ class LocalServicePage(Page):
         if plan.blocked_reason == "game_running":
             dialogs.show_warning(self.window(), t("local.luajit_confirm_install_title"), t("local.luajit_blocked_game_running"))
             return
+        if plan.blocked_reason == "foreign_winmm":
+            dialogs.show_warning(self.window(), t("local.luajit_confirm_install_title"),
+                                 t("local.luajit_blocked_foreign_winmm",
+                                   path=str(luajit_injector.foreign_winmm(plan.bin64_dir))))
+            return
         if plan.blocked_reason == "workshop_not_subscribed":
             if get_backend() is SteamBackend.STEAMCMD:
                 # SteamCMD 没有订阅：直接下载配套 Mod 到它的工坊目录

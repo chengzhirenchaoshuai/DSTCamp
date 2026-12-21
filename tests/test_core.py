@@ -2715,10 +2715,12 @@ def test_luajit_game_bin64_install():
             assert lj.uses_game_bin64(install_dir)
             assert detect_state(bin64) is InjectorState.NOT_INSTALLED
             assert not needs_regeneration(install_dir), "未安装时不需要启动前修复"
+            source = workshop / WORKSHOP_ID / "bin64" / "windows" / "Winmm.dll"
+            source.write_bytes(b"DontStarveInjector 1")
 
             result = lj.apply_install(bin64, [])
             assert result.ok, result.errors
-            assert (bin64 / "Winmm.dll").read_bytes() == b"fake winmm", "注入壳应直接放进游戏 bin64"
+            assert (bin64 / "Winmm.dll").read_bytes() == b"DontStarveInjector 1", "注入壳应直接放进游戏 bin64"
             marker = install_dir / "data" / "unsafedata" / "ds_luajit_injector.path"
             assert Path(marker.read_text(encoding="utf-8").strip()).read_bytes() == b"fake injector"
             assert not stale.exists(), "旧的 luajit 隔离副本应被清理"
@@ -2727,17 +2729,16 @@ def test_luajit_game_bin64_install():
             assert resolve_launch_bin64_dir(install_dir) is None, "直接从真实 bin64 启动"
             assert not needs_regeneration(install_dir)
 
-            source = workshop / WORKSHOP_ID / "bin64" / "windows" / "Winmm.dll"
-            source.write_bytes(b"new winmm")
+            source.write_bytes(b"DontStarveInjector 2, new")
             assert needs_regeneration(install_dir), "配套 Mod 更新了注入壳，应在启动前更新"
             assert regenerate(bin64).ok
-            assert (bin64 / "Winmm.dll").read_bytes() == b"new winmm"
+            assert (bin64 / "Winmm.dll").read_bytes() == b"DontStarveInjector 2, new"
 
-            source.write_bytes(b"newer winmm")
+            source.write_bytes(b"DontStarveInjector 3, newer")
             with patch.object(lj, "_file_in_use", return_value=True):
                 assert not needs_regeneration(install_dir), "被占用时沿用当前版本，不阻止开服"
                 assert regenerate(bin64).ok
-            assert (bin64 / "Winmm.dll").read_bytes() == b"new winmm"
+            assert (bin64 / "Winmm.dll").read_bytes() == b"DontStarveInjector 2, new"
 
             assert apply_uninstall(bin64) is True
             assert not (bin64 / "Winmm.dll").exists() and not marker.exists()
@@ -2752,6 +2753,32 @@ def test_luajit_game_bin64_install():
             assert Path(marker.read_text(encoding="utf-8").strip()) == injector.resolve()
             assert detect_state(bin64) is InjectorState.ACTIVE
             assert lj.runtime_dlls()[-1] == packaged, "运行库版本应按 .pkg 判断"
+
+
+def test_luajit_leaves_foreign_winmm_alone():
+    """GitHub #5：游戏 bin64 里其他程序的 winmm.dll 不算装了 LuaJIT，安装、开服前更新和卸载都不能动它。"""
+    import dstools.features.local_service.luajit_injector as lj
+
+    with _isolated_settings_dir(), tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        install_dir = root / "steamapps" / "common" / "Don't Starve Together"
+        bin64 = install_dir / "bin64"
+        bin64.mkdir(parents=True)
+        (bin64 / "dontstarve_dedicated_server_nullrenderer_x64.exe").write_bytes(b"server")
+        (bin64 / "dontstarve_steam_x64.exe").write_bytes(b"client")
+        other = bin64 / "winmm.dll"
+        other.write_bytes(b"other program")
+        with _fake_workshop_dir(root, [WORKSHOP_ID], with_injector_files=True, mod_version="3.0.0"):
+            assert detect_state(bin64) is InjectorState.NOT_INSTALLED
+            assert not needs_regeneration(install_dir)
+            assert lj.plan_install(bin64, server_running=False).blocked_reason == "foreign_winmm"
+            assert not lj.apply_install(bin64, []).ok
+            assert regenerate(bin64).ok, "不能因此挡住开服"
+            # 卸载后残留的路径标记仍要能清掉
+            lj.write_injector_path_marker(install_dir, root / "Injector.dll")
+            assert lj.apply_full_uninstall(bin64, []).ok and not lj.has_leftovers(bin64)
+            assert apply_uninstall(bin64) is False
+            assert other.read_bytes() == b"other program"
 
 
 def test_launch_name_check():

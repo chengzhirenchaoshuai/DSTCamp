@@ -5,6 +5,7 @@
   游戏版本、Mod 声明版本、布局或注入壳变化时更新副本。
 - 游戏专服（客户端目录自带的开服程序）：按作者 README 只把 ``Winmm.dll`` 放进游戏
   ``bin64``，卸载即删除；与客户端共用，是否安装只看该文件，与 DSTCamp 的开关无关。
+  其他程序也会用同名的 ``winmm.dll`` 注入，按文件内容区分，不是 LuaJIT 的不覆盖、不删除。
 
 真实 ``Injector.dll`` 及依赖都留在 Workshop Mod 目录，通过作者约定的路径标记
 ``data/unsafedata/ds_luajit_injector.path`` 连接。
@@ -17,6 +18,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 
 from dstools.shared.app_settings import get_luajit_enabled, set_luajit_enabled
@@ -27,6 +29,8 @@ from dstools.i18n import t
 
 # 触发文件——新版补丁唯一需要跟游戏 exe 放在同一目录的注入壳。
 TRIGGER_FILE = "Winmm.dll"
+# 注入壳的导出名，已核对的新旧版本都有；系统和其他程序的 winmm.dll 没有。
+_SHELL_SIGNATURE = b"DontStarveInjector"
 # 真正的 hook 逻辑留在创意工坊 Mod 目录，由路径标记指向，不再复制进游戏目录。
 _CORE_PAYLOAD_FILE = "Injector.dll"
 _INJECTOR_PATH_MARKER = Path("data/unsafedata/ds_luajit_injector.path")
@@ -76,13 +80,48 @@ def uses_game_bin64(install_dir: Path) -> bool:
     return is_client_install_dir(install_dir)
 
 
-def _game_trigger_file(bin64_dir: Path) -> Path | None:
-    """游戏 bin64 里现有的注入壳；作者脚本两种大小写都会处理。"""
+def _winmm_file(bin64_dir: Path) -> Path | None:
+    """目录里现有的 Winmm.dll，不管是谁的；作者脚本两种大小写都会处理。"""
     for name in (TRIGGER_FILE, "winmm.dll"):
         candidate = bin64_dir / name
         if candidate.is_file():
             return candidate
     return None
+
+
+@lru_cache(maxsize=16)
+def _has_shell_signature(path: Path, _mtime_ns: int, _size: int) -> bool:
+    """按修改时间和大小缓存，界面反复刷新状态时不重复读整个文件。"""
+    return _SHELL_SIGNATURE in path.read_bytes()
+
+
+def _is_luajit_shell(path: Path) -> bool:
+    """是否是 LuaJIT 的注入壳；读不了时按不是处理，宁可少认也不误删别人的文件。"""
+    try:
+        stat = path.stat()
+        if _has_shell_signature(path, stat.st_mtime_ns, stat.st_size):
+            return True
+    except OSError:
+        return False
+    # 作者以后改了导出名时，仍能认出从当前订阅内容装进去的那份
+    source = _trigger_source_file()
+    return source is not None and _file_sha256(source) == _file_sha256(path)
+
+
+def _game_trigger_file(bin64_dir: Path) -> Path | None:
+    """目录里现有的 LuaJIT 注入壳；其他程序的同名文件不算。"""
+    path = _winmm_file(bin64_dir)
+    return path if path is not None and _is_luajit_shell(path) else None
+
+
+def has_luajit_shell(bin64_dir: Path) -> bool:
+    return _game_trigger_file(bin64_dir) is not None
+
+
+def foreign_winmm(bin64_dir: Path) -> Path | None:
+    """其他程序放在该目录的 Winmm.dll；没有或就是 LuaJIT 的返回 None。"""
+    path = _winmm_file(bin64_dir)
+    return path if path is not None and not _is_luajit_shell(path) else None
 
 
 def _file_in_use(path: Path) -> bool:
@@ -316,7 +355,7 @@ def detect_state(bin64_dir: Path) -> InjectorState:
 class InstallPlan:
     bin64_dir: Path | None = None
     current_state: InjectorState = InjectorState.NOT_INSTALLED
-    # "bin64_not_found" / "server_running" / "game_running" / "workshop_not_subscribed" / None
+    # "bin64_not_found" / "server_running" / "game_running" / "foreign_winmm" / "workshop_not_subscribed" / None
     blocked_reason: str | None = None
 
 
@@ -332,6 +371,9 @@ def plan_install(bin64_dir: Path | None, server_running: bool) -> InstallPlan:
     if uses_game_bin64(bin64_dir.parent) and game_trigger_in_use(bin64_dir):
         return InstallPlan(bin64_dir=bin64_dir, current_state=detect_state(bin64_dir),
                             blocked_reason="game_running")
+    if uses_game_bin64(bin64_dir.parent) and foreign_winmm(bin64_dir) is not None:
+        return InstallPlan(bin64_dir=bin64_dir, current_state=detect_state(bin64_dir),
+                            blocked_reason="foreign_winmm")
     if not is_workshop_subscribed():
         return InstallPlan(bin64_dir=bin64_dir, current_state=detect_state(bin64_dir),
                             blocked_reason="workshop_not_subscribed")
@@ -429,6 +471,11 @@ def apply_install(bin64_dir: Path, mod_overrides_paths: list[Path], on_log=None)
     install_dir = bin64_dir.parent
     game_bin64 = uses_game_bin64(install_dir)
 
+    if game_bin64 and (foreign := foreign_winmm(bin64_dir)) is not None:
+        result.errors.append(t("local.luajit_blocked_foreign_winmm", path=str(foreign)))
+        log(result.errors[-1])
+        return result
+
     luajit_dir = get_luajit_dir(install_dir)
     try:
         source_dir = _injector_source_dir()
@@ -487,11 +534,10 @@ def apply_uninstall(bin64_dir: Path, on_log=None) -> bool:
         # 作者的卸载方式：删除游戏 bin64 的注入壳和路径标记；客户端的 LuaJIT 一并卸载。
         removed = False
         try:
-            for name in (TRIGGER_FILE, "winmm.dll"):
-                target = bin64_dir / name
-                if target.is_file():
-                    target.unlink()
-                    removed = True
+            target = _game_trigger_file(bin64_dir)
+            if target is not None:
+                target.unlink()
+                removed = True
             (install_dir / _INJECTOR_PATH_MARKER).unlink(missing_ok=True)
         except OSError as exc:
             log(t("local.luajit_error_operation_failed", detail=f"{type(exc).__name__}: {exc}"))
@@ -549,14 +595,13 @@ def apply_full_uninstall(bin64_dir: Path, mod_overrides_paths: list[Path], on_lo
 
     install_dir = bin64_dir.parent
     if uses_game_bin64(install_dir):
-        for name in (TRIGGER_FILE, "winmm.dll"):
-            target = bin64_dir / name
-            try:
-                if target.is_file():
-                    target.unlink()
-                    log(t("local.luajit_log_removed", path=str(target)))
-            except OSError as exc:
-                fail(exc)
+        target = _game_trigger_file(bin64_dir)
+        try:
+            if target is not None:
+                target.unlink()
+                log(t("local.luajit_log_removed", path=str(target)))
+        except OSError as exc:
+            fail(exc)
     elif get_luajit_enabled():
         set_luajit_enabled(False)
         log(t("local.luajit_log_switch_off"))
@@ -670,6 +715,11 @@ def _refresh_game_install(bin64_dir: Path, log) -> InstallResult:
     """游戏专服的启动前修复：写路径标记，必要时更新注入壳（被占用时跳过并说明）。"""
     result = InstallResult()
     install_dir = bin64_dir.parent
+    if (foreign := foreign_winmm(bin64_dir)) is not None:
+        # 不是 LuaJIT 的文件：没有可修复的安装，照常开服，不能覆盖
+        log(t("local.luajit_blocked_foreign_winmm", path=str(foreign)))
+        result.ok = True
+        return result
     source_dir = _injector_source_dir()
     injector_path = _injector_payload_file()
     trigger_path = _trigger_source_file(source_dir)
@@ -765,6 +815,8 @@ def log_bundle_line(install_dir: Path | None) -> str:
             state = "已关闭（隔离副本还在，开服不注入）"
         else:
             state = "未安装"
+        if launch_dir is not None and foreign_winmm(launch_dir) is not None:
+            state += "（开服目录里有其他程序的 Winmm.dll）"
         return f"LuaJIT 补丁：{state}，配套 Mod {WORKSHOP_MOD_KEY} 版本 {version}"
     notes = []
     marker = None if uses_game_bin64(install_dir) else read_marker(get_luajit_dir(install_dir))
