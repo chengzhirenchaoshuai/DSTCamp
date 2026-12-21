@@ -8,6 +8,12 @@ from dstools.qt import dialogs
 from dstools.qt.theme import theme
 
 
+def _faded(key: str, alpha: int) -> str:
+    """主题色按透明度淡化后的样式表写法。"""
+    color = theme.color(key)
+    return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+
+
 class OptionCard(QFrame):
     """单选窗口里的一张选项卡：单选标题（后面可跟一个小标签，右侧可带"推荐"）、要点列表、可选的一行补充说明，
     右下角可放一个状态文字（与最后一条要点同行，不额外占高度），整张卡片可点。
@@ -80,7 +86,7 @@ class OptionCard(QFrame):
         self._blocked_label = QLabel(self)
         self._blocked_label.setWordWrap(True)
         self._blocked_label.setFont(theme.font("FONT_SIZE_BASE"))
-        self._blocked_label.setStyleSheet(f"color: {theme.hex('TEXT_MUTED')}; background: transparent;")
+        self._blocked_label.setStyleSheet(f"color: {_faded('TEXT_MUTED', 150)}; background: transparent;")
         self._blocked_label.hide()
         details.addWidget(self._blocked_label)
         layout.addLayout(details)
@@ -95,11 +101,15 @@ class OptionCard(QFrame):
         self._blocked_label.setVisible(bool(reason))
 
     def set_selected(self, selected: bool) -> None:
-        border, background = ("PRIMARY", "PRIMARY_LIGHT") if selected else ("CARD_BORDER", "CARD_BG")
-        self.setStyleSheet(f"QFrame#optionCard {{ border: 2px solid {theme.hex(border)}; border-radius: 10px; "
-                           f"background: {theme.hex(background)}; }}")
-        title_color = "TEXT_MUTED" if not self.radio.isEnabled() else "ACCENT" if selected else "HEADING"
-        self.radio.setStyleSheet(f"color: {theme.hex(title_color)};")
+        if not self.radio.isEnabled():  # 不可选：空心、淡边框、淡字，与不可用按钮一致
+            border, background, title = _faded("CARD_BORDER", 150), "transparent", _faded("TEXT_MUTED", 120)
+        elif selected:
+            border, background, title = theme.hex("PRIMARY"), theme.hex("PRIMARY_LIGHT"), theme.hex("ACCENT")
+        else:
+            border, background, title = theme.hex("CARD_BORDER"), theme.hex("CARD_BG"), theme.hex("HEADING")
+        self.setStyleSheet(f"QFrame#optionCard {{ border: 2px solid {border}; border-radius: 10px; "
+                           f"background: {background}; }}")
+        self.radio.setStyleSheet(f"color: {title};")
 
     def mousePressEvent(self, event) -> None:
         self.radio.click()
