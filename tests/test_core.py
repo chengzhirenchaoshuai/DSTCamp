@@ -2460,6 +2460,40 @@ def test_reset_worlds_keep_map_puts_initial_snapshot_back():
         assert [p.name for p in (cluster / "Master/save/dstcamp_initial_map").iterdir()] == ["1111222233334444.zip"]
 
 
+def test_initial_map_recovered_from_backup():
+    """初始快照已被游戏清掉时，从旧备份里按会话 ID 找回；备份里只有玩过的快照或别的会话时不能误用。"""
+    from unittest import mock
+
+    from dstools.features.save_browser import initial_map
+
+    with tempfile.TemporaryDirectory() as tmp:
+        shard = Path(tmp) / "Cluster_1" / "Master"
+        session = shard / "save" / "session" / "48AA04095102666C"
+        session.mkdir(parents=True)
+        (shard / "server.ini").write_text("[SHARD]\n")
+        (shard / "save" / "shardindex").write_text('return {session_id="48AA04095102666C"}')
+
+        def slot(number: str, data: str, clock: str) -> None:
+            (session / number).write_text(data)
+            (session / f"{number}.meta").write_text(f"return {{clock={{{clock}}},seasons={{}}}}")
+
+        with mock.patch.object(initial_map, "default_save_bundle_output_dir", return_value=Path(tmp) / "none"):
+            slot("0000000009", "played", "cycles=9")
+            create_backup(shard.parent, keep=True)
+            assert not initial_map.capture_or_recover(shard)
+            slot("0000000002", "fresh", "")
+            create_backup(shard.parent, keep=True)
+            (session / "0000000002").unlink()
+            (session / "0000000002.meta").unlink()
+            assert not initial_map.has_initial_map(shard)
+
+            (shard / "save" / "shardindex").write_text('return {session_id="1111222233334444"}')
+            assert not initial_map.capture_or_recover(shard)
+            (shard / "save" / "shardindex").write_text('return {session_id="48AA04095102666C"}')
+            assert initial_map.capture_or_recover(shard)
+            assert initial_map.load(shard)[1]["0000000002"] == b"fresh"
+
+
 def test_save_bundle_contains_complete_cluster():
     """分享包应保留存档根目录，并包含备份功能会主动跳过的日志等文件。"""
 

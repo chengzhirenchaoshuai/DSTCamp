@@ -110,12 +110,19 @@ class _ResetWorldsDialog(OptionCardsDialog):
                     check.setChecked(True)
                     check.blockSignals(False)
                 check.setEnabled(not master_checked)
-        self._scope_hint.setText(t("save.reset_world_scope_all" if master_checked else "save.reset_world_scope_part"))
         selected = self.selected()
+        self._scope_hint.setText(t("save.reset_world_scope_all" if master_checked
+                                   else "save.reset_world_scope_part" if selected else "save.reset_world_scope_none"))
         self._confirm.setEnabled(bool(selected))
         missing = [name for name in selected if name in self._no_map]
-        self._keep_card.set_blocked(t("save.reset_world_keep_map_missing", shards="、".join(missing)) if missing else "")
-        if missing:
+        if not selected:
+            blocked = t("save.reset_world_scope_none")
+        elif missing:
+            blocked = t("save.reset_world_keep_map_missing", shards="、".join(missing))
+        else:
+            blocked = ""
+        self._keep_card.set_blocked(blocked)
+        if blocked:
             self._cards[False].radio.setChecked(True)
         self._restyle_cards()
         if self.isVisible():  # 说明文字行数变了，高度跟着收放；先让嵌套布局按新文字重算，否则高度晚一步
@@ -331,9 +338,9 @@ class SaveInfoPage(Page):
                 for s in overview.shards))
 
         run_async(lambda: view_data.load_cluster_overview(cluster), done, self._show_error)
-        # 顺便留存初始快照：在游戏里自己开的存档和以前的存档不经过专服启动，靠这里补上
+        # 顺便留存初始快照：在游戏里自己开的存档和以前的存档不经过专服启动，靠这里补上，已被清掉的到备份里找
         paths = [shard.path for shard in cluster.shards]
-        run_async(lambda: [initial_map.capture(path) for path in paths], lambda _saved: None,
+        run_async(lambda: [initial_map.capture_or_recover(path) for path in paths], lambda _saved: None,
                   lambda exc: logging.getLogger(__name__).warning("留存初始地图失败：%s", exc))
 
     def _load_session(self, cluster) -> None:
@@ -549,9 +556,37 @@ class SaveInfoPage(Page):
         if not shards:
             dialogs.show_info(self._window(), title, t("save.reset_world_none", name=cluster.name))
             return
-        # 勾选要重置哪些世界（多层世界同样适用），默认全选
-        dialog = _ResetWorldsDialog(self._window(), cluster.name, shards, master_shard_dir_name(cluster.path),
-                                    shards_without_initial_map(cluster.path))
+        self._reset_running = True
+        self._reset_button.setEnabled(False)
+
+        def prepare() -> list[str]:
+            for name in shards:
+                try:
+                    initial_map.capture_or_recover(cluster.path / name)
+                except OSError as exc:  # 存不下来只影响能不能保留地图，不妨碍重置
+                    logging.getLogger(__name__).warning("留存初始地图失败：%s", exc)
+            return shards_without_initial_map(cluster.path)
+
+        def restore_button() -> None:
+            self._reset_running = False
+            self._reset_button.setEnabled(True)
+
+        def ready(no_map: list[str]) -> None:
+            restore_button()
+            current = self.ctx.selected_cluster()
+            if current is not None and current.path == cluster.path:  # 查找期间换了存档就不再弹
+                self._ask_reset_world(cluster, shards, no_map)
+
+        def failed(exc: Exception) -> None:
+            restore_button()
+            dialogs.show_error(self._window(), title, t("save.reset_world_failed", error=str(exc)), exc=exc)
+
+        run_async(prepare, ready, failed)  # 可能要逐个翻备份，放后台
+
+    def _ask_reset_world(self, cluster, shards: list[str], no_map: list[str]) -> None:
+        """弹窗选要重置哪些世界、要不要保留地图，确认后在后台备份并重置。"""
+        title = t("save.reset_world_title")
+        dialog = _ResetWorldsDialog(self._window(), cluster.name, shards, master_shard_dir_name(cluster.path), no_map)
         if dialog.exec() != dialogs.Dialog.DialogCode.Accepted:
             return
         only, keep_map = dialog.selected(), dialog.keep_map()

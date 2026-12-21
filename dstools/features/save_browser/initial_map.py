@@ -9,13 +9,16 @@
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import secrets
 import zipfile
 from pathlib import Path
 
+from dstools.features.local_service.backup_manager import list_backups
 from dstools.features.local_service.save_integrity import read_session_id
+from dstools.features.save_browser.save_bundle import default_save_bundle_output_dir
 
 _DIR_NAME = "dstcamp_initial_map"
 _SESSION_NAME_RE = re.compile(r"[0-9A-Fa-f]{16}")
@@ -49,8 +52,8 @@ def _find_pristine(shard_dir: Path, session_id: str) -> Path | None:
     return first
 
 
-def _read_archive(path: Path) -> dict[str, bytes] | None:
-    """读出留存的快照与 .meta；文件不在或已损坏返回 None（zip 自带 CRC 校验）。"""
+def _read_archive(path) -> dict[str, bytes] | None:
+    """读出留存的快照与 .meta（path 为路径或文件对象）；文件不在或已损坏返回 None（zip 自带 CRC 校验）。"""
     try:
         with zipfile.ZipFile(path) as archive:
             files = {name: archive.read(name) for name in archive.namelist()}
@@ -73,15 +76,23 @@ def capture(shard_dir: Path) -> bool:
     slot = _find_pristine(shard_dir, session_id)
     if slot is None:
         return False
-    data = slot.read_bytes()
-    if not data.strip(b"\0"):  # 断电写坏的快照全是 NUL
+    return _store(shard_dir, session_id, {
+        slot.name: slot.read_bytes(),
+        slot.name + ".meta": slot.with_name(slot.name + ".meta").read_bytes(),
+    })
+
+
+def _store(shard_dir: Path, session_id: str, files: dict[str, bytes]) -> bool:
+    """写入留存文件；快照内容是断电写坏的（全 NUL）时不写，返回 False。"""
+    if not all(data.strip(b"\0") for data in files.values()):
         return False
+    target = _archive_path(shard_dir, session_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f"{target.name}.{secrets.token_hex(4)}.tmp")
     try:
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(slot.name, data)
-            archive.writestr(slot.name + ".meta", slot.with_name(slot.name + ".meta").read_bytes())
+            for name, data in files.items():
+                archive.writestr(name, data)
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -95,6 +106,58 @@ def _prune(shard_dir: Path) -> None:
     for path in (Path(shard_dir) / "save" / _DIR_NAME).glob("*.zip"):
         if _SESSION_NAME_RE.fullmatch(path.stem) and not (session_root / path.stem).is_dir():
             path.unlink(missing_ok=True)
+
+
+def capture_or_recover(shard_dir: Path) -> bool:
+    """同 capture；初始快照已被游戏清掉时，再从这个存档的备份和打包分享的 ZIP 里找。返回这次有没有新存。
+
+    按会话 ID 认：同一会话就是同一张地图，世界文件夹改过名也能找到。要逐个打开 ZIP，只在后台线程调用。"""
+    if capture(shard_dir):
+        return True
+    session_id = _active_session(shard_dir)
+    if session_id is None or has_initial_map(shard_dir):
+        return False
+    for path in _backup_zips(Path(shard_dir).parent):
+        files = _find_in_backup(path, session_id)
+        if files is not None and _store(shard_dir, session_id, files):
+            return True
+    return False
+
+
+def _backup_zips(cluster_path: Path) -> list[Path]:
+    """可能含有初始快照的 ZIP，旧的在前（越早越可能还留着）。"""
+    paths = list_backups(cluster_path)
+    try:
+        paths += default_save_bundle_output_dir().glob("DSTCamp_存档_*.zip")
+        return sorted(paths, key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return paths
+
+
+def _find_in_backup(path: Path, session_id: str) -> dict[str, bytes] | None:
+    """在一个备份 ZIP 里找这个会话的初始快照：先看备份时已留存的，再看会话目录里编号最小的快照。"""
+    kept_suffix = f"/save/{_DIR_NAME}/{session_id}.zip"
+    session_part = f"/save/session/{session_id}/"
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            for name in names:
+                if name.endswith(kept_suffix):
+                    files = _read_archive(io.BytesIO(archive.read(name)))
+                    if files is not None:
+                        return files
+            slots = [name for name in names if session_part in name
+                     and _SLOT_RE.fullmatch(name.split(session_part, 1)[1])]
+            first = min(slots, key=lambda name: name.rsplit("/", 1)[1], default=None)
+            if first is None or first + ".meta" not in names:
+                return None
+            meta = archive.read(first + ".meta")
+            if not _EMPTY_CLOCK_RE.search(meta):
+                return None
+            slot = first.rsplit("/", 1)[1]
+            return {slot: archive.read(first), slot + ".meta": meta}
+    except (OSError, zipfile.BadZipFile):
+        return None
 
 
 def has_initial_map(shard_dir: Path) -> bool:
