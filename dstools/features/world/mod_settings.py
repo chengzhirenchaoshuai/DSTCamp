@@ -1179,7 +1179,7 @@ MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _BWB_ID: "0.4.17.5",
     _TA_ID: "9999999",
     _HOF_ID: "8.1-B",
-    _TA_REMAKE_ID: "26.12.21.1",
+    _TA_REMAKE_ID: "26.12.21.2",
 }
 
 
