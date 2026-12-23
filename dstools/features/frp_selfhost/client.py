@@ -131,6 +131,7 @@ class FrpcProcess:
         self.proc: subprocess.Popen | None = None
         self.error: str | None = None
         self.blocked = False  # 文件被安全软件隔离或拦截，界面据此引导添加 Defender 排除项
+        self.started_at: float | None = None  # time.monotonic()，启动成功时记录，用于判断跑没跑稳
         self._adopted_pid = adopted_pid
         self._log = log
         self._out_queue: "queue.Queue[str]" = queue.Queue()
@@ -164,6 +165,7 @@ class FrpcProcess:
                           if self.blocked else f"启动失败：{exc}")
             return
         self.status = FrpcStatus.RUNNING
+        self.started_at = time.monotonic()
         if self._log:
             self._log.started()
         threading.Thread(target=self._read_loop, daemon=True).start()
@@ -183,6 +185,11 @@ class FrpcProcess:
             except subprocess.TimeoutExpired:
                 code = None
             self._log.exited(code)
+
+    def note(self, message: str) -> None:
+        """在 frpc 日志里记一条 DSTCamp 的说明（如自动重启）；没给日志时忽略。"""
+        if self._log:
+            self._log.note(message)
 
     def read_available_lines(self) -> list[str]:
         if self._adopted_pid is not None:

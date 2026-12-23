@@ -37,13 +37,14 @@ from dstools.features.local_service.shard_helpers import RUNNING_LIKE
 from dstools.i18n import t
 from dstools.features.local_service.local_save_launch import can_host
 from dstools.qt import dialogs
-from dstools.qt.tunnel import frpc_tool
+from dstools.qt.tunnel import frpc_tool, frpc_watch
 from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.widgets import AutoHideLabel, PillTabBar, ToggleSwitch, clear_layout, section_card
 from dstools.shared import app_settings, frpc_diagnosis
 from dstools.qt.tunnel.lan_mapping_guard import ensure_lan_free_for_mapping, ensure_no_other_mapping
 from dstools.shared.frpc_log import FrpcOutputLog
+from dstools.shared.frpc_restart import FrpcAutoRestarter
 from dstools.shared.resource_paths import data_dir
 from dstools.shared.server_ports import stable_path_key
 
@@ -448,6 +449,14 @@ class SelfHostPanel(QWidget):
         super().__init__()
         self.ctx = ctx
         self.frpc = FrpcManager()
+        # 运行中意外退出的 frpc 自动重启；一个存档一个 frpc，key 为 str(存档路径)
+        self._restarter = FrpcAutoRestarter(
+            "frpc_restart.selfhost",
+            current=self.frpc.get,
+            restart=self._auto_restart,
+            describe=lambda key: (frpc_watch.cluster_name(self.ctx, key), ""),
+            tail=lambda proc: self._frpc_tails.get(id(proc)) or (),
+            notify=lambda text: frpc_watch.tray_notify(self, text))
         self.lobby_accel = LobbyAccelCoordinator()
         self._lobby_accel_busy = False
         # 经 VPS 流量：运行中每隔几秒在后台读一次 Mihomo 本地接口；Mihomo 重启（控制端口变了）就重新累计
@@ -1226,7 +1235,10 @@ class SelfHostPanel(QWidget):
                     and (code := proc.poll_exit_code()) is not None:
                 proc.status = FrpcStatus.CRASHED
                 proc.error = t("sakura.frpc_exited", code=code)
+                self._restarter.exited(str(proc.cluster_path), proc)
                 exited = True
+        if self._restarter.tick():
+            exited = True
         cluster = self._current_cluster
         if not cluster or not self._frpc_row.isVisible():
             return
@@ -1283,7 +1295,8 @@ class SelfHostPanel(QWidget):
     def _frpc_failed_error(self, cluster) -> str | None:
         proc = self.frpc.get(cluster.path)
         if proc is not None and proc.status == FrpcStatus.CRASHED and proc.error:
-            return proc.error
+            pending = self._restarter.pending_text(str(cluster.path))
+            return f"{proc.error} {pending}" if pending else proc.error
         return None
 
     def _frpc_blocked(self, cluster) -> bool:
@@ -1356,9 +1369,16 @@ class SelfHostPanel(QWidget):
         if running:
             self.frpc.stop(cluster.path, on_done=lambda _p: post_to_ui(lambda _a: self._refresh_frpc_row()))
         else:
+            self._restarter.forget(str(cluster.path))  # 手动启动，重新计数
             for shard in cluster.shards:
                 self.maybe_start_frpc(cluster, shard)
             self._refresh_frpc_row()
+
+    def _auto_restart(self, key: str) -> None:
+        # 配置包含存档内所有已映射世界，逐个世界尝试即可：第一个有映射的世界拉起后，其余的看到在跑就跳过
+        if cluster := frpc_watch.find_cluster(self.ctx, key):
+            for shard in cluster.shards:
+                self.maybe_start_frpc(cluster, shard)
 
     def _running_shard_names(self, cluster) -> list[str]:
         return [s.name for s in cluster.shards

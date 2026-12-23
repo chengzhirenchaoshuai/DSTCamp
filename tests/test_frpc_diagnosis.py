@@ -1,8 +1,12 @@
 """frpc 输出诊断：退出码 1 时要能说出原因（实测共用节点 Token 被换、端口被占用排查了一个小时）。"""
 
+import time
+from types import SimpleNamespace
+
 from dstools.i18n import t
 from dstools.shared.frpc_diagnosis import diagnose, restart_futile, tunnel_hint
-from dstools.shared.frpc_restart import MAX_RESTARTS, RESTART_DELAYS, STABLE_SECONDS, FrpcRestartPolicy
+from dstools.shared.frpc_restart import (
+    MAX_RESTARTS, RESTART_DELAYS, STABLE_SECONDS, FrpcAutoRestarter, FrpcRestartPolicy)
 from _harness import run  # noqa: E402
 
 # 取自真实日志（2026-10-30，自建节点被共用者重新部署后）
@@ -82,6 +86,76 @@ def test_restart_backoff_gives_up_and_resets_after_stable_run() -> None:
     assert policy.next_delay(3) is None and policy.next_delay(None) is None
     # 跑稳之后再退出算新的一次故障
     assert policy.next_delay(STABLE_SECONDS) == RESTART_DELAYS[0]
+
+
+class _Proc:
+    def __init__(self, status: str):
+        self.status = SimpleNamespace(value=status)
+        self.started_at = time.monotonic() - 3
+        self.error = "frpc 已意外退出（退出码 1）"
+        self.notes: list[str] = []
+
+    def note(self, message: str) -> None:
+        self.notes.append(message)
+
+
+def _make_restarter():
+    procs, tails, trays, restarts = {}, {}, [], []
+    restarter = FrpcAutoRestarter(
+        "frpc_restart.sakura", current=procs.get, restart=restarts.append,
+        describe=lambda key: ("Cluster_5", "Master"), tail=lambda p: tails.get(id(p), ()), notify=trays.append)
+    return restarter, procs, tails, trays, restarts
+
+
+def _make_due(restarter, key) -> None:
+    due, proc = restarter._due[key]
+    restarter._due[key] = (time.monotonic() - 1, proc)
+
+
+def test_auto_restarter_lifecycle() -> None:
+    restarter, procs, tails, trays, restarts = _make_restarter()
+    # 运行中退出：安排重启、托盘提醒一次；没到点不动
+    procs["k"] = old = _Proc("crashed")
+    restarter.exited("k", old)
+    assert len(trays) == 1 and restarter.pending_text("k") and not restarts
+    restarter.tick()
+    assert not restarts
+    # 到点：调用重启；异步启动期间进程还没换，继续等
+    _make_due(restarter, "k")
+    restarter.tick()
+    assert restarts == ["k"]
+    restarter.tick()
+    # 新进程起来了：记一笔
+    procs["k"] = new = _Proc("running")
+    assert restarter.tick() and new.notes == ["已自动重启 frpc"]
+    # 很快又退出：第 2 次，不再弹托盘
+    new.status.value = "crashed"
+    restarter.exited("k", new)
+    restarter.exited("k", new)  # 同一进程重复报告不重复计数
+    assert len(trays) == 1 and restarter._policies["k"].attempts == 2
+    # 停服流程把它停掉了：撤销待办并清零
+    del procs["k"]
+    assert restarter.tick() and not restarter.pending_text("k") and "k" not in restarter._policies
+
+
+def test_auto_restarter_gives_up_or_retries_start_failure() -> None:
+    restarter, procs, tails, trays, restarts = _make_restarter()
+    # 凭据失效：到点不重启，放弃并提醒原因
+    procs["k"] = proc = _Proc("crashed")
+    tails[id(proc)] = _TOKEN_FAIL
+    restarter.exited("k", proc)
+    _make_due(restarter, "k")
+    restarter.tick()
+    assert not restarts and len(trays) == 2 and t("frpc_hint_tunnel.token_mismatch") in trays[-1]
+    # 重启时启动即失败（如被杀软拦截）：按节奏继续排
+    procs["j"] = proc = _Proc("crashed")
+    restarter.exited("j", proc)
+    _make_due(restarter, "j")
+    restarter.tick()
+    procs["j"] = failed = _Proc("crashed")
+    failed.started_at = None
+    restarter.tick()
+    assert restarter._due["j"][1] is failed and restarter._policies["j"].attempts == 2
 
 
 if __name__ == "__main__":

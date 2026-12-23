@@ -12,6 +12,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFont, QGuiApplication
@@ -30,7 +31,7 @@ from dstools.features.lolia import config as lolia_config
 from dstools.i18n import t
 from dstools.features.local_service.local_save_launch import can_host
 from dstools.qt import dialogs
-from dstools.qt.tunnel import frpc_tool
+from dstools.qt.tunnel import frpc_tool, frpc_watch
 from dstools.qt.tunnel.lan_mapping_guard import ensure_lan_free_for_mapping, ensure_no_other_mapping, remote_failure_item
 from dstools.qt.tunnel.lolia_oauth_dialog import LoliaOAuthAppDialog
 from dstools.qt.tunnel.node_picker import NodeChoice, NodePickerDialog, lolia_choices
@@ -40,6 +41,7 @@ from dstools.qt.threads import post_to_ui, run_async
 from dstools.qt.widgets import AutoHideLabel, clear_layout, section_card
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve
 from dstools.shared.frpc_log import FrpcOutputLog
+from dstools.shared.frpc_restart import FrpcAutoRestarter
 from dstools.shared.resource_paths import data_dir
 from dstools.shared.server_ports import stable_path_key
 
@@ -109,6 +111,14 @@ class LoliaPanel(QWidget):
         self._rechecking: set[str] = set()
         self._recheck_after: dict[str, float] = {}
         self._taking_over: set[str] = set()  # 正在停掉、准备重新启动的认领进程
+        # 运行中意外退出的 frpc 自动重启，key 为 str(存档路径/世界名)，对应的存档和世界在 _frpc_targets
+        self._restarter = FrpcAutoRestarter(
+            "frpc_restart.lolia",
+            current=self.frpc.get,
+            restart=self._auto_restart,
+            describe=self._restart_describe,
+            tail=lambda proc: self._frpc_logs.get(str(proc.cluster_path)) or (),
+            notify=lambda text: frpc_watch.tray_notify(self, text))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 10, 0, 0)
@@ -623,7 +633,10 @@ class LoliaPanel(QWidget):
                 proc.status = FrpcStatus.CRASHED
                 proc.error = t("sakura.frpc_exited", code=code)
                 self._reason_pending[id(proc)] = (proc, proc.error)
+                self._restarter.exited(str(proc.cluster_path), proc)
                 exited = True
+        if self._restarter.tick():
+            exited = True
         # 进程退出时读输出的线程可能还没交出最后几行，之后几次刷新里继续找原因
         for key, (proc, base_error) in list(self._reason_pending.items()):
             tail = self._frpc_logs.get(str(proc.cluster_path)) or ()
@@ -691,7 +704,8 @@ class LoliaPanel(QWidget):
                 return f"{shard.name}: {t('lolia.config_missing')}"
             proc = self.frpc.get(self._proc_key(cluster, shard))
             if proc is not None and proc.status == FrpcStatus.CRASHED and proc.error:
-                return f"{shard.name}: {proc.error}"
+                pending = self._restarter.pending_text(str(self._proc_key(cluster, shard)))
+                return f"{shard.name}: {proc.error}" + (f" {pending}" if pending else "")
         return None
 
     def _frpc_blocked(self, cluster) -> bool:
@@ -770,8 +784,17 @@ class LoliaPanel(QWidget):
                     self.frpc.stop(key, on_done=lambda _p: post_to_ui(lambda _a: self._refresh_frpc_row()))
         else:
             for shard in cluster.shards:
+                self._restarter.forget(str(self._proc_key(cluster, shard)))  # 手动启动，重新计数
                 self.maybe_start_frpc(cluster, shard)
             self._refresh_frpc_row()
+
+    def _auto_restart(self, key: str) -> None:
+        if target := self._frpc_targets.get(key):
+            self.maybe_start_frpc(*target)
+
+    def _restart_describe(self, key: str) -> tuple[str, str]:
+        cluster, shard = self._frpc_targets.get(key) or (None, None)
+        return (cluster.name, shard.name) if cluster is not None else (Path(key).parent.name, Path(key).name)
 
     def _running_shard_names(self, cluster) -> list[str]:
         return [s.name for s in cluster.shards
