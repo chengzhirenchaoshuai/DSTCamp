@@ -110,5 +110,19 @@ def test_hang_detector() -> None:
     assert det.unsupported
 
 
+def test_exit_stopped_shards_kept_only_with_launch_resume() -> None:
+    """退出程序时停掉的世界：关着「打开软件时恢复」等同手动停止（开机也不恢复），开着才留到下次恢复。"""
+    from dstools.shared import app_settings
+
+    app_settings.set_resume_shard("C:/a", "Master", True)
+    app_settings.set_launch_resume_enabled(False)
+    app_settings.note_exit_stopped_shards([("C:/a", "Master")])
+    assert app_settings.get_resume_shards() == {}
+    app_settings.set_resume_shard("C:/a", "Master", True)
+    app_settings.set_launch_resume_enabled(True)
+    app_settings.note_exit_stopped_shards([("C:/a", "Master")])
+    assert app_settings.get_resume_shards() == {"C:/a": ["Master"]}
+
+
 if __name__ == "__main__":
     run(globals())

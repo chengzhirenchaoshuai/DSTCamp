@@ -560,6 +560,8 @@ class SettingsWindow(dialogs.Dialog):
         layout.addWidget(problem)
         show_autostart_status()
         self._value_refreshers.append(show_autostart_status)
+        self._switch(layout, t("unattended.launch_resume_label"), t("unattended.launch_resume_hint"),
+                     app_settings.get_launch_resume_enabled(), app_settings.set_launch_resume_enabled)
         page.addWidget(card)
 
     def _fill_network(self, page: QVBoxLayout) -> None:
@@ -646,12 +648,8 @@ class SettingsWindow(dialogs.Dialog):
 
     def _resume_cluster_names(self) -> list[str]:
         """下次开机会恢复的存档名：记下的世界里属于 Steam 服务器存档的（本地存档、WeGame、已删除的不恢复）。"""
-        from dstools.models import Platform, SaveSource
-
-        resume = app_settings.get_resume_shards()
-        return [cluster.name for cluster in self._window.ctx.env.clusters
-                if resume.get(str(cluster.path)) and cluster.platform == Platform.STEAM
-                and cluster.source == SaveSource.SERVER]
+        page = self._window.pages["local"]
+        return [cluster.name for cluster in page.resumable_clusters(app_settings.get_resume_shards())]
 
     def _set_ornaments(self, enabled: bool):
         """轻量模式下点缀不显示，主窗口会弹提示并不保存，开关退回。"""

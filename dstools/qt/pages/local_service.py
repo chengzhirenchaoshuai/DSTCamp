@@ -82,7 +82,7 @@ from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ElidedLabel, StableWidthLabel, VScrollArea, text_width
 from dstools.shared.app_settings import (
     blocking_token_holds, get_auto_restart_enabled, get_update_restart_enabled, set_update_restart_enabled,
-    get_autostart_enabled, get_keep_awake_enabled, get_resume_shards, set_resume_shard, get_backup_auto_enabled, get_backup_interval_minutes,
+    get_autostart_enabled, get_launch_resume_enabled, get_keep_awake_enabled, get_resume_shards, forget_resume_shards, set_resume_shard, get_backup_auto_enabled, get_backup_interval_minutes,
     get_dedicated_server_extra_args, get_global_tokens, get_lolia_mapping, get_netbridge_host, get_public_connect_host,
     get_sakura_token,
     get_show_public_connect,
@@ -4629,17 +4629,36 @@ class LocalServicePage(Page):
     def resume_after_boot(self) -> None:
         """开机自动启动（命令行带 --autostart）后恢复上次在运行、且没被用户手动停止的服务器，全程不弹窗。"""
         if get_autostart_enabled():
-            self._resume_shards(get_resume_shards(), after_restart=False)
+            self._resume_shards(get_resume_shards(), "resume")
         else:
             self._auto_restart.log_resume("开机恢复", "带 --autostart 启动，但「开机自动启动」已关闭，不恢复开服")
 
     def resume_after_restart(self, resume: dict[str, list[str]]) -> None:
         """程序自更新或重启后，拉回重启前为此停掉的服务器（app_settings.take_restart_resume），全程不弹窗。"""
-        self._resume_shards(resume, after_restart=True)
+        self._resume_shards(resume, "resume_restart")
 
-    def _resume_shards(self, resume: dict[str, list[str]], *, after_restart: bool) -> None:
+    def resume_after_launch(self) -> None:
+        """普通打开软件（非开机自动启动）时恢复上次关闭的服务器：状态栏倒计时结束后由主窗口调用。"""
+        if get_launch_resume_enabled():
+            self._resume_shards(get_resume_shards(), "resume_launch")
+        else:
+            self._auto_restart.log_resume("启动恢复", "倒计时期间关闭了「打开软件时恢复上次的服务器」，不恢复开服")
+
+    def cancel_launch_resume(self) -> None:
+        """用户在状态栏倒计时里点了「取消」：等同把这些世界手动停止，之后开机或再打开软件也不再恢复。"""
+        resume = get_resume_shards()
+        forget_resume_shards([(key, name) for key, names in resume.items() for name in names])
+        self._auto_restart.log_resume("启动恢复", "用户在倒计时中取消了恢复，已清空待恢复的世界")
+
+    def resumable_clusters(self, resume: dict[str, list[str]]) -> list:
+        """记下的世界里能自动恢复的存档：Steam 服务器存档（本地存档、WeGame、已删除的不恢复）。"""
+        return [cluster for cluster in self.ctx.env.clusters
+                if resume.get(str(cluster.path)) and cluster.platform == Platform.STEAM
+                and cluster.source == SaveSource.SERVER]
+
+    def _resume_shards(self, resume: dict[str, list[str]], kind: str) -> None:
         # 不恢复的原因都写进 auto_restart.log：用户反馈"软件起来了、存档没起来"时据此判断是哪种情况
-        label = "重启恢复" if after_restart else "开机恢复"
+        label = {"resume": "开机恢复", "resume_restart": "重启恢复", "resume_launch": "启动恢复"}[kind]
         if not resume:
             self._auto_restart.log_resume(
                 label, "没有要恢复的世界（上次的世界都已手动停止、退出程序时选了一并关闭，或还没开过服）")
@@ -4657,7 +4676,7 @@ class LocalServicePage(Page):
             elif cluster.source != SaveSource.SERVER:
                 self._auto_restart.log_resume(label, f"跳过 {cluster.name}：本地存档不支持自动开服，只恢复服务器存档（{key}）")
             else:
-                self._auto_restart.start_resume(cluster, names, after_restart=after_restart)
+                self._auto_restart.start_resume(cluster, names, kind)
         for key in sorted(set(resume) - found):
             self._auto_restart.log_resume(label, f"找不到存档，跳过：{key}（已删除、改名，或存档根目录变了）")
 

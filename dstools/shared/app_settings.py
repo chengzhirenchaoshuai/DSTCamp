@@ -96,6 +96,7 @@ _KEY_UPDATE_WAIT_EMPTY = "update_restart_wait_empty"
 _KEY_HANG_RESTART = "hang_restart_enabled"
 _KEY_KEEP_AWAKE = "keep_awake_while_serving"
 _KEY_AUTOSTART = "autostart_resume_enabled"
+_KEY_LAUNCH_RESUME = "launch_resume_enabled"  # 打开软件时恢复上次关闭的服务器
 _KEY_RESUME_SHARDS = "resume_shards"  # {存档路径: [世界名]}：开机恢复开服的范围
 _KEY_RESTART_RESUME = "restart_resume"  # {"at": 时间戳, "shards": {存档路径: [世界名]}}：程序重启前停掉、重启后拉回的世界
 RESTART_RESUME_MAX_AGE = 10 * 60        # 重启后多久内还拉回（更新失败、隔很久才手动打开时不再自作主张开服）
@@ -1476,6 +1477,17 @@ def set_autostart_enabled(enabled: bool) -> None:
     save_settings(data)
 
 
+def get_launch_resume_enabled() -> bool:
+    """打开软件时是否自动恢复上次关闭的服务器（默认关闭）。"""
+    return load_settings().get(_KEY_LAUNCH_RESUME, False) is True
+
+
+def set_launch_resume_enabled(enabled: bool) -> None:
+    data = load_settings()
+    data[_KEY_LAUNCH_RESUME] = bool(enabled)
+    save_settings(data)
+
+
 def get_resume_shards() -> dict[str, list[str]]:
     """开机恢复开服的范围：最近启动过、且没被用户手动停止的世界（存档路径 -> 世界名）。"""
     raw = load_settings().get(_KEY_RESUME_SHARDS)
@@ -1514,6 +1526,13 @@ def forget_resume_shards(pairs) -> None:
                 current.pop(cluster_key, None)
     if changed:
         _save_resume_shards(current)
+
+
+def note_exit_stopped_shards(pairs) -> None:
+    """退出程序时确认停掉的世界：开了「打开软件时恢复」就保留（下次打开软件或开机时恢复），
+    否则和手动停止一样，开机不再恢复。"""
+    if not get_launch_resume_enabled():
+        forget_resume_shards(pairs)
 
 
 def _save_resume_shards(current: dict[str, list[str]]) -> None:

@@ -46,14 +46,16 @@ from dstools.qt.widgets import (
 )
 from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
-    get_creation_wizard_size, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
+    get_creation_wizard_size, get_launch_resume_enabled, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_netbridge_feature_enabled, set_netbridge_feature_enabled,
-    get_remind_update_enabled, get_window_ornaments_enabled, get_window_position, get_window_size,
+    get_remind_update_enabled, get_resume_shards, get_window_ornaments_enabled, get_window_position, get_window_size,
     set_connect_code_use_ip, set_creation_wizard_size, set_hide_local_saves, set_lite_mode_enabled, set_lite_mode_prompted,
     set_window_ornaments_enabled, set_window_position, set_window_size,
 )
 from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.single_instance import activate_message_id, version_code
+
+LAUNCH_RESUME_DELAY = 10  # 打开软件后多少秒恢复上次的服务器，期间可在状态栏取消
 
 TAB_KEYS = ["local", "world", "mods", "server", "saves", "sakura", "netbridge"]
 # 客户端模式（只加入朋友的房间）只有这一页，页签栏和存档栏都隐藏；开服相关的页一个都不建
@@ -670,6 +672,15 @@ class MainWindow(QWidget):
         self._update_notice = QLabel("")
         self._update_notice.linkActivated.connect(self._open_update_notice)
         self._update_release = None
+        # 打开软件时恢复上次的服务器：倒计时期间显示，带「取消」链接；平时为空不占位
+        self._resume_notice = QLabel("")
+        self._resume_notice.setFont(theme.font("FONT_SIZE_SM"))
+        self._resume_notice.linkActivated.connect(lambda _url: self._cancel_launch_resume())
+        self._resume_notice.setVisible(False)
+        self._resume_timer = QTimer(self)
+        self._resume_timer.setInterval(1000)
+        self._resume_timer.timeout.connect(self._tick_launch_resume)
+        self._resume_left = 0
         # 下载更新时在状态栏右侧显示进度条，平时隐藏
         self._update_progress = QProgressBar()
         self._update_progress.setRange(0, 100)
@@ -681,6 +692,8 @@ class MainWindow(QWidget):
         # 左边距与页面内容左边缘对齐
         status_row.setContentsMargins(8, 4, 18, 6)
         status_row.addWidget(self.status, 1)
+        status_row.addWidget(self._resume_notice)
+        status_row.addSpacing(8)
         status_row.addWidget(self._update_progress)
         status_row.addSpacing(8)
         status_row.addWidget(self._update_notice)
@@ -1065,6 +1078,40 @@ class MainWindow(QWidget):
         version = self._update_release.version if self._update_release is not None else ""
         self._update_notice.setText(t("update.verifying", version=version))
 
+    def start_launch_resume(self) -> None:
+        """普通打开软件时恢复上次关闭的服务器：有能恢复的存档就在状态栏倒计时，期间可点「取消」；
+        到点交给本地服务器页按无人值守方式拉起。没有能恢复的直接交给它记日志。"""
+        if not self.pages["local"].resumable_clusters(get_resume_shards()):
+            self.pages["local"].resume_after_launch()
+            return
+        self._resume_left = LAUNCH_RESUME_DELAY
+        self._show_launch_resume()
+        self._resume_timer.start()
+
+    def _show_launch_resume(self) -> None:
+        names = [cluster.name for cluster in self.pages["local"].resumable_clusters(get_resume_shards())]
+        text = t("local.launch_resume_countdown", seconds=self._resume_left,
+                 names=("、" if get_lang() == "zh" else ", ").join(names))
+        self._resume_notice.setText(f'{text}  <a href="cancel" style="color: {theme.hex("PRIMARY")};">'
+                                    f'{t("local.launch_resume_cancel")}</a>')
+        self._resume_notice.setVisible(True)
+
+    def _tick_launch_resume(self) -> None:
+        self._resume_left -= 1
+        if self._resume_left > 0:
+            self._show_launch_resume()
+            return
+        self._resume_timer.stop()
+        self._resume_notice.setVisible(False)
+        self.pages["local"].resume_after_launch()
+
+    def _cancel_launch_resume(self) -> None:
+        if not self._resume_timer.isActive():
+            return
+        self._resume_timer.stop()
+        self._resume_notice.setVisible(False)
+        self.pages["local"].cancel_launch_resume()
+
     def switch_language(self, lang: str) -> None:
         """切换界面语言：标题栏/菜单/存档栏/页签名/托盘立即刷新；页面内容只重建当前页，其余标脏切过去再补。"""
         old_lang = get_lang()
@@ -1373,12 +1420,14 @@ class MainWindow(QWidget):
             return
         world_count = len(running)
         cluster_count = len({str(proc.cluster_path) for proc in running})
-        if not dialogs.ask_yes_no(self, t("local.confirm_close_title"),
-                                   t("local.confirm_close_msg", cluster_count=cluster_count, world_count=world_count)):
+        message = t("local.confirm_close_msg", cluster_count=cluster_count, world_count=world_count)
+        if get_launch_resume_enabled():
+            message += "\n" + t("local.confirm_close_resume_note")
+        if not dialogs.ask_yes_no(self, t("local.confirm_close_title"), message):
             return
-        # 用户确认退出时停掉的服务器等同手动停止：开机自动启动时不再恢复它们
-        from dstools.shared.app_settings import forget_resume_shards
-        forget_resume_shards([(str(proc.cluster_path), proc.shard_name) for proc in running])
+        # 用户确认退出时停掉的服务器：开了「打开软件时恢复」就留着下次恢复，否则等同手动停止、开机也不再恢复
+        from dstools.shared.app_settings import note_exit_stopped_shards
+        note_exit_stopped_shards([(str(proc.cluster_path), proc.shard_name) for proc in running])
         self.ctx.manager.stop_all(on_all_done=lambda: post_to_ui(lambda _a: self.quit_app()))
 
     def set_netbridge_feature(self, enabled: bool) -> None:

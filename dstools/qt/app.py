@@ -123,6 +123,11 @@ def main() -> int:
             QTimer.singleShot(5000, window.pages["local"].resume_after_boot)
         elif restart_resume:
             QTimer.singleShot(5000, lambda: window.pages["local"].resume_after_restart(restart_resume))
+        else:
+            # 普通打开软件：开了「打开软件时恢复上次的服务器」就在状态栏倒计时后恢复，期间可取消
+            from dstools.shared.app_settings import get_launch_resume_enabled
+            if get_launch_resume_enabled():
+                QTimer.singleShot(1000, window.start_launch_resume)
     # 延迟到主窗口渲染稳定后再弹开服场景选择、缓存目录警告，避免弹窗抢在窗口还没显示完整前出现
     QTimer.singleShot(500, window.run_startup_checks)
     if window.client_mode:
