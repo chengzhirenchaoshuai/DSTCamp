@@ -14,12 +14,16 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
+from dstools.features.local_service import rollback_undo as ru
 from dstools.features.local_service import save_snapshots as ss
-from dstools.features.local_service.dedicated_server import ServerStatus
+from dstools.features.local_service.dedicated_server import ServerStatus, detect_external_shard_processes
 from dstools.features.local_service.shard_helpers import max_snapshots
+from dstools.features.mod.shardindex import LOCAL_SAVE_RUNNING, local_save_play_state
 from dstools.i18n import t
+from dstools.models import SaveSource
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
+from dstools.qt.threads import run_async
 from dstools.qt.widgets import clear_layout
 from dstools.shared.shard_roles import master_shard
 
@@ -158,7 +162,32 @@ class _SnapshotCard(QFrame):
 
 
 # ── 窗口 ─────────────────────────────────────────────────────────────
+MODE_ONLINE = "online"     # 主世界运行且就绪：发命令让专服回滚，先复制留底
+MODE_OFFLINE = "offline"   # 所有世界都没在 DSTCamp 里运行：直接移动文件，下次开服生效
+MODE_BUSY = "busy"         # 有世界正在启动/停止，或主世界还没就绪：先不让操作
+
+
+def _offline_blocker(cluster) -> str:
+    """停服操作前的系统检查（要查进程和端口，须在后台线程调用）：被别的程序运行着时返回提示文案的键。"""
+    try:
+        external = detect_external_shard_processes(cluster)
+    except (OSError, ValueError, KeyError):
+        external = {}
+    if any(info.get("running") for info in external.values()):
+        return "local.rollback_external_running"
+    if getattr(cluster, "source", None) == SaveSource.LOCAL:
+        try:
+            if local_save_play_state(cluster) == LOCAL_SAVE_RUNNING:
+                return "local.rollback_local_running"
+        except Exception:
+            pass
+    return ""
+
+
 class RollbackDialog(dialogs.Dialog):
+    """服务器运行中：选中后让专服回滚（先复制要被删掉的快照留底）；停服时：直接把更新的快照移进留底。
+    有能撤销的留底时显示「撤销上次回档」（只在停服时可用）。"""
+
     def __init__(self, page, cluster):
         super().__init__(page.window(), t("local.rollback_title"), "md",
                          confirm_text=t("local.rollback_confirm_btn"))
@@ -167,11 +196,17 @@ class RollbackDialog(dialogs.Dialog):
         self._listing: ss.SnapshotList | None = None
         self._selected_slot: int | None = None
         self._cards: list[_SnapshotCard] = []
+        self._mode = MODE_BUSY
+        self._undo: ru.UndoSet | None = None
+        self._working = False           # 后台正在移动文件或等专服回音
         self._nonce = ""
         self._waited_ms = 0
         self._pending_snap: ss.Snapshot | None = None
+        self._pending_undo: ru.UndoSet | None = None
 
         self.body.addWidget(self.text_label(t("local.rollback_prompt"), size_key="FONT_SIZE_BASE"))
+        self._mode_label = self.text_label("")
+        self.body.addWidget(self._mode_label)
         if len(cluster.shards) > 1:
             self.body.addWidget(self.text_label(t("local.rollback_shards_hint"), muted=True))
 
@@ -193,6 +228,24 @@ class RollbackDialog(dialogs.Dialog):
         self._summary = self.text_label("", size_key="FONT_SIZE_BASE")
         self.body.addWidget(self._summary)
 
+        # 撤销上次回档：淡底圆角条，左边说明留底的是哪几份，右边按钮；没有可撤销的留底时整条隐藏
+        self._undo_bar = QFrame()
+        self._undo_bar.setObjectName("undoBar")
+        self._undo_bar.setStyleSheet(f"QFrame#undoBar {{ background: {theme.hex('BG_SOFT')}; "
+                                     f"border: 1px solid {theme.hex('CARD_BORDER')}; border-radius: 10px; }}")
+        undo_row = QHBoxLayout(self._undo_bar)
+        undo_row.setContentsMargins(12, 8, 10, 8)
+        undo_row.setSpacing(10)
+        self._undo_label = _label("", "FONT_SIZE_SM")
+        self._undo_label.setWordWrap(True)
+        undo_row.addWidget(self._undo_label, 1)
+        self._undo_btn = dialogs.style_button(QPushButton(t("local.rollback_undo_btn")), "secondary")
+        self._undo_btn.setFont(theme.font("FONT_SIZE_SM"))
+        self._undo_btn.setAutoDefault(False)
+        self._undo_btn.clicked.connect(self._on_undo)
+        undo_row.addWidget(self._undo_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.body.addWidget(self._undo_bar)
+
         # 保留份数提示：一行淡色说明，右侧一个次要按钮去「服务器配置」调大
         limit_row = QHBoxLayout()
         limit_row.setSpacing(10)
@@ -209,10 +262,45 @@ class RollbackDialog(dialogs.Dialog):
 
         self._reload()
         self._refresh_timer = QTimer(self, interval=_REFRESH_MS)
-        self._refresh_timer.timeout.connect(self._reload_if_changed)
+        self._refresh_timer.timeout.connect(self._refresh)
         self._refresh_timer.start()
         self._reply_timer = QTimer(self, interval=_POLL_MS)
         self._reply_timer.timeout.connect(self._poll_reply)
+
+    # ── 状态 ────────────────────────────────────────────────────────────
+    def _master_proc(self):
+        if self._shard is None:
+            return None
+        return self.page.ctx.manager.get(self.cluster.path, self._shard.name)
+
+    def _current_mode(self) -> str:
+        proc = self._master_proc()
+        if proc is not None and proc.status == ServerStatus.RUNNING and proc.world_ready:
+            return MODE_ONLINE
+        return MODE_BUSY if self.page.ctx.running_shard_names(self.cluster) else MODE_OFFLINE
+
+    def _sync_state(self) -> None:
+        """按运行状态与留底刷新：状态说明、撤销条、确认按钮。"""
+        self._mode = self._current_mode()
+        key = {MODE_ONLINE: "local.rollback_mode_online", MODE_OFFLINE: "local.rollback_mode_offline",
+               MODE_BUSY: "local.rollback_mode_busy"}[self._mode]
+        self._mode_label.setText(t(key))
+        color = "WARNING" if self._mode == MODE_BUSY else "TEXT_MUTED"
+        self._mode_label.setStyleSheet(f"color: {theme.hex(color)};")
+
+        self._undo = ru.latest_usable(self.cluster.path)
+        self._undo_bar.setVisible(self._undo is not None)
+        if self._undo is not None:
+            undo = self._undo
+            day = (t("local.rollback_day", day=undo.newest_day) if undo.newest_day is not None
+                   else t("local.rollback_day_unknown"))
+            text = t("local.rollback_undo_hint", day=day, time=saved_time_text(undo.newest_saved_at),
+                     n=len(undo.world_slots) or 1)
+            self._undo_label.setText(text)
+            offline = self._mode == MODE_OFFLINE
+            self._undo_btn.setEnabled(offline and not self._working)
+            self._undo_btn.setToolTip("" if offline else t("local.rollback_undo_need_stop"))
+        self._pick(self._selected_slot)
 
     # ── 列表 ────────────────────────────────────────────────────────────
     def _read(self) -> ss.SnapshotList | None:
@@ -233,11 +321,11 @@ class RollbackDialog(dialogs.Dialog):
         usable = [s.slot for s in snaps if not s.damaged]
         if self._selected_slot not in usable:
             self._selected_slot = usable[0] if usable else None
-        self._pick(self._selected_slot)
         self._fit_list_height()
+        self._sync_state()
 
-    def _reload_if_changed(self) -> None:
-        if self._nonce:  # 正在等回档结果，别动列表
+    def _refresh(self) -> None:
+        if self._working:  # 正在移动文件或等回音，别动列表
             return
         listing = self._read()
         old = self._listing
@@ -245,9 +333,10 @@ class RollbackDialog(dialogs.Dialog):
                 listing.session_id != old.session_id
                 or [s.slot for s in listing.snapshots] != [s.slot for s in old.snapshots])):
             self._reload(listing)
-        else:
-            for card in self._cards:
-                card.refresh_ago()
+            return
+        for card in self._cards:
+            card.refresh_ago()
+        self._sync_state()
 
     def _fit_list_height(self) -> None:
         """列表高度正好放下最多 _VISIBLE_ROWS 份，更多的滚动；不留大片空白。"""
@@ -263,13 +352,19 @@ class RollbackDialog(dialogs.Dialog):
         for card in self._cards:
             card.set_selected(card.snap.slot == slot)
         snap = self._selected()
-        self._confirm.setEnabled(snap is not None and not self._nonce)
+        newer = ss.newer_count(self._listing, snap.slot) if snap is not None else 0
+        # 停服时选中的就是最新一份：什么都不用做
+        nothing_to_do = self._mode == MODE_OFFLINE and newer == 0
+        self._confirm.setEnabled(snap is not None and self._mode != MODE_BUSY and not self._working
+                                 and not nothing_to_do)
         if snap is None:
             self._summary.setText("")
-            return
-        newer = ss.newer_count(self._listing, snap.slot)
-        self._summary.setText(t("local.rollback_summary_latest") if newer == 0 else t(
-            "local.rollback_summary", day=day_text(snap), time=saved_time_text(snap.saved_at), n=newer))
+        elif newer == 0:
+            self._summary.setText(t("local.rollback_summary_current" if self._mode == MODE_OFFLINE
+                                    else "local.rollback_summary_latest"))
+        else:
+            self._summary.setText(t("local.rollback_summary", day=day_text(snap),
+                                    time=saved_time_text(snap.saved_at), n=newer))
 
     def _selected(self) -> ss.Snapshot | None:
         if self._listing is None:
@@ -280,37 +375,57 @@ class RollbackDialog(dialogs.Dialog):
         self.reject()
         self.page.ctx.goto_tab("server")
 
-    # ── 回档 ────────────────────────────────────────────────────────────
-    def _master_proc(self):
-        if self._shard is None:
-            return None
-        proc = self.page.ctx.manager.get(self.cluster.path, self._shard.name)
-        ready = proc is not None and proc.status == ServerStatus.RUNNING and proc.world_ready
-        return proc if ready else None
+    def _set_working(self, working: bool) -> None:
+        self._working = working
+        self._confirm.setText(t("local.rollback_sending") if working else t("local.rollback_confirm_btn"))
+        self._sync_state()
 
+    # ── 回档 ────────────────────────────────────────────────────────────
     def accept_if_valid(self) -> None:
         snap = self._selected()
-        if snap is None or self._listing is None:
+        if snap is None or self._listing is None or self._working:
             return
-        if not dialogs.ask_yes_no(self, t("local.rollback_title"), t(
-                "local.rollback_confirm", day=day_text(snap), time=saved_time_text(snap.saved_at)), danger=True):
+        self._sync_state()
+        if self._mode == MODE_BUSY:
             return
-        proc = self._master_proc()
-        if proc is None:
-            dialogs.show_warning(self, t("local.rollback_title"), t("local.rollback_none_running"))
+        newer = ss.newer_count(self._listing, snap.slot)
+        key = "local.rollback_confirm_latest" if newer == 0 else "local.rollback_confirm"
+        if not dialogs.ask_yes_no(self, t("local.rollback_title"),
+                                  t(key, day=day_text(snap), time=saved_time_text(snap.saved_at)), danger=True):
             return
-        nonce = secrets.token_hex(4)
-        if not proc.send_command(ss.rollback_command(nonce, self._listing, snap.slot)):
-            dialogs.show_warning(self, t("local.rollback_title"), t("local.rollback_none_running"))
-            return
-        self._nonce, self._waited_ms, self._pending_snap = nonce, 0, snap
-        self._confirm.setEnabled(False)
-        self._confirm.setText(t("local.rollback_sending"))
-        self._reply_timer.start()
+        if self._mode == MODE_ONLINE:
+            self._rollback_online(snap, newer)
+        else:
+            self._rollback_offline(snap)
+
+    def _rollback_online(self, snap: ss.Snapshot, newer: int) -> None:
+        listing, cluster_path = self._listing, self.cluster.path
+        self._set_working(True)
+
+        def copied(undo: ru.UndoSet | None) -> None:
+            proc = self._master_proc()
+            ready = proc is not None and proc.status == ServerStatus.RUNNING and proc.world_ready
+            nonce = secrets.token_hex(4)
+            if not ready or not proc.send_command(ss.rollback_command(nonce, listing, snap.slot)):
+                if undo is not None:
+                    ru.discard(undo)
+                self._set_working(False)
+                dialogs.show_warning(self, t("local.rollback_title"), t("local.rollback_none_running"))
+                return
+            self._nonce, self._waited_ms = nonce, 0
+            self._pending_snap, self._pending_undo = snap, undo
+            self._reply_timer.start()
+
+        def failed(exc: Exception) -> None:
+            self._set_working(False)
+            dialogs.show_error(self, t("local.rollback_title"), t("local.rollback_failed", error=str(exc)), exc=exc)
+
+        # 专服回滚会删掉比目标新的快照：先复制一份留底（回到最新一份时不删文件，不用留）
+        run_async(lambda: ru.save_newer(cluster_path, snap.slot, move=False) if newer else None, copied, failed)
 
     def _poll_reply(self) -> None:
         self._waited_ms += _POLL_MS
-        proc = self.page.ctx.manager.get(self.cluster.path, self._shard.name) if self._shard else None
+        proc = self._master_proc()
         reply = None
         if proc is not None:
             try:
@@ -321,19 +436,97 @@ class RollbackDialog(dialogs.Dialog):
             return
         self._reply_timer.stop()
         self._nonce = ""
-        self._confirm.setText(t("local.rollback_confirm_btn"))
-        snap = self._pending_snap
+        snap, undo = self._pending_snap, self._pending_undo
+        self._pending_undo = None
         if reply is not None and reply.status == ss.REPLY_OK:
+            self._working = False
             self.accept()
             dialogs.show_info(self.page.window(), t("local.rollback_title"), t(
                 "local.rollback_sent", day=day_text(snap), time=saved_time_text(snap.saved_at)))
             return
+        # 专服明确拒绝了：快照没被删，留底作废。没有回音时不确定是否已执行，留底保留
+        if reply is not None and undo is not None:
+            ru.discard(undo)
+        self._set_working(False)
         if reply is not None and reply.status == ss.REPLY_STALE:
             self._reload()
             dialogs.show_warning(self, t("local.rollback_title"), t("local.rollback_stale"))
             return
-        self._pick(self._selected_slot)
         dialogs.show_warning(self, t("local.rollback_title"), t("local.rollback_no_reply"))
+
+    def _rollback_offline(self, snap: ss.Snapshot) -> None:
+        cluster, title = self.cluster, t("local.rollback_title")
+        self._set_working(True)
+
+        def work():
+            blocker = _offline_blocker(cluster)
+            if blocker:
+                return blocker
+            ru.rollback_offline(cluster.path, snap.slot)
+            return ""
+
+        def done(blocker: str) -> None:
+            self._set_working(False)
+            if blocker:
+                dialogs.show_warning(self, title, t(blocker))
+                return
+            self.accept()
+            dialogs.show_info(self.page.window(), title, t(
+                "local.rollback_offline_done", day=day_text(snap), time=saved_time_text(snap.saved_at)))
+
+        def failed(exc: Exception) -> None:
+            self._set_working(False)
+            self._reload()
+            dialogs.show_error(self, title, t("local.rollback_failed", error=str(exc)), exc=exc)
+
+        if self.page.ctx.running_shard_names(cluster):  # 后台检查前再确认一次
+            self._set_working(False)
+            return
+        run_async(work, done, failed)
+
+    # ── 撤销 ────────────────────────────────────────────────────────────
+    def _on_undo(self) -> None:
+        undo = self._undo
+        if undo is None or self._working or self._current_mode() != MODE_OFFLINE:
+            return
+        title = t("local.rollback_undo_btn")
+        day = (t("local.rollback_day", day=undo.newest_day) if undo.newest_day is not None
+               else t("local.rollback_day_unknown"))
+        when = saved_time_text(undo.newest_saved_at)
+        if not dialogs.ask_yes_no(self, title, t("local.rollback_undo_confirm", day=day, time=when), danger=True):
+            return
+        cluster = self.cluster
+        self._set_working(True)
+
+        def work():
+            blocker = _offline_blocker(cluster)
+            if blocker:
+                return blocker
+            current = ru.latest_usable(cluster.path)
+            if current is None or current.path != undo.path:
+                raise RuntimeError(t("local.rollback_undo_gone"))
+            ru.restore(cluster.path, current)
+            return ""
+
+        def done(blocker: str) -> None:
+            self._set_working(False)
+            if blocker:
+                dialogs.show_warning(self, title, t(blocker))
+                return
+            self._reload()
+            dialogs.show_info(self, title, t("local.rollback_undo_done", day=day, time=when))
+
+        def failed(exc: Exception) -> None:
+            self._set_working(False)
+            self._reload()
+            dialogs.show_error(self, title, t("local.rollback_undo_failed", error=str(exc)), exc=exc)
+
+        run_async(work, done, failed)
+
+    def reject(self) -> None:
+        if self._working:  # 正在移动文件：等做完再关，免得回调落到已关闭的窗口上
+            return
+        super().reject()
 
     def done(self, result: int) -> None:
         self._refresh_timer.stop()

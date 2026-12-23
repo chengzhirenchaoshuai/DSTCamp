@@ -2,7 +2,9 @@
 
 内容：各世界 save/ 与 modoverrides.lua/leveldataoverride.lua/server.ini，以及存档级 cluster.ini/
 cluster_token.txt/adminlist.txt/blocklist.txt；跳过游戏自己滚动维护的 backup/ 与日志。
-备份放在与存档同级的 ``<Klei根>/dstcamp_backups/<存档名>/``，打包分享存档时不会带上。
+备份放在与存档同级的 ``<Klei根>/dstcamp_backups/<存档名>/``，打包分享存档时不会带上。同一目录下还有
+``corrupt_snapshots/``（开服前移走的写坏快照，save_integrity）和 ``rollback_undo/``（回档前留底的快照，
+rollback_undo，只留最近几次），都不是 zip，不参与这里的列表与清理。
 保留份数见 get_backup_retention()，只计自动备份（关服、运行中定时），超出删最旧的；"立即备份"、恢复前的
 保险备份和世界管理操作前的备份文件名带 _keep 标记，不参与自动清理，免得关键的回退点被定时备份挤掉。
 自动备份受 get_backup_auto_enabled() 控制，带标记的备份不受影响。

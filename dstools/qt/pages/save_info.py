@@ -36,6 +36,7 @@ from dstools.qt import dialogs
 from dstools.qt.option_cards import OptionCard, OptionCardsDialog
 from dstools.qt.tunnel.lan_mapping_guard import mapping_method_names
 from dstools.qt.pages.base import Page
+from dstools.qt.server.rollback_dialog import RollbackDialog
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async, run_async_with_log
 from dstools.qt.widgets import Card, FrostedMenu, MenuTextItem, ShardSelector, clear_layout
@@ -175,7 +176,9 @@ class SaveInfoPage(Page):
         self._backup_now_item = MenuTextItem(self._manage_menu, "", self._on_backup_now)
         self._backup_policy_item = MenuTextItem(self._manage_menu, "", self._on_backup_policy)
         self._restore_item = MenuTextItem(self._manage_menu, "", self._on_restore)
-        for item in (self._backup_now_item, self._backup_policy_item, self._restore_item):
+        # 回到游戏自己保留的历史存档（快照）；运行中、停服都能用，回档前的存档会留底、可撤销
+        self._rollback_item = MenuTextItem(self._manage_menu, "", self._on_rollback)
+        for item in (self._backup_now_item, self._backup_policy_item, self._restore_item, self._rollback_item):
             action = QWidgetAction(self._manage_menu)
             action.setDefaultWidget(item)
             self._manage_menu.addAction(action)
@@ -271,6 +274,7 @@ class SaveInfoPage(Page):
         self._backup_now_item.setText(t("save.backup_now"))
         self._backup_policy_item.setText(t("save.backup_policy_btn"))
         self._restore_item.setText(t("save.backup_list_title"))
+        self._rollback_item.setText(t("local.rollback_menu_item"))
         self._sync_manage_width()
 
     def _sync_manage_width(self) -> None:
@@ -763,6 +767,13 @@ class SaveInfoPage(Page):
 
         run_async(work, done, lambda exc: dialogs.show_error(
             self._window(), title, t("save.restore_failed", error=str(exc))))
+
+    def _on_rollback(self) -> None:
+        cluster = self.ctx.selected_cluster()
+        if cluster is None or not cluster.shards:
+            return
+        RollbackDialog(self, cluster).exec()
+        self.load()  # 停服回档、撤销会改动快照，刷新天数等信息
 
     def _on_bundle(self) -> None:
         """后台打包当前完整存档，完成后把 ZIP 文件放入系统剪贴板。"""
