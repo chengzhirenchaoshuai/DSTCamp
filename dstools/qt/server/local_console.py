@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTabBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from dstools.features.local_service import player_commands
+from dstools.features.local_service import player_commands, save_snapshots
 from dstools.features.local_service.dedicated_server import ServerStatus, advance_world_ready_marker
 from dstools.features.local_service.steam_backend import SteamBackend, get_backend
 from dstools.features.local_service.server_diagnostics import (
@@ -33,6 +33,7 @@ from dstools.i18n import t
 from dstools.models import Platform
 from dstools.qt import dialogs
 from dstools.qt.mod.mod_panel import _DEFAULT_ICON_PATH
+from dstools.qt.server import rollback_dialog
 from dstools.qt.widgets import Card
 from dstools.qt.theme import theme
 from dstools.shared.clipboard import copy_file_to_clipboard
@@ -42,6 +43,8 @@ _CONSOLE_MAX_LINES = 5000  # 每个世界控制台保留的最近行数
 _SEARCH_HISTORY_LIMIT = 20
 _PAUSE_CONFIRM_MS = 3000  # 点暂停/继续后等日志确认的时间，超时仍未变化就提示原因
 _ADMIN_QUERY_DELAY_MS = 1500  # 玩家进出后稍等再查管理员（进服时 admin 标记在认证完成后才确定）
+_SAVE_POLL_MS = 500  # 点「保存」后看主世界有没有写出新快照的间隔
+_SAVE_TIMEOUT_MS = 20000  # 实测带洞穴的存档 3 秒内写完，20 秒还没有就提示
 _SEARCH_HIGHLIGHT = "#ffd54f"
 _SEARCH_HIGHLIGHT_CURRENT = "#ff9800"
 _SEARCH_HIGHLIGHT_FG = "#000000"
@@ -443,6 +446,11 @@ class ConsolePane(QWidget):
         self._admin_query_nonce = ""
         self._admin_query_timer = QTimer(self, singleShot=True, interval=_ADMIN_QUERY_DELAY_MS)
         self._admin_query_timer.timeout.connect(self._query_admins)
+        # 「保存」：发 c_save() 前记下最新快照编号，之后等新编号（带 .meta）出现，告诉用户存到了第几天
+        self._save_base_slot = 0
+        self._save_waited_ms = 0
+        self._save_timer = QTimer(self, interval=_SAVE_POLL_MS)
+        self._save_timer.timeout.connect(self._poll_saved)
         # 令牌冲突诊断弹窗里的处理按钮：proc -> [(文字, 回调)]，每次弹出时按当时的令牌池现算
         self._token_conflict_actions = token_conflict_actions
         # Mod 横幅点击时的去向：全部成功→导出图片；有失败→失败列表
@@ -580,7 +588,7 @@ class ConsolePane(QWidget):
             self.reset_world_btn.clicked.connect(self._reset_world)
             quick.addWidget(self.reset_world_btn)
             self.save_btn = QPushButton(t("local.console_save_btn"))
-            self.save_btn.clicked.connect(lambda: self.proc.send_command("c_save()"))
+            self.save_btn.clicked.connect(self._save_now)
             quick.addWidget(self.save_btn)
         else:
             # 从世界（如洞穴）用官方 c_regenerateshard() 只重新生成这一个世界，主世界不受影响（已实测）
@@ -767,6 +775,34 @@ class ConsolePane(QWidget):
         from dstools.qt.server.players_dialog import PlayersDialog
 
         PlayersDialog(self.window(), self._cluster_procs).exec()
+
+    def _master_snapshots(self):
+        return save_snapshots.list_snapshots(Path(self.proc.cluster_path) / self.proc.shard_name)
+
+    def _save_now(self) -> None:
+        listing = self._master_snapshots()
+        self._save_base_slot = listing.latest.slot if listing and listing.latest else 0
+        if not self.proc.send_command("c_save()"):
+            return
+        self._save_waited_ms = 0
+        self.save_btn.setEnabled(False)  # 等存完再放开，避免连点存出好几份挤掉旧存档
+        self._save_timer.start()
+
+    def _poll_saved(self) -> None:
+        self._save_waited_ms += _SAVE_POLL_MS
+        listing = self._master_snapshots()
+        latest = listing.latest if listing else None
+        # .meta 紧跟快照写出，读到天数才算写完（世界刚生成的那份没有天数，但不会是新存的）
+        if latest is not None and latest.slot > self._save_base_slot and latest.day is not None:
+            self._save_timer.stop()
+            self.save_btn.setEnabled(self.proc.status == ServerStatus.RUNNING and self.proc.world_ready)
+            dialogs.show_toast(self, t("local.save_done", desc=rollback_dialog.describe(latest)),
+                               ms=2600, near=self.save_btn)
+            return
+        if self._save_waited_ms >= _SAVE_TIMEOUT_MS:
+            self._save_timer.stop()
+            self.save_btn.setEnabled(self.proc.status == ServerStatus.RUNNING and self.proc.world_ready)
+            dialogs.show_warning(self, t("local.console_save_btn"), t("local.save_no_snapshot"))
 
     def _toggle_pause(self) -> None:
         # 按钮文字等日志里出现 "Server Paused/Unpaused" 再切换，以游戏实际状态为准
@@ -1051,7 +1087,7 @@ class ConsolePane(QWidget):
                 "local.console_reset_world_hover" if getattr(self.proc, "is_master", True)
                 else "local.console_reset_shard_hover"))
         if self.save_btn is not None:
-            self.save_btn.setEnabled(world_ready)
+            self.save_btn.setEnabled(world_ready and not self._save_timer.isActive())
             self.save_btn.setToolTip(hint)
 
         if (world_ready and self._mod_check_ready_seen and not self._mod_check_reported

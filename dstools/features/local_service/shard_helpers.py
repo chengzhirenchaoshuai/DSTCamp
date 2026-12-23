@@ -25,14 +25,14 @@ def ordered_shards(cluster):
     return sorted(cluster.shards, key=lambda s: s is not master)
 
 
-def max_rollback_days(cluster) -> int:
-    """游戏保留 max_snapshots 份快照（默认 6），能回退的次数比这个数少一。"""
+def max_snapshots(cluster) -> int:
+    """游戏最多保留的存档快照份数（cluster.ini 的 max_snapshots，默认 6）；手动保存也占名额。"""
     config = load_cluster_config(cluster.path)
     try:
         snapshots = int(config.misc.get("max_snapshots", 6))
     except (TypeError, ValueError):
         snapshots = 6
-    return max(1, snapshots - 1)
+    return max(1, snapshots)
 
 
 def _process_mod_roots(proc) -> list[Path]:
@@ -115,7 +115,7 @@ __all__ = [
     "RUNNING_LIKE",
     "STATUS_TEXT_KEYS",
     "ordered_shards",
-    "max_rollback_days",
+    "max_snapshots",
     "mod_display_names",
     "find_process_mod_folders",
     "find_process_unregistered_mods",

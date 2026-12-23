@@ -36,6 +36,7 @@ _MARK_PREFIX = "DSTCampP:"
 _ADMIN_MARK_PREFIX = "DSTCampA:"
 _SOUND_MARK_PREFIX = "DSTCampS:"  # features/mod/sound_registry.py 的音效登记查询
 _HEART_MARK_PREFIX = "DSTCampH:"  # features/local_service/hang_watch.py 的卡死探测心跳
+_ROLLBACK_MARK_PREFIX = "DSTCampR:"  # features/local_service/save_snapshots.py 的回档结果
 # 专服把执行的命令记成 RemoteCommandInput: "..."，DSTCamp 自动发的查询都含这段拼接
 _QUERY_ECHO_MARK = '"DSTCamp".."'
 # 主世界日志里玩家进服、离开的行：出现时重新查询管理员是否在线
@@ -167,7 +168,7 @@ def is_player_presence_line(line: str) -> bool:
 def is_query_output(line: str) -> bool:
     """是不是 DSTCamp 自动查询的结果行或命令回显（控制台不显示它们）。"""
     return (_MARK_PREFIX in line or _ADMIN_MARK_PREFIX in line or _SOUND_MARK_PREFIX in line
-            or _HEART_MARK_PREFIX in line or _QUERY_ECHO_MARK in line)
+            or _HEART_MARK_PREFIX in line or _ROLLBACK_MARK_PREFIX in line or _QUERY_ECHO_MARK in line)
 
 
 def revive_command(userid: str) -> str:

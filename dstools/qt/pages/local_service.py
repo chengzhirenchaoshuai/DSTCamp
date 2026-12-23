@@ -63,7 +63,7 @@ from dstools.features.local_service.usage_scenario import (
     UsageScenario, backend_for, current_scenario, suggested_scenario,
 )
 from dstools.features.local_service.shard_helpers import (
-    RUNNING_LIKE, STATUS_TEXT_KEYS, find_process_unregistered_mods, ordered_shards, max_rollback_days,
+    RUNNING_LIKE, STATUS_TEXT_KEYS, find_process_unregistered_mods, ordered_shards,
 )
 from dstools.features.local_service.auto_restart import TOKEN_HOLD_DURATION, TOKEN_WAIT_LIMIT
 from dstools.features.local_service.token_scheduler import TokenSelection, TokenUse, select_token_for_cluster
@@ -72,6 +72,7 @@ from dstools.i18n import get_lang, t
 from dstools.models import Platform, SaveSource
 from dstools.qt import dialogs
 from dstools.qt.server.local_console import ConsolePane, ConsoleTabWidget, status_color
+from dstools.qt.server.rollback_dialog import RollbackDialog
 from dstools.qt.option_cards import OptionCard, OptionCardsDialog
 from dstools.qt.pages.base import Page
 from dstools.qt.theme import theme
@@ -99,7 +100,6 @@ from dstools.shared.server_ports import (
     format_lan_port_issues, lan_restriction_names, rewrite_cluster_ports_atomic,
     rewrite_lan_server_ports_atomic, scan_udp_ports, system_port_claims,
 )
-from dstools.shared.shard_roles import master_shard
 # 公网 IPv4 查询与代理检测（好友直连也用）；保留原来的私有名字，调用处和测试不用改
 from dstools.shared.public_ipv4 import (fetch_public_ipv4 as _fetch_public_ipv4, route_source_ip as _route_source_ip,
                                        tun_proxy_detected as _tun_proxy_detected)
@@ -320,39 +320,6 @@ class _ShardRow(QWidget):
         if self.restart_btn.isHidden() == running:
             self.restart_btn.setHidden(not running)
         self.restart_btn.setEnabled(status == ServerStatus.RUNNING and not restarting)
-
-
-class _RollbackDialog(dialogs.Dialog):
-    """"回档"窗口：选择回退天数，只对这个存档的主世界发 c_rollback(n)。"""
-
-    def __init__(self, page: "LocalServicePage", cluster, max_days: int):
-        super().__init__(page.window(), t("local.rollback_title"), 380, confirm_text=t("local.rollback_confirm_btn"))
-        self.page, self.cluster = page, cluster
-        self.body.addWidget(self.text_label(t("local.rollback_prompt")))
-        row = QHBoxLayout()
-        row.addWidget(self.text_label(t("local.rollback_days_label"), wrap=False))
-        row.addStretch()
-        self._combo = QComboBox()
-        self._combo.addItems([str(i) for i in range(1, max_days + 1)])
-        row.addWidget(self._combo)
-        self.body.addLayout(row)
-        self.add_buttons()
-
-    def accept_if_valid(self) -> None:
-        n = int(self._combo.currentText())
-        self.accept()
-        if not dialogs.ask_yes_no(self.page.window(), t("local.rollback_title"), t("local.rollback_confirm", n=n)):
-            return
-        target = master_shard(self.cluster) or (self.cluster.shards[0] if self.cluster.shards else None)
-        if not target:
-            dialogs.show_warning(self.page.window(), t("local.rollback_title"), t("local.rollback_none_running"))
-            return
-        proc = self.page.ctx.manager.get(self.cluster.path, target.name)
-        if proc and proc.status == ServerStatus.RUNNING and proc.send_command(f"c_rollback({n})"):
-            dialogs.show_info(self.page.window(), t("local.rollback_title"),
-                               t("local.rollback_sent", n=n, shards=target.name))
-        else:
-            dialogs.show_warning(self.page.window(), t("local.rollback_title"), t("local.rollback_none_running"))
 
 
 class _RuntimeModeDialog(OptionCardsDialog):
@@ -3845,7 +3812,7 @@ class LocalServicePage(Page):
         c = self.get_cluster()
         if not c or not _can_launch(c):
             return
-        _RollbackDialog(self, c, max_rollback_days(c)).exec()
+        RollbackDialog(self, c).exec()
 
     # ── 直连代码 ────────────────────────────────────────────────────────
     @staticmethod
