@@ -315,8 +315,9 @@ def test_save_reader():
         session = sessions[0]
         assert session.session_id == "ABC123"
         assert len(session.slots) == 1
-        assert session.metadata is not None and session.metadata.day == 12
-        assert get_save_summary(session) == "第12天, 春季第3天, 黄昏, [1个存档槽]"
+        # .meta 的 cycles、elapseddaysinseason 从 0 起，显示与游戏界面一致（加 1）
+        assert session.metadata is not None and session.metadata.day == 13
+        assert get_save_summary(session) == "第13天, 春季第4天, 黄昏, [1个存档槽]"
 
 
 def test_mod_manager():

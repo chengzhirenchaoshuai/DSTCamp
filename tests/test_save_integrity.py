@@ -16,7 +16,8 @@ def _snapshot(session: Path, slot: int, day: int | None = None, blank: bool = Fa
     session.mkdir(parents=True, exist_ok=True)
     name = f"{slot:010d}"
     (session / name).write_bytes(b"\0" * 64 if blank else b"KLEI     1 local savedata = {}")
-    meta = b"\0" * 26 if blank else f"return {{clock={{cycles={day or 0},phase=\"day\"}}}}".encode()
+    # day 是游戏里显示的第几天，.meta 里的 cycles 比它少 1
+    meta = b"\0" * 26 if blank else f"return {{clock={{cycles={max((day or 1) - 1, 0)},phase=\"day\"}}}}".encode()
     (session / f"{name}.meta").write_bytes(meta)
 
 

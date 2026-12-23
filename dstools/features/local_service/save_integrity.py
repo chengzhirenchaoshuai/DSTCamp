@@ -70,10 +70,11 @@ def _slot_path(session_dir: Path, slot: int) -> Path:
 
 
 def _day(session_dir: Path, slot: int) -> int | None:
+    """游戏里显示的第几天：.meta 的 cycles 从 0 起，游戏界面显示 cycles + 1（widgets/uiclock.lua）。"""
     meta = session_dir / f"{slot:010d}.meta"
     try:
         clock = parse_lua_file(meta).get("clock", {})
-        return int(clock.get("cycles")) if isinstance(clock, dict) else None
+        return int(clock.get("cycles")) + 1 if isinstance(clock, dict) else None
     except Exception:
         return None
 

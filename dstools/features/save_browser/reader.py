@@ -52,15 +52,18 @@ def _read_meta_file(meta_path: Path) -> SaveMetadata | None:
 
     metadata = SaveMetadata()
 
+    # cycles、elapseddaysinseason 都从 0 起，游戏界面显示的是加 1 后的值（widgets/uiclock.lua、
+    # components/seasons.lua）；世界刚生成的那份 clock 为空，按第 1 天算
     clock = raw.get("clock", {})
     if isinstance(clock, dict):
-        metadata.day = clock.get("cycles", 0)
+        metadata.day = int(clock.get("cycles", 0)) + 1
         metadata.phase = clock.get("phase", "")
 
     seasons = raw.get("seasons", {})
     if isinstance(seasons, dict):
         metadata.season = seasons.get("season", "")
-        metadata.days_in_season = seasons.get("elapseddaysinseason", 0)
+        if metadata.season:
+            metadata.days_in_season = seasons.get("elapseddaysinseason", 0) + 1
 
     return metadata
 
