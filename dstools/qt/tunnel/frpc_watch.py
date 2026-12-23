@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from dstools.i18n import t
+from dstools.shared.frpc_restart import where_text
+
+
+def settle_drops(widget, ctx, tunnel: str) -> bool:
+    """结算这种穿透里已到时的 frpc 重连（见 shared/tunnel_drops.py）：同时有经穿透的玩家掉线时
+    记入 frpc 日志并发托盘通知。返回是否结算了重连（状态行的重连统计要刷新）。"""
+    settled = ctx.tunnel_drops.pop_settled(tunnel)
+    for item in settled:
+        if not item.dropped:
+            continue
+        at = time.strftime("%H:%M:%S", time.localtime(item.wall))
+        item.proc.note(f"{at} 与节点的连接断开后自动重连，同时 {item.dropped} 名经穿透进来的玩家掉线")
+        where = where_text(cluster_name(ctx, item.cluster_path), item.shard)
+        tray_notify(widget, t("tunnel_drop.tray", where=where, tunnel=t(tunnel), time=at, count=item.dropped))
+    return bool(settled)
 
 
 def tray_notify(widget, text: str) -> None:

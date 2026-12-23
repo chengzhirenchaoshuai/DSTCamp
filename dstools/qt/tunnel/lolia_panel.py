@@ -628,6 +628,8 @@ class LoliaPanel(QWidget):
             lines = proc.read_available_lines()
             tail.extend(lines)
             self._watch_node_address(proc, lines)
+            if lines and (target := self._frpc_targets.get(str(proc.cluster_path))):
+                self.ctx.tunnel_drops.feed_frpc(proc, "frpc_restart.lolia", target[0].path, target[1].name, lines)
             if proc.proc is not None and proc.status == FrpcStatus.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
                 proc.status = FrpcStatus.CRASHED
@@ -636,6 +638,8 @@ class LoliaPanel(QWidget):
                 self._restarter.exited(str(proc.cluster_path), proc)
                 exited = True
         if self._restarter.tick():
+            exited = True
+        if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.lolia"):
             exited = True
         # 进程退出时读输出的线程可能还没交出最后几行，之后几次刷新里继续找原因
         for key, (proc, base_error) in list(self._reason_pending.items()):

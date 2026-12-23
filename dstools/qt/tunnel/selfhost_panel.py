@@ -1230,6 +1230,8 @@ class SelfHostPanel(QWidget):
         for proc in procs:
             if lines := proc.read_available_lines():
                 self._frpc_tails[id(proc)].extend(lines)
+                # 一个存档一个 frpc，配置包含所有已映射世界：重连影响整个存档
+                self.ctx.tunnel_drops.feed_frpc(proc, "frpc_restart.selfhost", proc.cluster_path, "", lines)
                 exited = True  # 有新输出就重新诊断
             if proc.proc is not None and proc.status == FrpcStatus.RUNNING \
                     and (code := proc.poll_exit_code()) is not None:
@@ -1238,6 +1240,8 @@ class SelfHostPanel(QWidget):
                 self._restarter.exited(str(proc.cluster_path), proc)
                 exited = True
         if self._restarter.tick():
+            exited = True
+        if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.selfhost"):
             exited = True
         cluster = self._current_cluster
         if not cluster or not self._frpc_row.isVisible():

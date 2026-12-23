@@ -17,6 +17,7 @@ from dstools.shared.app_settings import (
 )
 from dstools.qt.threads import run_async
 from dstools.shared.discovery import discover_environment
+from dstools.shared.tunnel_drops import TunnelDropWatch
 
 
 class AppContext(QObject):
@@ -41,6 +42,8 @@ class AppContext(QObject):
         self.player_routes = PlayerRouteLog()
         # 本次开服主世界的会话与大厅注册地区（同上，大厅加速子页据此核对大厅登记地址）
         self.lobby_registrations = RegistrationLog()
+        # frpc 重连与经穿透的玩家掉线对时：本地服务器页转交专服日志，内网穿透页喂 frpc 输出并提醒
+        self.tunnel_drops = TunnelDropWatch()
         # 跨页钩子：由对应页面迁移后接管，默认值等价于"没有这个功能在占用"
         self.mapping_owner = lambda cluster, shard: None   # 端口是否被映射接管："sakura"/"lolia"/"selfhost"/None
         self.mapped_server_port = lambda cluster, shard: None  # 映射要求的 server_port（远程端口），本地不知道时为 None

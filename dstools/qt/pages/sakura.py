@@ -950,6 +950,7 @@ class _SakuraMappingPanel(QWidget):
         for proc in procs:
             if lines := proc.read_available_lines():
                 self._frpc_tails[id(proc)].extend(lines)
+                self.ctx.tunnel_drops.feed_frpc(proc, "frpc_restart.sakura", proc.cluster_path, proc.shard_name, lines)
                 exited = True  # 有新输出就重新诊断
             if proc.status == FrpcStatus.RUNNING and (code := proc.poll_exit_code()) is not None:
                 proc.status = FrpcStatus.CRASHED
@@ -957,6 +958,8 @@ class _SakuraMappingPanel(QWidget):
                 self._restarter.exited((str(proc.cluster_path), proc.shard_name), proc)
                 exited = True
         if self._restarter.tick():
+            exited = True
+        if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.sakura"):
             exited = True
         cluster = self._current_cluster
         if cluster and self._frpc_row.isVisible() and (

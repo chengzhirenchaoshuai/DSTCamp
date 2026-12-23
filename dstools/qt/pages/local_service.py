@@ -3046,6 +3046,7 @@ class LocalServicePage(Page):
         self._auto_restart.feed_lines(proc, lines)
         self.ctx.player_routes.feed(proc.cluster_path, proc.shard_name, proc, lines, is_master=proc.is_master)
         self.ctx.lobby_registrations.feed(proc.cluster_path, proc, lines, is_master=proc.is_master)
+        self.ctx.tunnel_drops.feed_server(proc.cluster_path, proc.shard_name, lines)
         if any(initial_map.WORLD_LOADED_MARK in line for line in lines):
             # 世界刚载入（含控制台重置后重新生成）：趁初始快照还没被游戏清掉留一份，供重置时保留地图
             run_async(lambda: initial_map.capture(Path(proc.cluster_path) / proc.shard_name), lambda _saved: None,

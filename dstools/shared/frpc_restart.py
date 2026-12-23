@@ -139,7 +139,13 @@ class FrpcAutoRestarter:
     def _text(self, text_key: str, key: Hashable, **extra) -> str:
         from dstools.i18n import t
 
-        cluster, shard = self._describe(key)
-        where = t("frpc_restart.where_shard", cluster=cluster, shard=shard) if shard \
-            else t("frpc_restart.where_cluster", cluster=cluster)
-        return t(text_key, where=where, tunnel=t(self._tunnel), **extra)
+        return t(text_key, where=where_text(*self._describe(key)), tunnel=t(self._tunnel), **extra)
+
+
+def where_text(cluster: str, shard: str) -> str:
+    """通知里的位置：「存档」世界；一个存档只有一个 frpc（自建）时世界为空，只写存档。"""
+    from dstools.i18n import t
+
+    if shard:
+        return t("frpc_restart.where_shard", cluster=cluster, shard=shard)
+    return t("frpc_restart.where_cluster", cluster=cluster)
