@@ -39,6 +39,7 @@ from dstools.qt.tool_download import download_tool_with_dialog
 from dstools.qt.widgets import AutoHideLabel, Card, PillTabBar, VScrollArea, clear_layout, section_card
 from dstools.shared import app_settings, frpc_diagnosis, host_resolve, tool_store
 from dstools.qt.tunnel.lan_mapping_guard import ensure_lan_free_for_mapping, ensure_no_other_mapping, remote_failure_item
+from dstools.shared.frpc_restart import FrpcRestartPolicy
 from dstools.shared.server_ports import stable_path_key
 from dstools.shared.token_manager import mask_token
 
@@ -408,6 +409,9 @@ class _SakuraMappingPanel(QWidget):
         self._frpc_row.setVisible(False)
         self._frpc_shown_running = False
         self._frpc_tails: dict[int, deque] = {}  # id(frpc 进程) → 最近输出
+        # 运行中意外退出的 frpc 自动重启：(存档路径, 世界名) → 重启计数 / (到点时刻, 已退出的进程)
+        self._restart_policies: dict[tuple[str, str], FrpcRestartPolicy] = {}
+        self._restart_due: dict[tuple[str, str], tuple[float, object]] = {}
         # frpc 会被本地服务器页的停服流程停掉、也可能自己退出，状态行要定时跟上实际状态
         self._frpc_timer = QTimer(self, interval=1000)
         self._frpc_timer.timeout.connect(self._tick_frpc_row)
@@ -889,6 +893,8 @@ class _SakuraMappingPanel(QWidget):
             if proc is not None and proc.status in (FrpcStatus.RUNNING, FrpcStatus.CRASHED):
                 hint = frpc_diagnosis.tunnel_hint(self._frpc_tails.get(id(proc)) or (),
                                                   exited=proc.status == FrpcStatus.CRASHED)
+                if proc.status == FrpcStatus.CRASHED and (pending := self._restart_pending_text(cluster, shard)):
+                    hint = f"{hint} {pending}" if hint else pending
                 if hint:
                     hints.append(f"{shard.name}: {hint}")
         return "\n".join(hints)
@@ -924,6 +930,7 @@ class _SakuraMappingPanel(QWidget):
             if health is None:
                 return
             for s in shards:
+                self._restart_policies.pop((str(cluster.path), s.name), None)  # 手动启动，重新计数
                 self.maybe_start_frpc(cluster, s, frpc_exe=health.path)
             self._refresh_frpc_row()
 
@@ -940,11 +947,95 @@ class _SakuraMappingPanel(QWidget):
             if proc.status == FrpcStatus.RUNNING and (code := proc.poll_exit_code()) is not None:
                 proc.status = FrpcStatus.CRASHED
                 proc.error = t("sakura.frpc_exited", code=code)
+                self._schedule_restart(proc)
                 exited = True
+        if self._run_due_restarts():
+            exited = True
         cluster = self._current_cluster
         if cluster and self._frpc_row.isVisible() and (
                 exited or self.frpc_all_running(cluster) != self._frpc_shown_running):
             self._refresh_frpc_row()
+
+    # ── frpc 意外退出后自动重启 ──────────────────────────────────────────
+    @staticmethod
+    def _restart_key(proc) -> tuple[str, str]:
+        return (str(proc.cluster_path), proc.shard_name)
+
+    def _schedule_restart(self, proc) -> None:
+        """frpc 运行中退出：按退避节奏安排重启。只在这里安排，用户停止、停服流程停止都不会走到这里。"""
+        key = self._restart_key(proc)
+        policy = self._restart_policies.setdefault(key, FrpcRestartPolicy())
+        ran = time.monotonic() - proc.started_at if proc.started_at is not None else None
+        delay = policy.next_delay(ran)
+        if delay is None:
+            self._restart_gave_up(proc)
+            return
+        self._restart_due[key] = (time.monotonic() + delay, proc)
+        proc.note(f"frpc 意外退出，{delay} 秒后自动重启（第 {policy.attempts} 次）")
+        if policy.attempts == 1:  # 同一轮故障只提醒一次，樱花故障期间反复重启不刷屏
+            self._tray_notify(t("frpc_restart.tray_restarting", **self._restart_names(proc)))
+
+    def _run_due_restarts(self) -> bool:
+        """到点的重启执行掉；返回是否有变化（要刷新状态行）。"""
+        changed = False
+        now = time.monotonic()
+        for key, (due, proc) in list(self._restart_due.items()):
+            if self.frpc.get(key[0], key[1]) is not proc or proc.status != FrpcStatus.CRASHED:
+                del self._restart_due[key]  # 已被停服流程停掉、用户手动重启或换节点重启
+                self._restart_policies.pop(key, None)
+                changed = True
+                continue
+            if now < due:
+                continue
+            del self._restart_due[key]
+            changed = True
+            # 退出原因要改设置才能好（凭据失效、远程端口问题、樱花明确拒绝）时不再重启
+            if frpc_diagnosis.restart_futile(self._frpc_tails.get(id(proc)) or ()):
+                self._restart_gave_up(proc)
+                continue
+            target = self._find_shard(key)
+            if target is None:
+                continue  # 存档已不在列表里
+            self.maybe_start_frpc(*target)
+            new = self.frpc.get(key[0], key[1])
+            if new is None or new is proc:
+                continue  # 映射已关闭、Token 已清除或客户端文件不可用，不再管；状态行照常显示原因
+            if new.status == FrpcStatus.RUNNING:
+                new.note("已自动重启 frpc")
+            else:
+                self._schedule_restart(new)  # 启动即失败（如被杀软拦截），按同样节奏再试
+        return changed
+
+    def _restart_gave_up(self, proc) -> None:
+        self._restart_policies.pop(self._restart_key(proc), None)
+        reason = frpc_diagnosis.tunnel_hint(self._frpc_tails.get(id(proc)) or (), exited=True) or proc.error or ""
+        proc.note(f"不再自动重启 frpc：{reason}")
+        self._tray_notify(t("frpc_restart.tray_gave_up", reason=reason, **self._restart_names(proc)))
+
+    def _find_shard(self, key: tuple[str, str]):
+        for cluster in self.ctx.clusters():
+            if str(cluster.path) == key[0]:
+                shard = next((s for s in cluster.shards if s.name == key[1]), None)
+                return (cluster, shard) if shard is not None else None
+        return None
+
+    def _restart_names(self, proc) -> dict:
+        target = self._find_shard(self._restart_key(proc))
+        cluster = target[0].name if target else Path(proc.cluster_path).name
+        return {"cluster": cluster, "shard": proc.shard_name, "tunnel": t("frpc_restart.sakura")}
+
+    def _tray_notify(self, text: str) -> None:
+        if notify := getattr(self.window(), "tray_notify", None):
+            notify(t("tab.sakura").strip(), text)
+
+    def _restart_pending_text(self, cluster, shard) -> str:
+        entry = self._restart_due.get((str(cluster.path), shard.name))
+        if entry is None:
+            return ""
+        # 状态行只在状态变化时刷新，显示到点时刻而不是倒计时
+        at = time.strftime("%H:%M:%S", time.localtime(time.time() + max(0.0, entry[0] - time.monotonic())))
+        policy = self._restart_policies.get((str(cluster.path), shard.name))
+        return t("frpc_restart.pending", time=at, attempt=policy.attempts if policy else 1)
 
     def maybe_start_frpc(self, cluster, shard, frpc_exe=None) -> None:
         pointer_path = _frpc_pointer_path(cluster.path, shard.name, self.ctx.env)

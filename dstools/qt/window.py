@@ -1335,13 +1335,16 @@ class MainWindow(QWidget):
         self.tray.show()
 
     def _netbridge_tray_notify(self, text: str) -> None:
-        """好友直连的托盘通知：只在窗口最小化、藏在托盘或没被激活时弹（在前台时界面和连接日志里已经看得到）。"""
+        self.tray_notify(t("tab.netbridge").strip(), text)
+
+    def tray_notify(self, title: str, text: str) -> None:
+        """无人值守类提醒的托盘通知：只在窗口最小化、藏在托盘或没被激活时弹（在前台时界面上已经看得到）。"""
         tray = getattr(self, "tray", None)
         if tray is None or not tray.isVisible():
             return
         if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
             return
-        tray.showMessage(t("tab.netbridge").strip(), text)
+        tray.showMessage(title, text)
 
     def restore_from_tray(self) -> None:
         self.showNormal()

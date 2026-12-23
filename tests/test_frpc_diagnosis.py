@@ -1,7 +1,8 @@
 """frpc 输出诊断：退出码 1 时要能说出原因（实测共用节点 Token 被换、端口被占用排查了一个小时）。"""
 
 from dstools.i18n import t
-from dstools.shared.frpc_diagnosis import diagnose, tunnel_hint
+from dstools.shared.frpc_diagnosis import diagnose, restart_futile, tunnel_hint
+from dstools.shared.frpc_restart import MAX_RESTARTS, RESTART_DELAYS, STABLE_SECONDS, FrpcRestartPolicy
 from _harness import run  # noqa: E402
 
 # 取自真实日志（2026-10-30，自建节点被共用者重新部署后）
@@ -62,6 +63,25 @@ def test_sakura_api_failures_explained() -> None:
     assert tunnel_hint(timeout, exited=True) == t("frpc_hint_tunnel.sakura_unreachable",
                                                   reason="net/http: TLS handshake timeout")
     assert tunnel_hint(["[502] Bad Gateway"], exited=True) == t("frpc_hint_tunnel.sakura_server_error", reason="Bad Gateway")
+
+
+def test_restart_futile_only_for_config_problems() -> None:
+    # 凭据失效、远程端口问题重启没用；樱花服务端临时故障（含版本号被拒）、连不上节点都值得重试
+    assert restart_futile(_TOKEN_FAIL)
+    assert restart_futile(["[403] 隧道已被禁用"])
+    assert not restart_futile(["[400] frpc 版本号无效"])
+    assert not restart_futile(["[502] Bad Gateway"])
+    assert not restart_futile(["connect to server error: dial tcp 1.2.3.4:7000: i/o timeout"])
+    assert not restart_futile(_TOKEN_FAIL + [_LOGIN_OK])
+
+
+def test_restart_backoff_gives_up_and_resets_after_stable_run() -> None:
+    policy = FrpcRestartPolicy()
+    delays = [policy.next_delay(3) for _ in range(MAX_RESTARTS)]
+    assert delays[:4] == list(RESTART_DELAYS) and delays[-1] == RESTART_DELAYS[-1]
+    assert policy.next_delay(3) is None and policy.next_delay(None) is None
+    # 跑稳之后再退出算新的一次故障
+    assert policy.next_delay(STABLE_SECONDS) == RESTART_DELAYS[0]
 
 
 if __name__ == "__main__":

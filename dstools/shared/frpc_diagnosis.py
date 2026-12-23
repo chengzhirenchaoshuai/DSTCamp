@@ -97,6 +97,26 @@ def _sakura_service_hint(lines: list[str]) -> str:
     return ""
 
 
+# 这些故障要用户改设置才能好，frpc 退出后自动重启也是同样结果
+_FUTILE_KINDS = frozenset({"token_mismatch", "port_used", "port_unavailable", "port_not_allowed"})
+
+
+def restart_futile(lines: Iterable[str]) -> bool:
+    """frpc 退出的原因重启也解决不了时返回 True：凭据失效、远程端口问题，或樱花 API 明确拒绝（4xx）。
+    樱花拒绝 frpc 版本号实测是服务端临时故障，5xx 和连不上樱花也是暂时的，这些都值得重试。"""
+    lines = list(lines)
+    if (problem := diagnose(lines)) is not None:
+        return problem.kind in _FUTILE_KINDS
+    for raw in reversed(lines):
+        line = _ANSI.sub("", raw).strip()
+        if m := _SAKURA_API_STATUS.match(line):
+            status, reason = int(m.group(1)), m.group(2)
+            return status < 500 and not ("版本" in reason or "version" in reason.lower())
+        if _SAKURA_API_REQUEST_FAILED.match(line):
+            return False
+    return False
+
+
 def diagnose(lines: Iterable[str]) -> FrpcProblem | None:
     """从最新一行往前找：先遇到登录成功说明之后（含重连后）没再出登录类问题，返回 None；
     映射启动失败的行在登录成功之后，所以会先被找到。"""

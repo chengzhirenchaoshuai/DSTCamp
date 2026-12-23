@@ -40,6 +40,7 @@ class FrpcProcess:
         self.status = FrpcStatus.STARTING
         self.proc: subprocess.Popen | None = None
         self.error: str | None = None
+        self.started_at: float | None = None  # time.monotonic()，启动成功时记录，用于判断跑没跑稳
         self._out_queue: "queue.Queue[str]" = queue.Queue()
         # 输出同时落盘供日志包收录；Token 在命令行里，写入前替换掉
         self._log = FrpcOutputLog(cluster_path, f"樱花 {shard_name}", secrets=(token,))
@@ -68,6 +69,7 @@ class FrpcProcess:
                 self.error = f"启动失败：{exc}"
             return
         self.status = FrpcStatus.RUNNING
+        self.started_at = time.monotonic()
         self._log.started()
         threading.Thread(target=self._read_loop, daemon=True).start()
 
@@ -84,6 +86,10 @@ class FrpcProcess:
         except subprocess.TimeoutExpired:
             code = None
         self._log.exited(code)
+
+    def note(self, message: str) -> None:
+        """在 frpc 日志里记一条 DSTCamp 的说明（如自动重启），日志包里能看到。"""
+        self._log.note(message)
 
     def read_available_lines(self) -> list[str]:
         lines = []
