@@ -56,6 +56,12 @@ _CURRENT_TIME_RE = re.compile(r"Current time: \w{3} (\w{3}) +(\d{1,2}) (\d{1,2})
 # 每行开头的运行时长，如 "[02:23:26]: "
 _ELAPSED_RE = re.compile(r"^\[(\d+):(\d{2}):(\d{2})\]:", re.MULTILINE)
 _MONTHS = ("Jan","Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# frpc.log 的行（见 shared/frpc_log.py）：frpc 输出为「[来源] 时间 ...」，DSTCamp 的标记行为「时间 ==== [来源] 说明」；
+# 樱花的时间是 2026/12/22 20:51:01，原版 frp 是 2026-12-22 20:51:01.000
+_FRPC_LINE_RE = re.compile(r"^\[(?P<src>[^\]]+)\] (?P<ts>\d{4}[-/]\d{2}[-/]\d{2} \d{2}:\d{2}:\d{2})")
+_FRPC_MARK_RE = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ==== \[(?P<src>[^\]]+)\] (?P<msg>.*)$")
+_FRPC_SUMMARY_DAYS = 3
+_FRPC_SUMMARY_RECENT = 5  # 最近几次重连列出时刻
 
 
 def default_log_output_dir() -> Path:
@@ -314,6 +320,62 @@ def _nat_summary(shard_names, nat_owners) -> list[str]:
     return [f"内网穿透：{nat}", f"大厅加速：{'已开启' if get_lobby_accel_enabled() else '未开启'}"]
 
 
+def _frpc_reconnect_summary(text: str | None, now: _dt.datetime) -> list[str]:
+    """manifest 开头的 frpc 运行情况：近几天各 frpc 与节点断开重连几次、其中几次有玩家同时掉线、最近几次的时刻，
+    以及意外退出后自动重启的次数。重连的认法同 shared/tunnel_drops.py（登录成功过之后再出现重试才算）。"""
+    from dstools.shared.tunnel_drops import CONNECTED_MARKERS, RECONNECT_MARKERS
+
+    if text is None:
+        return []
+    since = now - _dt.timedelta(days=_FRPC_SUMMARY_DAYS)
+    connected: dict[str, bool] = {}
+    reconnects: list[tuple[_dt.datetime, str]] = []
+    dropped = crashed = 0
+
+    def parse(ts: str) -> _dt.datetime | None:
+        try:
+            return _dt.datetime.strptime(ts.replace("/", "-"), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+
+    for line in text.splitlines():
+        if m := _FRPC_MARK_RE.match(line):
+            src, msg, at = m.group("src"), m.group("msg"), parse(m.group("ts"))
+            if msg.startswith("frpc 已启动"):
+                connected[src] = False  # 新进程从头认，首次登录不算重连
+            elif at is not None and at >= since:
+                if "同时" in msg and "掉线" in msg:  # frpc_watch.settle_drops 记的
+                    dropped += 1
+                elif msg.startswith("frpc 意外退出") and "（第 1 次）" in msg:  # 一轮故障只算一次
+                    crashed += 1
+            continue
+        m = _FRPC_LINE_RE.match(line)
+        if m is None:
+            continue
+        src = m.group("src")
+        if any(marker in line for marker in CONNECTED_MARKERS):
+            connected[src] = True
+        elif connected.get(src) and any(marker in line for marker in RECONNECT_MARKERS):
+            connected[src] = False
+            at = parse(m.group("ts"))
+            if at is not None and at >= since:
+                reconnects.append((at, src))
+    head = f"frpc 运行中与节点断开重连（近 {_FRPC_SUMMARY_DAYS} 天）："
+    if not reconnects:
+        lines = [head + "0 次"]
+    else:
+        counts: dict[str, int] = {}
+        for _at, src in reconnects:
+            counts[src] = counts.get(src, 0) + 1
+        detail = "、".join(f"{src} {count} 次" for src, count in counts.items())
+        recent = "、".join(f"{at:%m-%d %H:%M:%S} {src}" for at, src in reconnects[-_FRPC_SUMMARY_RECENT:])
+        lines = [f"{head}{detail}；最近：{recent}",
+                 f"  其中经穿透的玩家同时掉线：{dropped} 次（专服日志 Connection lost to 127.0.0.1；旧版 DSTCamp 不记录）"]
+    if crashed:
+        lines.append(f"frpc 意外退出（近 {_FRPC_SUMMARY_DAYS} 天）：{crashed} 次，已自动重启，详见 frpc.log")
+    return lines
+
+
 def _autostart_summary() -> str:
     """开机自动恢复开服的开关与启动项状态：用户说"开机后存档没起来"时先看这一行。"""
     from dstools.features.local_service.autostart import startup_problem
@@ -520,6 +582,9 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
     # 客户端日志先读出来：音效相关判断要写进 manifest 开头（群机器人只读开头这一段）
     client_tails = _client_log_entries(cluster_path, files)
     registry_line, registry_text = _workshop_registry(cluster_path, shard_names)
+    from dstools.shared.frpc_log import frpc_log_path
+
+    frpc_text = _read_tail(frpc_log_path(cluster_path), _FRPC_LOG_TAIL_BYTES)
     manifest = [
         "DSTCamp 本地服务器日志包",
         f"DSTCamp 版本：{__version__}",
@@ -527,6 +592,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         f"存档目录：{cluster_path}",
         f"世界：{'、'.join(shard_names) or '未识别'}",
         *_nat_summary(shard_names, nat_owners),
+        *_frpc_reconnect_summary(frpc_text, _dt.datetime.now()),
         _luajit_summary(),
         _autostart_summary(),
         *(status_lines or []),
@@ -536,10 +602,7 @@ def create_log_bundle(cluster_path: Path, shard_names=None, output_dir: Path | N
         "frpc 日志已去掉樱花 Token；客户端日志不含聊天记录。",
         "",
     ]
-    from dstools.shared.frpc_log import frpc_log_path
-
     tails = _steamcmd_log_entries()
-    frpc_text = _read_tail(frpc_log_path(cluster_path), _FRPC_LOG_TAIL_BYTES)
     if frpc_text is not None:
         tails.append(("DSTCamp/frpc.log", frpc_text))
     # 用户说"开机后软件起来了、存档没起来"或自动重启没生效时，看这里记的原因

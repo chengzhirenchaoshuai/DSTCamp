@@ -63,4 +63,27 @@ def test_client_bundle_only_collects_client_logs() -> None:
         assert manifest.startswith("DSTCamp 客户端日志包\n") and "好友直连（加入房间）：未连接" in manifest, manifest
 
 
+def test_frpc_reconnect_summary_in_manifest() -> None:
+    # frpc.log 原样格式（12-22 日志包）：首次连接不算重连；进程重启后从头认；超过 3 天的不算
+    text = "\n".join([
+        "2026-12-15 20:00:00 ==== [樱花 Master] frpc 已启动",
+        "[樱花 Master] 2026/12/15 20:00:01 [I] [69/3531672/3a39] 连接节点成功, 运行 ID [3531672-3a39513f]",
+        "[樱花 Master] 2026/12/15 21:00:00 [I] [69/3531672/3a39] 正在重试连接节点...",  # 太旧
+        "2026-12-22 15:46:19 ==== [樱花 Master] frpc 已启动",
+        "[樱花 Master] 2026/12/22 15:46:20 [I] [21/3531672/3a39] 连接节点成功, 运行 ID [3531672-3a39513f]",
+        "[樱花 Master] 2026/12/22 20:51:01 [I] [21/3531672/3a39] 正在重试连接节点...",
+        "[樱花 Master] 2026/12/22 20:51:01 [I] [21/3531672/3a39] 连接节点成功, 运行 ID [3531672-3a39513f]",
+        "2026-12-22 20:51:16 ==== [樱花 Master] 20:51:01 与节点的连接断开后自动重连，同时 1 名经穿透进来的玩家掉线",
+        "2026-12-22 15:46:19 ==== [Lolia Caves] frpc 已启动",
+        "[Lolia Caves] 2026-12-22 15:46:20.000 [I] [client/service.go:369] try to connect to server...",
+        "[Lolia Caves] 2026-12-22 15:46:20.300 [I] [client/service.go:389] [abc] login to server success",
+        "2026-12-22 21:00:00 ==== [Lolia Caves] frpc 意外退出，5 秒后自动重启（第 1 次）",
+        "2026-12-22 21:00:05 ==== [Lolia Caves] frpc 意外退出，30 秒后自动重启（第 2 次）",
+    ])
+    lines = log_bundle._frpc_reconnect_summary(text, log_bundle._dt.datetime(2026, 12, 22, 22, 8, 2))
+    assert lines[0] == "frpc 运行中与节点断开重连（近 3 天）：樱花 Master 1 次；最近：12-22 20:51:01 樱花 Master", lines
+    assert "同时掉线：1 次" in lines[1] and lines[2].startswith("frpc 意外退出（近 3 天）：1 次"), lines
+    assert log_bundle._frpc_reconnect_summary(None, log_bundle._dt.datetime(2026, 12, 22)) == []
+
+
 run(globals())
