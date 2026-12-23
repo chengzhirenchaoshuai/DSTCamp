@@ -73,16 +73,25 @@ def test_frpc_reconnect_summary_in_manifest() -> None:
         "[樱花 Master] 2026/12/22 15:46:20 [I] [21/3531672/3a39] 连接节点成功, 运行 ID [3531672-3a39513f]",
         "[樱花 Master] 2026/12/22 20:51:01 [I] [21/3531672/3a39] 正在重试连接节点...",
         "[樱花 Master] 2026/12/22 20:51:01 [I] [21/3531672/3a39] 连接节点成功, 运行 ID [3531672-3a39513f]",
-        "2026-12-22 20:51:16 ==== [樱花 Master] 20:51:01 与节点的连接断开后自动重连，同时 1 名经穿透进来的玩家掉线",
         "2026-12-22 15:46:19 ==== [Lolia Caves] frpc 已启动",
         "[Lolia Caves] 2026-12-22 15:46:20.000 [I] [client/service.go:369] try to connect to server...",
         "[Lolia Caves] 2026-12-22 15:46:20.300 [I] [client/service.go:389] [abc] login to server success",
         "2026-12-22 21:00:00 ==== [Lolia Caves] frpc 意外退出，5 秒后自动重启（第 1 次）",
         "2026-12-22 21:00:05 ==== [Lolia Caves] frpc 意外退出，30 秒后自动重启（第 2 次）",
     ])
-    lines = log_bundle._frpc_reconnect_summary(text, log_bundle._dt.datetime(2026, 12, 22, 22, 8, 2))
-    assert lines[0] == "frpc 运行中与节点断开重连（近 3 天）：樱花 Master 1 次；最近：12-22 20:51:01 樱花 Master", lines
-    assert "同时掉线：1 次" in lines[1] and lines[2].startswith("frpc 意外退出（近 3 天）：1 次"), lines
+    # 专服日志（12-22 日志包原文）：开服 15:46:30，经过 05:04:33 即 20:51:03 经穿透的玩家掉线；
+    # 洞穴里走 Steam P2P 的掉线（伪地址端口为 1）不算
+    with tempfile.TemporaryDirectory() as tmp:
+        master, caves = Path(tmp) / "master.txt", Path(tmp) / "caves.txt"
+        master.write_text("[00:00:00]: Current time: Tue Dec 22 15:46:30 2026\n"
+                          "[05:04:33]: Connection lost to 127.0.0.1|52606 <6582053479512770047>\n", encoding="utf-8")
+        caves.write_text("[00:00:00]: Current time: Tue Dec 22 15:46:30 2026\n"
+                         "[05:04:33]: Connection lost to 96.155.4.244|1 <6877660247625376710>\n", encoding="utf-8")
+        lines = log_bundle._frpc_reconnect_summary(text, log_bundle._dt.datetime(2026, 12, 22, 22, 8, 2),
+                                                   [("Master", master), ("Caves", caves)])
+    assert lines[0].startswith("frpc 运行中与节点断开重连（近 3 天）：樱花 Master 1 次；其中 1 次同一时刻"), lines
+    assert lines[1] == "  最近：12-22 20:51:01 樱花 Master（掉线 1 人次）", lines
+    assert lines[2].startswith("  有掉线的：") and lines[3].startswith("frpc 意外退出（近 3 天）：1 次"), lines
     assert log_bundle._frpc_reconnect_summary(None, log_bundle._dt.datetime(2026, 12, 22)) == []
 
 

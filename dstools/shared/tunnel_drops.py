@@ -31,12 +31,11 @@ from typing import Iterable
 
 from dstools.shared import frpc_diagnosis
 from dstools.shared.frpc_diagnosis import strip_ansi
+from dstools.shared.frpc_log_report import CONNECTED_MARKERS, MATCH_SECONDS, RECONNECT_MARKERS
 
-MATCH_WINDOW = 15.0  # 秒；专服输出在窗口最小化时轮询变慢，留足余量
+MATCH_WINDOW = float(MATCH_SECONDS)  # 秒；专服输出在窗口最小化时轮询变慢，留足余量
 HISTORY_SECONDS = 3600.0  # 重连历史保留多久（状态行统计近 1 小时）
 
-RECONNECT_MARKERS = ("正在重试连接节点", "try to connect to server")
-CONNECTED_MARKERS = ("连接节点成功", "login to server success")
 # 经本机 frpc 转发进来的玩家，专服看到的对端都是 127.0.0.1；Steam P2P 进来的是伪地址（端口恒为 1）
 _LOST_RE = re.compile(r"Connection lost to 127\.0\.0\.1\|\d+")
 _LOCAL_ABORT = "aborted by the software in your host machine"
