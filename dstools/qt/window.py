@@ -46,7 +46,7 @@ from dstools.qt.widgets import (
 )
 from dstools.shared.app_settings import APP_MODE_CLIENT, APP_MODE_FULL, is_client_mode, set_app_mode
 from dstools.shared.app_settings import (
-    get_creation_wizard_size, get_launch_resume_enabled, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
+    get_creation_wizard_size, get_launch_resume_delay, get_launch_resume_enabled, get_lite_mode_enabled, get_lite_mode_prompted, get_minimize_on_close,
     get_netbridge_feature_enabled, set_netbridge_feature_enabled,
     get_remind_update_enabled, get_resume_shards, get_window_ornaments_enabled, get_window_position, get_window_size,
     set_connect_code_use_ip, set_creation_wizard_size, set_hide_local_saves, set_lite_mode_enabled, set_lite_mode_prompted,
@@ -54,8 +54,6 @@ from dstools.shared.app_settings import (
 )
 from dstools.shared.resource_paths import bundled_resource_dir
 from dstools.shared.single_instance import activate_message_id, version_code
-
-LAUNCH_RESUME_DELAY = 10  # 打开软件后多少秒恢复上次的服务器，期间可在状态栏取消
 
 TAB_KEYS = ["local", "world", "mods", "server", "saves", "sakura", "netbridge"]
 # 客户端模式（只加入朋友的房间）只有这一页，页签栏和存档栏都隐藏；开服相关的页一个都不建
@@ -1079,12 +1077,13 @@ class MainWindow(QWidget):
         self._update_notice.setText(t("update.verifying", version=version))
 
     def start_launch_resume(self) -> None:
-        """普通打开软件时恢复上次关闭的服务器：有能恢复的存档就在状态栏倒计时，期间可点「取消」；
-        到点交给本地服务器页按无人值守方式拉起。没有能恢复的直接交给它记日志。"""
-        if not self.pages["local"].resumable_clusters(get_resume_shards()):
+        """普通打开软件时恢复上次关闭的服务器：有能恢复的存档就按设置的秒数在状态栏倒计时，期间可点「取消」；
+        到点交给本地服务器页按无人值守方式拉起。设为立即或没有能恢复的，直接交给它（后者只记日志）。"""
+        delay = get_launch_resume_delay()
+        if delay <= 0 or not self.pages["local"].resumable_clusters(get_resume_shards()):
             self.pages["local"].resume_after_launch()
             return
-        self._resume_left = LAUNCH_RESUME_DELAY
+        self._resume_left = delay
         self._show_launch_resume()
         self._resume_timer.start()
 

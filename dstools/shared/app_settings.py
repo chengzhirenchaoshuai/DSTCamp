@@ -97,6 +97,9 @@ _KEY_HANG_RESTART = "hang_restart_enabled"
 _KEY_KEEP_AWAKE = "keep_awake_while_serving"
 _KEY_AUTOSTART = "autostart_resume_enabled"
 _KEY_LAUNCH_RESUME = "launch_resume_enabled"  # 打开软件时恢复上次关闭的服务器
+_KEY_LAUNCH_RESUME_DELAY = "launch_resume_delay_seconds"
+LAUNCH_RESUME_DELAYS = (0, 5, 10, 30)  # 打开软件后等几秒再恢复（期间状态栏可取消）；0 为立即、不提醒
+LAUNCH_RESUME_DELAY_DEFAULT = 10
 _KEY_RESUME_SHARDS = "resume_shards"  # {存档路径: [世界名]}：开机恢复开服的范围
 _KEY_RESTART_RESUME = "restart_resume"  # {"at": 时间戳, "shards": {存档路径: [世界名]}}：程序重启前停掉、重启后拉回的世界
 RESTART_RESUME_MAX_AGE = 10 * 60        # 重启后多久内还拉回（更新失败、隔很久才手动打开时不再自作主张开服）
@@ -1485,6 +1488,18 @@ def get_launch_resume_enabled() -> bool:
 def set_launch_resume_enabled(enabled: bool) -> None:
     data = load_settings()
     data[_KEY_LAUNCH_RESUME] = bool(enabled)
+    save_settings(data)
+
+
+def get_launch_resume_delay() -> int:
+    """打开软件后等几秒再恢复上次的服务器，只取 LAUNCH_RESUME_DELAYS 里的档位。"""
+    value = load_settings().get(_KEY_LAUNCH_RESUME_DELAY)
+    return value if value in LAUNCH_RESUME_DELAYS and not isinstance(value, bool) else LAUNCH_RESUME_DELAY_DEFAULT
+
+
+def set_launch_resume_delay(seconds: int) -> None:
+    data = load_settings()
+    data[_KEY_LAUNCH_RESUME_DELAY] = seconds if seconds in LAUNCH_RESUME_DELAYS else LAUNCH_RESUME_DELAY_DEFAULT
     save_settings(data)
 
 

@@ -562,6 +562,11 @@ class SettingsWindow(dialogs.Dialog):
         self._value_refreshers.append(show_autostart_status)
         self._switch(layout, t("unattended.launch_resume_label"), t("unattended.launch_resume_hint"),
                      app_settings.get_launch_resume_enabled(), app_settings.set_launch_resume_enabled)
+        self._choice_buttons(layout, t("unattended.launch_resume_delay_label"),
+                             [(seconds, t("unattended.launch_resume_delay_now") if seconds == 0
+                               else t("unattended.launch_resume_delay_seconds", seconds=seconds))
+                              for seconds in app_settings.LAUNCH_RESUME_DELAYS],
+                             app_settings.get_launch_resume_delay, app_settings.set_launch_resume_delay)
         page.addWidget(card)
 
     def _fill_network(self, page: QVBoxLayout) -> None:
