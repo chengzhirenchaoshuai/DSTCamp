@@ -598,6 +598,9 @@ class SelfHostPanel(QWidget):
         self._frpc_hint_label.setStyleSheet(f"color: {theme.hex('ERROR')};")
         self._frpc_hint_label.setWordWrap(True)
         frpc_outer.addWidget(self._frpc_hint_label)
+        # 近 1 小时与节点断开重连的次数与原因（见 shared/tunnel_drops.py）
+        self._reconnect_label = frpc_watch.ReconnectLabel()
+        frpc_outer.addWidget(self._reconnect_label)
         self._frpc_status_label = QLabel(self._frpc_status_text(False))
         frpc_layout.addWidget(self._frpc_status_label)
         self._frpc_toggle_btn = QPushButton(t("sakura.frpc_start_btn"))
@@ -1243,6 +1246,8 @@ class SelfHostPanel(QWidget):
             exited = True
         if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.selfhost"):
             exited = True
+        elif self._reconnect_label.due():
+            self._refresh_reconnect_label()
         cluster = self._current_cluster
         if not cluster or not self._frpc_row.isVisible():
             return
@@ -1340,10 +1345,16 @@ class SelfHostPanel(QWidget):
         self._frpc_status_label.setStyleSheet(f"color: {color};")
         self._frpc_status_label.setToolTip(error or "")
         self._frpc_hint_label.setText(self._frpc_hint(cluster) if cluster and not self._scanning else "")
+        self._refresh_reconnect_label()
         self._frpc_toggle_btn.setText(t("sakura.frpc_download_btn") if self._frpc_shown_download_failed
                                       else t("selfhost.frpc_blocked_btn") if self._frpc_shown_blocked
                                       else t("sakura.frpc_stop_btn") if running else t("sakura.frpc_start_btn"))
         self._sync_button_tiers()
+
+    def _refresh_reconnect_label(self) -> None:
+        # 一个存档一个 frpc，重连影响整个存档
+        cluster = self._current_cluster
+        self._reconnect_label.refresh(self.ctx, [(cluster.path, "", "")] if cluster else [])
 
     def _sync_button_tiers(self) -> None:
         """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），

@@ -11,6 +11,12 @@
   所以要在登录成功过之后再出现才算重连。
 断网期间会反复打印重试，连上之前只算一次。
 
+原因只按 frpc 自己的输出分（重连通常一秒内就好，事后再探测网络已经晚了）：
+- 重连前报「aborted by the software in your host machine」（Windows 的 WSAECONNABORTED，12-19 日志实见）：
+  连接是被本机这边中止的，常见于杀毒软件、代理/TUN 软件或网卡切换；
+- 重连时连节点报 DNS 超时（同 frpc_diagnosis 的 dns_timeout）：本机 DNS 不稳；
+- 其余：连接是被节点或中间线路断开的（包括房主自己的宽带），单凭一台电脑分不出是哪一段。
+
 专服读到的行和 frpc 读到的行都按读到的时刻对时，前后 ``MATCH_WINDOW`` 秒内的掉线算作这次重连造成的。
 """
 
@@ -23,6 +29,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Iterable
 
+from dstools.shared import frpc_diagnosis
 from dstools.shared.frpc_diagnosis import strip_ansi
 
 MATCH_WINDOW = 15.0  # 秒；专服输出在窗口最小化时轮询变慢，留足余量
@@ -32,6 +39,13 @@ _RECONNECT_MARKERS = ("正在重试连接节点", "try to connect to server")
 _CONNECTED_MARKERS = ("连接节点成功", "login to server success")
 # 经本机 frpc 转发进来的玩家，专服看到的对端都是 127.0.0.1；Steam P2P 进来的是伪地址（端口恒为 1）
 _LOST_RE = re.compile(r"Connection lost to 127\.0\.0\.1\|\d+")
+_LOCAL_ABORT = "aborted by the software in your host machine"
+_LOOKBACK_LINES = 5  # 重连行之前看几行找本机中止的报错
+
+CAUSE_REMOTE = "remote"
+CAUSE_LOCAL_ABORT = "local_abort"
+CAUSE_LOCAL_DNS = "local_dns"
+ADVICE_MIN_COUNT = 2  # 近 1 小时重连达到这么多次才给建议，偶尔一次不引导换节点
 
 
 @dataclass
@@ -42,6 +56,7 @@ class Reconnect:
     wall: float  # time.time()，显示用
     mono: float  # time.monotonic()，对时用
     proc: object  # 重连的 frpc 进程，用来往它的日志里记一笔
+    cause: str = CAUSE_REMOTE
     dropped: int = 0
 
 
@@ -50,6 +65,8 @@ class TunnelDropWatch:
 
     def __init__(self) -> None:
         self._connected: "weakref.WeakKeyDictionary[object, bool]" = weakref.WeakKeyDictionary()
+        self._recent_lines: "weakref.WeakKeyDictionary[object, deque]" = weakref.WeakKeyDictionary()
+        self._reconnecting: "weakref.WeakKeyDictionary[object, Reconnect]" = weakref.WeakKeyDictionary()
         self._pending: list[Reconnect] = []  # 还在等窗口结束、看有没有人掉线的重连
         self._lost: dict[tuple[str, str], deque] = {}  # (存档, 世界) → 最近掉线时刻（monotonic）
         self._history: dict[tuple[str, str], deque] = {}  # (存档, 世界) → 已结算的重连
@@ -58,16 +75,27 @@ class TunnelDropWatch:
                   now: float | None = None) -> int:
         """喂入一个 frpc 进程新读到的输出；返回其中认出的重连次数。"""
         found = 0
+        recent = self._recent_lines.setdefault(proc, deque(maxlen=_LOOKBACK_LINES))
         for raw in lines:
             line = strip_ansi(raw)
             if any(marker in line for marker in _CONNECTED_MARKERS):
                 self._connected[proc] = True
+                self._reconnecting.pop(proc, None)
             elif self._connected.get(proc) and any(marker in line for marker in _RECONNECT_MARKERS):
                 self._connected[proc] = False
                 mono = time.monotonic() if now is None else now
-                self._pending.append(Reconnect(tunnel, str(cluster_path), shard,
-                                               time.time() - (time.monotonic() - mono), mono, proc))
+                cause = CAUSE_LOCAL_ABORT if any(_LOCAL_ABORT in old for old in recent) else CAUSE_REMOTE
+                item = Reconnect(tunnel, str(cluster_path), shard,
+                                 time.time() - (time.monotonic() - mono), mono, proc, cause)
+                self._pending.append(item)
+                self._reconnecting[proc] = item
+                recent.clear()  # 这些报错已归给这次重连，不能再算到下一次头上
                 found += 1
+            elif (item := self._reconnecting.get(proc)) is not None and item.cause == CAUSE_REMOTE:
+                problem = frpc_diagnosis.diagnose([line])
+                if problem is not None and problem.kind == "dns_timeout":
+                    item.cause = CAUSE_LOCAL_DNS
+            recent.append(line)
         return found
 
     def feed_server(self, cluster_path, shard: str, lines: Iterable[str], now: float | None = None) -> None:
@@ -113,3 +141,23 @@ class TunnelDropWatch:
         for history in self._history.values():
             while history and now - history[0].mono > HISTORY_SECONDS:
                 history.popleft()
+
+
+def reconnect_summary(items: list[Reconnect], label: str = "") -> tuple[str, bool]:
+    """状态行的重连统计。返回 (文字, 是否需要提醒)：近 1 小时重连达到 ``ADVICE_MIN_COUNT`` 次时
+    按多数原因附上建议并提醒；没有重连返回空文字。``label`` 是世界名，一个存档一个 frpc 时为空。"""
+    from dstools.i18n import t
+
+    if not items:
+        return "", False
+    latest = time.strftime("%H:%M", time.localtime(items[-1].wall))
+    text = t("tunnel_drop.summary", prefix=t("tunnel_drop.summary_prefix", shard=label) if label else "",
+             count=len(items), time=latest)
+    if dropped := sum(1 for item in items if item.dropped):
+        text += t("tunnel_drop.summary_dropped", count=dropped)
+    text += t("tunnel_drop.summary_end")
+    if len(items) < ADVICE_MIN_COUNT:
+        return text, False
+    causes = [item.cause for item in items]
+    cause = max((CAUSE_REMOTE, CAUSE_LOCAL_ABORT, CAUSE_LOCAL_DNS), key=causes.count)
+    return text + t(f"tunnel_drop.cause_{cause}"), True

@@ -221,6 +221,9 @@ class LoliaPanel(QWidget):
         shards_layout.addSpacing(4)
         shards_layout.addLayout(action_row)
         shards_layout.addWidget(self._frpc_row)
+        # 近 1 小时与节点断开重连的次数与原因（见 shared/tunnel_drops.py）
+        self._reconnect_label = frpc_watch.ReconnectLabel()
+        shards_layout.addWidget(self._reconnect_label)
         self._frpc_row.setVisible(False)
         self._frpc_shown_running = False
         self._frpc_shown_blocked = False  # 状态行正显示"被安全软件拦截"，按钮此时是"处理拦截"
@@ -641,6 +644,8 @@ class LoliaPanel(QWidget):
             exited = True
         if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.lolia"):
             exited = True
+        elif self._reconnect_label.due():
+            self._refresh_reconnect_label()
         # 进程退出时读输出的线程可能还没交出最后几行，之后几次刷新里继续找原因
         for key, (proc, base_error) in list(self._reason_pending.items()):
             tail = self._frpc_logs.get(str(proc.cluster_path)) or ()
@@ -754,6 +759,12 @@ class LoliaPanel(QWidget):
                                       else t("selfhost.frpc_blocked_btn") if self._frpc_shown_blocked
                                       else t("sakura.frpc_stop_btn") if running else t("sakura.frpc_start_btn"))
         self._sync_button_tiers()
+        self._refresh_reconnect_label()
+
+    def _refresh_reconnect_label(self) -> None:
+        cluster = self._current_cluster
+        entries = [(cluster.path, s.name, s.name) for s in self._mapped_shards(cluster)] if cluster else []
+        self._reconnect_label.refresh(self.ctx, entries)
 
     def _sync_button_tiers(self) -> None:
         """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），

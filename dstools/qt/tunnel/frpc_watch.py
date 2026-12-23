@@ -6,7 +6,41 @@ import time
 from pathlib import Path
 
 from dstools.i18n import t
+from dstools.qt.theme import theme
+from dstools.qt.widgets import AutoHideLabel
 from dstools.shared.frpc_restart import where_text
+from dstools.shared.tunnel_drops import reconnect_summary
+
+_RECONNECT_REFRESH_SECONDS = 60  # 「近 1 小时」会随时间过期，没有新重连时也隔这么久重算一次
+
+
+class ReconnectLabel(AutoHideLabel):
+    """frpc 状态行下面的重连统计：没有重连时隐藏；近 1 小时重连多到要给建议时用警告色。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setWordWrap(True)
+        self._warn: bool | None = None
+        self._refreshed_at = 0.0
+
+    def refresh(self, ctx, entries) -> None:
+        """``entries`` 为 (存档路径, 世界名, 显示用世界名)；一个存档一个 frpc 时世界名为空。"""
+        texts, warn = [], False
+        for path, shard, label in entries:
+            text, need = reconnect_summary(ctx.tunnel_drops.recent(path, shard), label)
+            if text:
+                texts.append(text)
+                warn |= need
+        self._refreshed_at = time.monotonic()
+        if warn != self._warn:  # setStyleSheet 较重，颜色变了才设
+            self._warn = warn
+            self.setStyleSheet(f"color: {theme.hex('WARNING' if warn else 'TEXT_MUTED')};")
+        text = "\n".join(texts)
+        if text != self.text():
+            self.setText(text)
+
+    def due(self) -> bool:
+        return time.monotonic() - self._refreshed_at >= _RECONNECT_REFRESH_SECONDS
 
 
 def settle_drops(widget, ctx, tunnel: str) -> bool:

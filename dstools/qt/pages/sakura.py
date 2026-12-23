@@ -397,6 +397,9 @@ class _SakuraMappingPanel(QWidget):
         self._frpc_hint_label.setStyleSheet(f"color: {theme.hex('ERROR')};")
         self._frpc_hint_label.setWordWrap(True)
         frpc_outer.addWidget(self._frpc_hint_label)
+        # 近 1 小时与节点断开重连的次数与原因（见 shared/tunnel_drops.py）
+        self._reconnect_label = frpc_watch.ReconnectLabel()
+        frpc_outer.addWidget(self._reconnect_label)
         self._frpc_status_label = QLabel(t("sakura.frpc_status_stopped"))
         frpc_layout.addWidget(self._frpc_status_label)
         self._frpc_toggle_btn = QPushButton(t("sakura.frpc_start_btn"))
@@ -873,6 +876,7 @@ class _SakuraMappingPanel(QWidget):
         self._frpc_status_label.setStyleSheet(f"color: {color};")
         self._frpc_status_label.setToolTip(self._frpc_failed_error(cluster) or "" if cluster else "")
         self._frpc_hint_label.setText(self._frpc_hints(cluster) if cluster else "")
+        self._refresh_reconnect_label()
         if not_downloaded:
             button_text = t("sakura.frpc_download_btn")
         elif self._frpc_health is not None and not self._frpc_health.ready:
@@ -881,6 +885,11 @@ class _SakuraMappingPanel(QWidget):
             button_text = t("sakura.frpc_stop_btn" if running else "sakura.frpc_start_btn")
         self._frpc_toggle_btn.setText(button_text)
         self._sync_button_tiers()
+
+    def _refresh_reconnect_label(self) -> None:
+        cluster = self._current_cluster
+        entries = [(cluster.path, s.name, s.name) for s in self._mapped_shards(cluster)] if cluster else []
+        self._reconnect_label.refresh(self.ctx, entries)
 
     def _sync_button_tiers(self) -> None:
         """每块只留一个实心主按钮：没开映射时是「开启映射」；开了映射后「关闭映射」退为次要（悬停变红），
@@ -961,6 +970,8 @@ class _SakuraMappingPanel(QWidget):
             exited = True
         if frpc_watch.settle_drops(self, self.ctx, "frpc_restart.sakura"):
             exited = True
+        elif self._reconnect_label.due():
+            self._refresh_reconnect_label()
         cluster = self._current_cluster
         if cluster and self._frpc_row.isVisible() and (
                 exited or self.frpc_all_running(cluster) != self._frpc_shown_running):

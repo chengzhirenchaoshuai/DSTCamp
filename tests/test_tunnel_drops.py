@@ -1,6 +1,8 @@
 """frpc 重连与经穿透的玩家掉线对时：12-22 日志包里「隔段时间全部退出」就是节点重连造成的。"""
 
-from dstools.shared.tunnel_drops import MATCH_WINDOW, TunnelDropWatch
+from dstools.i18n import t
+from dstools.shared.tunnel_drops import (
+    CAUSE_LOCAL_ABORT, CAUSE_LOCAL_DNS, CAUSE_REMOTE, MATCH_WINDOW, TunnelDropWatch, reconnect_summary)
 from _harness import run  # noqa: E402
 
 # 樱花 frpc 输出，取自 12-22 日志包（隧道名、运行 ID 原样）
@@ -56,6 +58,33 @@ def test_frp_reconnect_counted_once_and_not_at_startup() -> None:
     assert item.dropped == 1
     # 新进程从头认：首次登录不算
     assert watch.feed_frpc(_Proc(), "frpc_restart.selfhost", "C:/c", "", [_FRP_TRY, _FRP_OK], now=60) == 0
+
+
+def test_reconnect_cause_and_summary() -> None:
+    watch = TunnelDropWatch()
+    sakura, frp = _Proc(), _Proc()
+    watch.feed_frpc(sakura, "frpc_restart.sakura", "C:/c", "Master", _SAKURA_START, now=0)
+    # 12-19 21:49:01 日志包原文（地址已隐去）：重连前报本机中止
+    watch.feed_frpc(sakura, "frpc_restart.sakura", "C:/c", "Master", [
+        "[W] [68/3531672/3a39] [9gv**xyd.dc_37cf8a43284f] UDP 数据连接断开: read tcp x.x.x.x:57541->x.x.x.x:8088: "
+        "wsarecv: An established connection was aborted by the software in your host machine.",
+    ] + _SAKURA_RECONNECT, now=10)
+    watch.feed_frpc(sakura, "frpc_restart.sakura", "C:/c", "Master", _SAKURA_RECONNECT, now=20)
+    # 原版 frp 重连时本机 DNS 没响应
+    watch.feed_frpc(frp, "frpc_restart.selfhost", "C:/d", "", [_FRP_TRY, _FRP_OK], now=0)
+    watch.feed_frpc(frp, "frpc_restart.selfhost", "C:/d", "", [
+        _FRP_TRY, "2026-12-22 20:51:02.000 [W] [client/service.go:381] connect to server error: "
+                  "dial tcp: lookup frp.example.com: i/o timeout", _FRP_TRY, _FRP_OK], now=10)
+    causes = [item.cause for item in watch.pop_settled("frpc_restart.sakura", now=100)]
+    assert causes == [CAUSE_LOCAL_ABORT, CAUSE_REMOTE]
+    [dns] = watch.pop_settled("frpc_restart.selfhost", now=100)
+    assert dns.cause == CAUSE_LOCAL_DNS
+    # 只有一次不给建议；两次以上按多数原因给（平局按节点/线路）
+    one = reconnect_summary([dns])
+    assert one[0] and not one[1] and t("tunnel_drop.cause_local_dns") not in one[0]
+    text, warn = reconnect_summary(watch.recent("C:/c", "Master", now=100), "Master")
+    assert warn and text.startswith("Master") and text.endswith(t("tunnel_drop.cause_remote"))
+    assert reconnect_summary([]) == ("", False)
 
 
 if __name__ == "__main__":
