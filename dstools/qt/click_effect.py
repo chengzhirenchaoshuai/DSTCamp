@@ -1,11 +1,13 @@
 """全局点击特效：在软件里任意位置按下鼠标左键，点击处播放一段短动画。样式在「设置 → 外观」选一种：
 
-- ring 光圈：一圈强调色光圈扩散淡出；
-- sparks 火花：向四周迸出几道火星，边飞边减速、变短淡出；
-- ripples 涟漪：中心落一个小水滴点，再先后荡开三圈越来越细、越来越淡的细圈；
-- pixels 像素：散开几个直角小方块，略往下落并淡出；一浅一深两种颜色各约一半，默认取主题的强调色和主题色，
-  可在设置里自选或套用现成配色（PIXEL_PRESETS）；
-- stars 星星：冒出几颗小星星，边旋转边向上飘、淡出。
+- ring 光圈：浅色填充、深色描边的一圈光圈扩散淡出；
+- sparks 火花：向四周迸出几道浅深相间的火星，边飞边减速、变短淡出；
+- ripples 涟漪：中心落一个深色小水滴点，再先后荡开三圈越来越细、越来越淡的细圈（第一圈深色，后两圈浅色）；
+- pixels 像素：散开几个直角小方块，浅色、深色各约一半，略往下落并淡出；
+- stars 星星：先后冒出几颗浅深相间的小星星，边旋转边向上飘、淡出。
+
+每种特效都用一浅一深两种颜色，分别保存：默认跟随主题（强调色与主题色按明暗排好），
+可在设置里自选或套用现成配色（COLOR_PRESETS）。
 
 只在选了特效时给整个程序装一个事件过滤器（只看鼠标左键按下）。每次点击在被点控件所在窗口的最上层
 临时建一个不接收鼠标的小控件来画，动画结束即删除，平时没有额外开销。轻量模式（不播动画）下不显示。
@@ -30,17 +32,19 @@ from dstools.shared import app_settings
 NO_CLICK_EFFECT_PROP = "dstNoClickEffect"
 
 _HALF_SIZE = 56  # 特效画布半边长（逻辑像素），各样式的扩散范围都在这以内
-# 像素特效的现成配色 (浅色, 深色)。牛油果：果肉外圈靠近外皮的青绿 + 外皮的森绿（用户提议的配色）
-PIXEL_PRESETS = {"avocado": ("#9CC94A", "#2F5D1E")}
+# 现成配色 (浅色, 深色)，各特效通用。牛油果：果肉外圈靠近外皮的青绿 + 外皮的森绿（用户提议的配色）
+COLOR_PRESETS = {"avocado": ("#9CC94A", "#2F5D1E")}
 
 
-def pixel_colors() -> tuple[str, str]:
-    """像素特效当前的 (浅色, 深色)：用户自选的，或跟随主题（强调色与主题色按明暗排好）。"""
-    custom = app_settings.get_click_pixel_colors()
+def effect_colors(kind: str) -> tuple[str, str]:
+    """该特效当前的 (浅色, 深色)：用户自选的，或跟随主题（强调色与主题色按明暗排好）。"""
+    custom = app_settings.get_click_effect_colors(kind)
     if custom is not None:
         return custom
     pair = sorted((theme.hex("ACCENT"), theme.hex("PRIMARY")), key=lambda c: QColor(c).lightnessF(), reverse=True)
     return pair[0], pair[1]
+
+
 _DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 1100, "pixels": 750, "stars": 1100}
 
 
@@ -87,8 +91,7 @@ class _Effect(QWidget):
         size = 2 * _HALF_SIZE
         self.setGeometry(center.x() - _HALF_SIZE, center.y() - _HALF_SIZE, size, size)
         self._kind = kind
-        self._accent = theme.color("ACCENT")
-        self._pixel_colors = tuple(QColor(c) for c in pixel_colors()) if kind == "pixels" else ()
+        self._light, self._dark = (QColor(c) for c in effect_colors(kind))
         self._t = 0.0
         self._particles = self._make_particles(kind)
         self._anim = QVariantAnimation(self)
@@ -104,19 +107,21 @@ class _Effect(QWidget):
     @staticmethod
     def _make_particles(kind: str) -> list[tuple]:
         if kind == "sparks":
-            # (方向角, 飞行距离)
-            return [(i * 2 * math.pi / 8 + random.uniform(-0.25, 0.25), random.uniform(30, 44)) for i in range(8)]
+            # (方向角, 飞行距离, 是否用深色)；浅深相间
+            return [(i * 2 * math.pi / 8 + random.uniform(-0.25, 0.25), random.uniform(30, 44), i % 2 == 1)
+                    for i in range(8)]
         if kind == "pixels":
-            # (方向角, 飞行距离, 边长, 是否用主题色)
             # (方向角, 飞行距离, 边长, 是否用深色)；浅色、深色大致各半，打乱顺序免得方向上成片同色
             dark = random.sample([i % 2 == 1 for i in range(9)], 9)
             return [(random.uniform(0, 2 * math.pi), random.uniform(16, 34), random.choice((4, 5, 6)), dark[i])
                     for i in range(9)]
         if kind == "stars":
-            # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟)；横向分左中右三个位置打乱，免得挤成一团
-            slots = random.sample((-18, 0, 18), 3)
-            return [(slot + random.uniform(-3, 3), random.uniform(28, 42), random.uniform(6, 9),
-                     random.choice((-1, 1)), i * 0.12) for i, slot in enumerate(slots)]
+            # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟, 是否用深色)；
+            # 横向分五个位置打乱，免得挤成一团；中间的飞得高、两边的低一些，散成扇形
+            slots = random.sample((-26, -13, 0, 13, 26), 5)
+            return [(slot + random.uniform(-3, 3), 42 - abs(slot) * 0.5 + random.uniform(-4, 4),
+                     random.uniform(5.5, 8.5), random.choice((-1, 1)), i * 0.08, i % 2 == 1)
+                    for i, slot in enumerate(slots)]
         return []
 
     def _step(self, value) -> None:
@@ -132,8 +137,8 @@ class _Effect(QWidget):
     def _paint_ring(self, painter: QPainter, center: QPointF, t: float) -> None:
         p = _ease_out(t)
         radius = max(1.0, 36 * p)
-        painter.setPen(QPen(_with_alpha(self._accent, 1.0 - p), 2.5))
-        painter.setBrush(_with_alpha(self._accent, 0.45 * (1.0 - p)))
+        painter.setPen(QPen(_with_alpha(self._dark, 1.0 - p), 2.5))
+        painter.setBrush(_with_alpha(self._light, 0.45 * (1.0 - p)))
         painter.drawEllipse(center, radius, radius)
 
     def _paint_ripples(self, painter: QPainter, center: QPointF, t: float) -> None:
@@ -141,7 +146,7 @@ class _Effect(QWidget):
         if t < 0.25:
             drop = 1.0 - t / 0.25
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(_with_alpha(self._accent, 0.8 * drop))
+            painter.setBrush(_with_alpha(self._dark, 0.8 * drop))
             painter.drawEllipse(center, 3.5 * drop + 1, 3.5 * drop + 1)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         life = 0.64  # 每圈占整段时长的比例
@@ -150,7 +155,8 @@ class _Effect(QWidget):
             if not 0.0 < local < 1.0:
                 continue
             p = 1.0 - (1.0 - local) ** 2  # 比光圈的缓动更匀，像水面慢慢荡开
-            painter.setPen(QPen(_with_alpha(self._accent, strength * (1.0 - local) ** 1.5), 2.5 - 1.7 * p))
+            color = self._dark if index == 0 else self._light
+            painter.setPen(QPen(_with_alpha(color, strength * (1.0 - local) ** 1.5), 2.5 - 1.7 * p))
             radius = 4 + 42 * p
             painter.drawEllipse(center, radius, radius)
 
@@ -160,12 +166,12 @@ class _Effect(QWidget):
         if t < 0.3:
             flash = 1.0 - t / 0.3
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(_with_alpha(self._accent, 0.6 * flash))
+            painter.setBrush(_with_alpha(self._light, 0.6 * flash))
             painter.drawEllipse(center, 5 + 4 * t, 5 + 4 * t)
-        pen = QPen(_with_alpha(self._accent, 1.0 - t), 2.5)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        for angle, distance in self._particles:
+        for angle, distance, use_dark in self._particles:
+            pen = QPen(_with_alpha(self._dark if use_dark else self._light, 1.0 - t), 2.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
             head = distance * p
             tail = max(0.0, head - 10 * (1.0 - t))  # 火星拖尾随减速变短
             dx, dy = math.cos(angle), math.sin(angle)
@@ -175,9 +181,8 @@ class _Effect(QWidget):
     def _paint_pixels(self, painter: QPainter, center: QPointF, t: float) -> None:
         p = _ease_out(t)
         painter.setPen(Qt.PenStyle.NoPen)
-        light, dark = self._pixel_colors
         for angle, distance, size, use_dark in self._particles:
-            color = dark if use_dark else light
+            color = self._dark if use_dark else self._light
             painter.setBrush(_with_alpha(color, 1.0 - t * t))
             x = center.x() + math.cos(angle) * distance * p
             y = center.y() + math.sin(angle) * distance * p + 14 * t * t  # 略往下落
@@ -187,7 +192,7 @@ class _Effect(QWidget):
     def _paint_stars(self, painter: QPainter, center: QPointF, t: float) -> None:
         # 全程连续变化，不突变：渐显并由小变大，上升两头平缓，匀速旋转，后半段柔和淡出
         painter.setPen(Qt.PenStyle.NoPen)
-        for offset_x, rise, size, spin, delay in self._particles:
+        for offset_x, rise, size, spin, delay, use_dark in self._particles:
             local = (t - delay) / (1.0 - delay)
             if not 0.0 < local < 1.0:
                 continue
@@ -196,7 +201,7 @@ class _Effect(QWidget):
             alpha = min(1.0, local / 0.12) * (1.0 - _smoothstep(0.45, 1.0, local))
             # 横向先快后慢，尽早散开；上升两头平缓
             star_center = QPointF(center.x() + offset_x * _ease_out(local), center.y() - rise * p)
-            painter.setBrush(_with_alpha(self._accent, alpha))
+            painter.setBrush(_with_alpha(self._dark if use_dark else self._light, alpha))
             painter.drawPath(_star_path(star_center, size * (0.3 + 0.7 * grow), spin * 0.8 * math.pi * local))
 
 

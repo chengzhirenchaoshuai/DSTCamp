@@ -44,7 +44,7 @@ CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：�
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_BUTTON_TIERS = "button_tiers_enabled"
 _KEY_CLICK_EFFECT = "click_effect"
-_KEY_CLICK_PIXEL_COLORS = "click_pixel_colors"  # 像素点击特效的 [浅色, 深色]，没有=跟随主题
+_KEY_CLICK_EFFECT_COLORS = "click_effect_colors"  # {特效: [浅色, 深色]}，没有该特效=跟随主题
 CLICK_EFFECTS = ("off", "ring", "sparks", "ripples", "pixels", "stars")  # 点击特效：关闭 + 各种样式，设置里的顺序
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
@@ -748,23 +748,32 @@ def _is_hex_color(value) -> bool:
             and all(c in "0123456789abcdefABCDEF" for c in value[1:]))
 
 
-def get_click_pixel_colors() -> tuple[str, str] | None:
-    """像素点击特效自选的 (浅色, 深色)，形如 #RRGGBB；没设过或格式不对返回 None（跟随主题）。"""
-    value = load_settings().get(_KEY_CLICK_PIXEL_COLORS)
+def get_click_effect_colors(effect: str) -> tuple[str, str] | None:
+    """某个点击特效自选的 (浅色, 深色)，形如 #RRGGBB；没设过或格式不对返回 None（跟随主题）。"""
+    table = load_settings().get(_KEY_CLICK_EFFECT_COLORS)
+    value = table.get(effect) if isinstance(table, dict) else None
     if isinstance(value, list) and len(value) == 2 and all(_is_hex_color(c) for c in value):
         return value[0], value[1]
     return None
 
 
-def set_click_pixel_colors(colors: tuple[str, str] | None) -> None:
-    """保存像素点击特效的 (浅色, 深色)；None 表示跟随主题（删掉该键）。"""
-    data = load_settings()
-    if colors is None:
-        data.pop(_KEY_CLICK_PIXEL_COLORS, None)
-    elif len(colors) == 2 and all(_is_hex_color(c) for c in colors):
-        data[_KEY_CLICK_PIXEL_COLORS] = [colors[0], colors[1]]
-    else:
+def set_click_effect_colors(effect: str, colors: tuple[str, str] | None) -> None:
+    """保存某个点击特效的 (浅色, 深色)；None 表示该特效跟随主题。各特效分开保存。"""
+    if effect not in CLICK_EFFECTS or effect == "off":
         return
+    if colors is not None and not (len(colors) == 2 and all(_is_hex_color(c) for c in colors)):
+        return
+    data = load_settings()
+    table = data.get(_KEY_CLICK_EFFECT_COLORS)
+    table = dict(table) if isinstance(table, dict) else {}
+    if colors is None:
+        table.pop(effect, None)
+    else:
+        table[effect] = [colors[0], colors[1]]
+    if table:
+        data[_KEY_CLICK_EFFECT_COLORS] = table
+    else:
+        data.pop(_KEY_CLICK_EFFECT_COLORS, None)
     save_settings(data)
 
 
