@@ -44,6 +44,7 @@ CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：�
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_BUTTON_TIERS = "button_tiers_enabled"
 _KEY_CLICK_EFFECT = "click_effect"
+_KEY_CLICK_PIXEL_COLORS = "click_pixel_colors"  # 像素点击特效的 [浅色, 深色]，没有=跟随主题
 CLICK_EFFECTS = ("off", "ring", "sparks", "ripples", "pixels", "stars")  # 点击特效：关闭 + 各种样式，设置里的顺序
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
@@ -739,6 +740,31 @@ def set_click_effect(value: str) -> None:
         return
     data = load_settings()
     data[_KEY_CLICK_EFFECT] = value
+    save_settings(data)
+
+
+def _is_hex_color(value) -> bool:
+    return (isinstance(value, str) and len(value) == 7 and value[0] == "#"
+            and all(c in "0123456789abcdefABCDEF" for c in value[1:]))
+
+
+def get_click_pixel_colors() -> tuple[str, str] | None:
+    """像素点击特效自选的 (浅色, 深色)，形如 #RRGGBB；没设过或格式不对返回 None（跟随主题）。"""
+    value = load_settings().get(_KEY_CLICK_PIXEL_COLORS)
+    if isinstance(value, list) and len(value) == 2 and all(_is_hex_color(c) for c in value):
+        return value[0], value[1]
+    return None
+
+
+def set_click_pixel_colors(colors: tuple[str, str] | None) -> None:
+    """保存像素点击特效的 (浅色, 深色)；None 表示跟随主题（删掉该键）。"""
+    data = load_settings()
+    if colors is None:
+        data.pop(_KEY_CLICK_PIXEL_COLORS, None)
+    elif len(colors) == 2 and all(_is_hex_color(c) for c in colors):
+        data[_KEY_CLICK_PIXEL_COLORS] = [colors[0], colors[1]]
+    else:
+        return
     save_settings(data)
 
 

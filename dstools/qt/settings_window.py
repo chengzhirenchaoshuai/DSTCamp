@@ -9,9 +9,9 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
@@ -20,7 +20,7 @@ from dstools.qt import click_effect, dialogs
 from dstools.features.local_service.autostart import startup_problem
 from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
-from dstools.qt.widgets import ToggleSwitch, section_card
+from dstools.qt.widgets import ColorSwatch, ToggleSwitch, section_card
 from dstools.shared import app_settings
 from dstools.shared.custom_background import get_custom_bg_path, preview_bg_path, set_custom_bg_image
 from dstools.shared.discovery import auto_klei_root
@@ -307,12 +307,80 @@ class SettingsWindow(dialogs.Dialog):
         self._switch(layout, t("settings.button_tiers_label"), t("settings.button_tiers_hint"),
                      theme.button_tiers, theme.set_button_tiers)
         # 点选项按钮本身就会以新选的特效响应，等于当场预览
+        pixel_box = QWidget()
+
+        def pick_effect(kind: str) -> None:
+            click_effect.set_effect(kind)
+            pixel_box.setVisible(kind == "pixels")
+            self._on_theme_changed()  # 像素颜色一行显隐后重算宽度
+
         self._choice_buttons(layout, t("settings.click_effect_label"),
                              [(key, t(f"settings.click_effect_{key}")) for key in app_settings.CLICK_EFFECTS],
-                             app_settings.get_click_effect, click_effect.set_effect)
+                             app_settings.get_click_effect, pick_effect)
         self._hint(layout, t("settings.click_effect_hint"))
+        self._fill_pixel_colors(pixel_box)
+        layout.addWidget(pixel_box)  # 先挂上父控件再设显隐，无父控件时设可见会闪出独立窗口
+        pixel_box.setVisible(app_settings.get_click_effect() == "pixels")
         page.addWidget(card)
         self._fill_font(page)
+
+    def _fill_pixel_colors(self, box: QWidget) -> None:
+        """像素点击特效的颜色：浅色、深色两个色块（点开 Qt 取色窗口自选），加「跟随主题 / 牛油果」现成配色。
+        只在点击特效选了像素时显示；改完在鼠标处按新颜色重播一次，当场预览。"""
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.text_label(t("settings.click_pixel_colors_label"), size_key="FONT_SIZE_BASE", wrap=False))
+        row.addSpacing(6)
+        swatches: list[ColorSwatch] = []
+        sync_presets = None
+
+        def refresh() -> None:
+            for swatch in swatches:
+                swatch.update()
+            if sync_presets is not None:
+                sync_presets()
+
+        def pick(index: int) -> None:
+            colors = list(click_effect.pixel_colors())
+            chosen = QColorDialog.getColor(QColor(colors[index]), self, t("settings.click_pixel_pick_title"))
+            if not chosen.isValid():
+                return
+            colors[index] = chosen.name()
+            app_settings.set_click_pixel_colors((colors[0], colors[1]))
+            refresh()
+
+        for index, key in enumerate(("light", "dark")):
+            swatch = ColorSwatch(lambda i=index: click_effect.pixel_colors()[i], t("settings.click_pixel_pick_tip"))
+            swatch.clicked.connect(lambda _checked=False, i=index: pick(i))
+            swatches.append(swatch)
+            row.addWidget(swatch)
+            row.addWidget(self.text_label(t(f"settings.click_pixel_{key}"), size_key="FONT_SIZE_SM", wrap=False))
+            row.addSpacing(8)
+        row.addStretch()
+        layout.addLayout(row)
+
+        def current_preset() -> str:
+            custom = app_settings.get_click_pixel_colors()
+            if custom is None:
+                return "theme"
+            for name, colors in click_effect.PIXEL_PRESETS.items():
+                if tuple(c.lower() for c in custom) == tuple(c.lower() for c in colors):
+                    return name
+            return "custom"  # 自选的颜色：两个配色按钮都不选中
+
+        def pick_preset(name: str) -> None:
+            app_settings.set_click_pixel_colors(click_effect.PIXEL_PRESETS.get(name))
+            for swatch in swatches:
+                swatch.update()
+            click_effect.replay_last()
+
+        sync_presets = self._choice_buttons(
+            layout, None, [(name, t(f"settings.click_pixel_preset_{name}")) for name in ("theme", *click_effect.PIXEL_PRESETS)],
+            current_preset, pick_preset)
+        self._hint(layout, t("settings.click_pixel_hint"))
 
     def _fill_scheme(self, page: QVBoxLayout, dark: bool) -> None:
         """浅色或深色模式一张卡片：颜色主题 + 背景图。改不在用的那个模式只保存，切到该模式时生效。"""

@@ -1279,6 +1279,8 @@ _FIXED_COLOR_ALLOWLIST = {
     ("server/local_console.py", "#000000"): "搜索高亮上的黑字",
     ("text_halo.py", "QColor(0"): "背景图下翻转成浅色字时垫的黑色柔影",
     ("text_halo.py", "QColor(255"): "背景图下翻转成深色字时垫的白色柔光",
+    ("click_effect.py", "#9CC94A"): "像素点击特效「牛油果」配色的果肉青绿（用户提议的固定配色，不随主题）",
+    ("click_effect.py", "#2F5D1E"): "像素点击特效「牛油果」配色的外皮森绿",
 }
 
 

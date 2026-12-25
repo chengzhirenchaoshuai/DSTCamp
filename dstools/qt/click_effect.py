@@ -3,7 +3,8 @@
 - ring 光圈：一圈强调色光圈扩散淡出；
 - sparks 火花：向四周迸出几道火星，边飞边减速、变短淡出；
 - ripples 涟漪：中心落一个小水滴点，再先后荡开三圈越来越细、越来越淡的细圈；
-- pixels 像素：散开几个直角小方块，略往下落并淡出；
+- pixels 像素：散开几个直角小方块，略往下落并淡出；一浅一深两种颜色各约一半，默认取主题的强调色和主题色，
+  可在设置里自选或套用现成配色（PIXEL_PRESETS）；
 - stars 星星：冒出几颗小星星，边旋转边向上飘、淡出。
 
 只在选了特效时给整个程序装一个事件过滤器（只看鼠标左键按下）。每次点击在被点控件所在窗口的最上层
@@ -29,6 +30,17 @@ from dstools.shared import app_settings
 NO_CLICK_EFFECT_PROP = "dstNoClickEffect"
 
 _HALF_SIZE = 56  # 特效画布半边长（逻辑像素），各样式的扩散范围都在这以内
+# 像素特效的现成配色 (浅色, 深色)。牛油果：果肉外圈靠近外皮的青绿 + 外皮的森绿（用户提议的配色）
+PIXEL_PRESETS = {"avocado": ("#9CC94A", "#2F5D1E")}
+
+
+def pixel_colors() -> tuple[str, str]:
+    """像素特效当前的 (浅色, 深色)：用户自选的，或跟随主题（强调色与主题色按明暗排好）。"""
+    custom = app_settings.get_click_pixel_colors()
+    if custom is not None:
+        return custom
+    pair = sorted((theme.hex("ACCENT"), theme.hex("PRIMARY")), key=lambda c: QColor(c).lightnessF(), reverse=True)
+    return pair[0], pair[1]
 _DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 1100, "pixels": 750, "stars": 1100}
 
 
@@ -76,7 +88,7 @@ class _Effect(QWidget):
         self.setGeometry(center.x() - _HALF_SIZE, center.y() - _HALF_SIZE, size, size)
         self._kind = kind
         self._accent = theme.color("ACCENT")
-        self._primary = theme.color("PRIMARY")
+        self._pixel_colors = tuple(QColor(c) for c in pixel_colors()) if kind == "pixels" else ()
         self._t = 0.0
         self._particles = self._make_particles(kind)
         self._anim = QVariantAnimation(self)
@@ -96,7 +108,9 @@ class _Effect(QWidget):
             return [(i * 2 * math.pi / 8 + random.uniform(-0.25, 0.25), random.uniform(30, 44)) for i in range(8)]
         if kind == "pixels":
             # (方向角, 飞行距离, 边长, 是否用主题色)
-            return [(random.uniform(0, 2 * math.pi), random.uniform(16, 34), random.choice((4, 5, 6)), i % 3 == 0)
+            # (方向角, 飞行距离, 边长, 是否用深色)；浅色、深色大致各半，打乱顺序免得方向上成片同色
+            dark = random.sample([i % 2 == 1 for i in range(9)], 9)
+            return [(random.uniform(0, 2 * math.pi), random.uniform(16, 34), random.choice((4, 5, 6)), dark[i])
                     for i in range(9)]
         if kind == "stars":
             # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟)；横向分左中右三个位置打乱，免得挤成一团
@@ -161,8 +175,9 @@ class _Effect(QWidget):
     def _paint_pixels(self, painter: QPainter, center: QPointF, t: float) -> None:
         p = _ease_out(t)
         painter.setPen(Qt.PenStyle.NoPen)
-        for angle, distance, size, use_primary in self._particles:
-            color = self._primary if use_primary else self._accent
+        light, dark = self._pixel_colors
+        for angle, distance, size, use_dark in self._particles:
+            color = dark if use_dark else light
             painter.setBrush(_with_alpha(color, 1.0 - t * t))
             x = center.x() + math.cos(angle) * distance * p
             y = center.y() + math.sin(angle) * distance * p + 14 * t * t  # 略往下落
@@ -249,9 +264,15 @@ def set_effect(kind: str) -> None:
     """保存样式并当场预览：点设置里的选项时，按下那一刻已按旧样式播了一次，撤掉它，在鼠标处改播新样式。"""
     app_settings.set_click_effect(kind)
     install()
+    replay_last()
+
+
+def replay_last() -> None:
+    """撤掉刚播的特效，在鼠标处按当前设置重播：设置里点了改样式、改颜色的按钮后当场预览新效果。"""
     last = _LAST() if _LAST is not None else None
     if last is not None and shiboken6.isValid(last):
         window = last.window()
         last.deleteLater()
+        kind = app_settings.get_click_effect()
         if kind != "off" and not app_settings.get_lite_mode_enabled():
             play(window, window.mapFromGlobal(QCursor.pos()), kind)

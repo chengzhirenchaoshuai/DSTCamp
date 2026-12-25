@@ -633,6 +633,36 @@ _RESIZE_HITS = {
 }
 
 
+class ColorSwatch(QAbstractButton):
+    """可点的色块（如像素点击特效的自选颜色）：color() 返回 #RRGGBB，绘制时现取；描边悬停变强调色。
+    显示的是用户选的颜色而非主题色，边框才用主题色。"""
+
+    def __init__(self, color, tooltip: str = ""):
+        super().__init__()
+        self._color = color
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(30, 22)
+
+    def enterEvent(self, event) -> None:
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(self._color()))
+        border = theme.color("ACCENT" if self.underMouse() else "CARD_BORDER")
+        painter.setPen(QPen(border, 1))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 def in_resize_border(window: QWidget, pos: QPoint) -> bool:
     """pos（窗口坐标，逻辑像素）是否落在 resize_border_result 报成缩放边框的边/角热区里。"""
     w, h = window.width(), window.height()
