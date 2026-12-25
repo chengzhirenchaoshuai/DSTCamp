@@ -281,7 +281,12 @@ class RollbackDialog(dialogs.Dialog):
             return MODE_ONLINE
         if self.page.ctx.running_shard_names(self.cluster):
             return MODE_BUSY
-        return MODE_SCHEDULED if self.page.auto_start_pending(self.cluster) else MODE_OFFLINE
+        return MODE_SCHEDULED if self._auto_start_pending() else MODE_OFFLINE
+
+    def _auto_start_pending(self) -> bool:
+        # 存档页也会打开本窗口，而无人值守的排队状态只在专服页上，统一从主窗口取专服页判断
+        local = getattr(self.page.window(), "pages", {}).get("local")
+        return bool(local is not None and local.auto_start_pending(self.cluster))
 
     def _sync_state(self) -> None:
         """按运行状态与留底刷新：状态说明、撤销条、确认按钮。"""
