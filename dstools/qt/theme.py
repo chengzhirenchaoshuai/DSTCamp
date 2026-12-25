@@ -778,8 +778,9 @@ class Theme(QObject):
         # 选中哪一项，始终保留次要样式。
         if self._button_tiers:
             secondary = 'QPushButton[variant="secondary"]'
+            # 底色保持较浅，红字才看得清
             risky_hover = (f'QPushButton[variant="secondary"][risky="true"]:hover {{ color: {c["ERROR"]}; '
-                           f'border-color: {c["ERROR"]}; }}')
+                           f'border-color: {c["ERROR"]}; background: {_rgba(c["PRIMARY"], 120)}; }}')
         else:
             secondary = 'QPushButton[variant="secondary"][choice="true"]'
             risky_hover = (f'QPushButton[variant="secondary"][risky="true"]:hover, '
@@ -794,18 +795,22 @@ class Theme(QObject):
             QPushButton {{ background: {c['PRIMARY']}; color: {c['ON_PRIMARY']}; border: none; border-radius: 0px;
                 padding: 6px 16px; font-weight: {fw_bold}; }}
             QPushButton:hover {{ background: {c['PRIMARY_DARK']}; }}
-            QPushButton:pressed {{ background: {c['PRIMARY_DARK']}; }}
+            /* 按下比悬停再深一档，上下内边距对调 1px 让文字下沉，总尺寸不变 */
+            QPushButton:pressed {{ background: {QColor(c['PRIMARY_DARK']).darker(115).name()};
+                padding: 7px 16px 5px 16px; }}
             /* 不可用一律空心淡色（主按钮、次要、危险都一样），"有底色＝能点"在整个程序成立；
                主按钮本身无边框，加 1px 边框时内边距少 1px，切换可用状态时尺寸不变 */
             QPushButton:disabled {{ background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
                 border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
             {secondary} {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
                 border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
-            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 120)}; }}
-            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 150)}; }}
+            /* 次要按钮悬停明显加深、描边不透明，但不整块变实心：免得和主按钮、选中的单选项混淆 */
+            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 160)}; border-color: {c['PRIMARY']}; }}
+            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 200)}; border-color: {c['PRIMARY']};
+                padding: 6px 15px 4px 15px; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
-            QPushButton[variant="danger"]:hover, QPushButton[variant="danger"]:pressed {{
-                background: {QColor(c['ERROR']).darker(120).name()}; }}
+            QPushButton[variant="danger"]:hover {{ background: {QColor(c['ERROR']).darker(120).name()}; }}
+            QPushButton[variant="danger"]:pressed {{ background: {QColor(c['ERROR']).darker(135).name()}; }}
             /* 能不能点要一眼分清：可点的次要按钮有淡主题色底和主题色描边，不可点的没有底色、文字和描边都淡到一半 */
             QPushButton[variant="danger"]:disabled, QPushButton[variant="secondary"]:disabled {{
                 background: transparent; color: {_rgba(c['TEXT_MUTED'], 120)};
@@ -816,11 +821,14 @@ class Theme(QObject):
             QPushButton[flat="true"]:disabled, QPushButton[link="true"]:disabled {{ border: none;
                 color: {_rgba(c['TEXT_MUTED'], 120)}; }}
             QPushButton[flat="true"]:hover {{ background: {c['PRIMARY_LIGHT']}; }}
+            /* flat 按下时不套用通用按钮的下沉内边距，保持原尺寸 */
+            QPushButton[flat="true"]:pressed {{ background: {c['PRIMARY_LIGHT']}; padding: 2px 8px; }}
             QPushButton[flat="true"]::menu-indicator {{ width: 0px; image: none; }}
             /* 链接式入口（无人值守状态条、高级选项折叠）：没有底色和左右内边距，文字与上下内容左对齐，悬停变强调色 */
             QPushButton[link="true"], QLabel[link="true"] {{ background: transparent; border: none; padding: 2px 0px; }}
             QPushButton[link="true"] {{ color: {c['TEXT']}; font-weight: normal; text-align: left; }}
             QPushButton[link="true"]:hover, QLabel[link="true"]:hover {{ color: {c['ACCENT']}; }}
+            QPushButton[link="true"]:pressed {{ background: transparent; padding: 2px 0px; }}
             QComboBox {{ background: {_rgba(c['INPUT_BG'], 200)}; border: 1px solid {c['CARD_BORDER']};
                 border-radius: 8px; padding: 4px 10px; color: {c['TEXT']}; min-height: 22px; }}
             QComboBox:hover {{ border-color: {c['ACCENT']}; }}
