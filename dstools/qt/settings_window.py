@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from dstools.i18n import get_lang, t
-from dstools.qt import click_ripple, dialogs
+from dstools.qt import click_effect, dialogs
 from dstools.features.local_service.autostart import startup_problem
 from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
@@ -306,8 +306,11 @@ class SettingsWindow(dialogs.Dialog):
                      app_settings.get_window_ornaments_enabled(), self._set_ornaments)
         self._switch(layout, t("settings.button_tiers_label"), t("settings.button_tiers_hint"),
                      theme.button_tiers, theme.set_button_tiers)
-        self._switch(layout, t("settings.click_ripple_label"), t("settings.click_ripple_hint"),
-                     app_settings.get_click_ripple_enabled(), click_ripple.set_enabled)
+        # 点选项按钮本身就会以新选的特效响应，等于当场预览
+        self._choice_buttons(layout, t("settings.click_effect_label"),
+                             [(key, t(f"settings.click_effect_{key}")) for key in app_settings.CLICK_EFFECTS],
+                             app_settings.get_click_effect, click_effect.set_effect)
+        self._hint(layout, t("settings.click_effect_hint"))
         page.addWidget(card)
         self._fill_font(page)
 

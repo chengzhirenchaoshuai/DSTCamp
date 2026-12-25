@@ -1,0 +1,219 @@
+"""全局点击特效：在软件里任意位置按下鼠标左键，点击处播放一段短动画。样式在「设置 → 外观」选一种：
+
+- ring 光圈：一圈强调色光圈扩散淡出；
+- sparks 火花：向四周迸出几道火星，边飞边减速、变短淡出；
+- ripples 涟漪：先后扩散两圈细圈，像水面涟漪；
+- pixels 像素：散开几个直角小方块，略往下落并淡出；
+- stars 星星：冒出几颗小星星，边旋转边向上飘、淡出。
+
+只在选了特效时给整个程序装一个事件过滤器（只看鼠标左键按下）。每次点击在被点控件所在窗口的最上层
+临时建一个不接收鼠标的小控件来画，动画结束即删除，平时没有额外开销。轻量模式（不播动画）下不显示。
+下拉列表、菜单是独立的小窗口，点选后随即关闭，特效也跟着消失。
+"""
+
+import math
+import random
+import weakref
+
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QApplication, QWidget
+
+from dstools.qt.theme import theme
+from dstools.shared import app_settings
+
+_HALF_SIZE = 56  # 特效画布半边长（逻辑像素），各样式的扩散范围都在这以内
+_DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 950, "pixels": 750, "stars": 1000}
+
+
+def _ease_out(t: float) -> float:
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _with_alpha(color: QColor, alpha: float) -> QColor:
+    out = QColor(color)
+    out.setAlphaF(max(0.0, min(1.0, alpha)))
+    return out
+
+
+def _star_path(center: QPointF, outer: float, angle: float) -> QPainterPath:
+    """五角星路径，angle 为旋转角（弧度）。"""
+    path = QPainterPath()
+    for i in range(10):
+        radius = outer if i % 2 == 0 else outer * 0.45
+        a = angle - math.pi / 2 + i * math.pi / 5
+        point = QPointF(center.x() + radius * math.cos(a), center.y() + radius * math.sin(a))
+        if i == 0:
+            path.moveTo(point)
+        else:
+            path.lineTo(point)
+    path.closeSubpath()
+    return path
+
+
+class _Effect(QWidget):
+    """盖在窗口最上层的一次性特效：不接收鼠标，动画结束自行删除。"""
+
+    def __init__(self, window: QWidget, center: QPoint, kind: str):
+        super().__init__(window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        size = 2 * _HALF_SIZE
+        self.setGeometry(center.x() - _HALF_SIZE, center.y() - _HALF_SIZE, size, size)
+        self._kind = kind
+        self._accent = theme.color("ACCENT")
+        self._primary = theme.color("PRIMARY")
+        self._t = 0.0
+        self._particles = self._make_particles(kind)
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(_DURATION_MS[kind])
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)  # 线性进度，各样式自己套缓动
+        self._anim.valueChanged.connect(self._step)
+        self._anim.finished.connect(self.deleteLater)
+        self.raise_()
+        self.show()
+        self._anim.start()
+
+    @staticmethod
+    def _make_particles(kind: str) -> list[tuple]:
+        if kind == "sparks":
+            # (方向角, 飞行距离)
+            return [(i * 2 * math.pi / 8 + random.uniform(-0.25, 0.25), random.uniform(30, 44)) for i in range(8)]
+        if kind == "pixels":
+            # (方向角, 飞行距离, 边长, 是否用主题色)
+            return [(random.uniform(0, 2 * math.pi), random.uniform(16, 34), random.choice((4, 5, 6)), i % 3 == 0)
+                    for i in range(9)]
+        if kind == "stars":
+            # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟)
+            return [(random.uniform(-16, 16), random.uniform(28, 42), random.uniform(6, 9),
+                     random.choice((-1, 1)), i * 0.12) for i in range(3)]
+        return []
+
+    def _step(self, value) -> None:
+        self._t = float(value)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, self._kind != "pixels")
+        center = QPointF(_HALF_SIZE, _HALF_SIZE)
+        getattr(self, f"_paint_{self._kind}")(painter, center, self._t)
+
+    def _paint_ring(self, painter: QPainter, center: QPointF, t: float) -> None:
+        p = _ease_out(t)
+        radius = max(1.0, 36 * p)
+        painter.setPen(QPen(_with_alpha(self._accent, 1.0 - p), 2.5))
+        painter.setBrush(_with_alpha(self._accent, 0.45 * (1.0 - p)))
+        painter.drawEllipse(center, radius, radius)
+
+    def _paint_ripples(self, painter: QPainter, center: QPointF, t: float) -> None:
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for delay in (0.0, 0.28):
+            local = (t - delay) / (1.0 - 0.28)
+            if not 0.0 < local < 1.0:
+                continue
+            p = _ease_out(local)
+            painter.setPen(QPen(_with_alpha(self._accent, 1.0 - p), 2.0))
+            radius = max(1.0, 40 * p)
+            painter.drawEllipse(center, radius, radius)
+
+    def _paint_sparks(self, painter: QPainter, center: QPointF, t: float) -> None:
+        p = _ease_out(t)
+        # 起始一瞬的小闪光
+        if t < 0.3:
+            flash = 1.0 - t / 0.3
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_with_alpha(self._accent, 0.6 * flash))
+            painter.drawEllipse(center, 5 + 4 * t, 5 + 4 * t)
+        pen = QPen(_with_alpha(self._accent, 1.0 - t), 2.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        for angle, distance in self._particles:
+            head = distance * p
+            tail = max(0.0, head - 10 * (1.0 - t))  # 火星拖尾随减速变短
+            dx, dy = math.cos(angle), math.sin(angle)
+            painter.drawLine(QPointF(center.x() + dx * tail, center.y() + dy * tail),
+                             QPointF(center.x() + dx * head, center.y() + dy * head))
+
+    def _paint_pixels(self, painter: QPainter, center: QPointF, t: float) -> None:
+        p = _ease_out(t)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for angle, distance, size, use_primary in self._particles:
+            color = self._primary if use_primary else self._accent
+            painter.setBrush(_with_alpha(color, 1.0 - t * t))
+            x = center.x() + math.cos(angle) * distance * p
+            y = center.y() + math.sin(angle) * distance * p + 14 * t * t  # 略往下落
+            # 对齐整数像素，保持直角像素风
+            painter.drawRect(QRectF(round(x - size / 2), round(y - size / 2), size, size))
+
+    def _paint_stars(self, painter: QPainter, center: QPointF, t: float) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        for offset_x, rise, size, spin, delay in self._particles:
+            local = (t - delay) / (1.0 - delay)
+            if not 0.0 < local < 1.0:
+                continue
+            p = _ease_out(local)
+            alpha = 1.0 if local < 0.5 else 1.0 - (local - 0.5) / 0.5
+            scale = 0.6 + 0.4 * min(1.0, local / 0.2)  # 冒出时由小变大
+            star_center = QPointF(center.x() + offset_x * p, center.y() - rise * p)
+            painter.setBrush(_with_alpha(self._accent, alpha))
+            painter.drawPath(_star_path(star_center, size * scale, spin * math.pi * p))
+
+
+_LAST: weakref.ref | None = None  # 最近一次播放的特效，切换样式时撤掉它改播新的
+
+
+def play(window: QWidget, center: QPoint, kind: str) -> None:
+    global _LAST
+    if kind not in _DURATION_MS:
+        return
+    _LAST = weakref.ref(_Effect(window, center, kind))
+
+
+class _EffectFilter(QObject):
+    def __init__(self):
+        super().__init__()
+        self._last = None  # 同一次按下会沿父控件逐级派发，每级都经过过滤器，只画一次
+
+    def eventFilter(self, obj, event) -> bool:
+        if (event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget)
+                and event.button() == Qt.MouseButton.LeftButton):
+            global_pos = event.globalPosition().toPoint()
+            key = (event.timestamp(), global_pos.x(), global_pos.y())
+            if key != self._last:
+                self._last = key
+                if not app_settings.get_lite_mode_enabled():
+                    window = obj.window()
+                    play(window, window.mapFromGlobal(global_pos), app_settings.get_click_effect())
+        return False
+
+
+_FILTER: _EffectFilter | None = None
+
+
+def install() -> None:
+    """按设置装上或卸下全局过滤器；启动时和切换样式时调用。"""
+    global _FILTER
+    app = QApplication.instance()
+    if app is None:
+        return
+    wanted = app_settings.get_click_effect() != "off"
+    if wanted and _FILTER is None:
+        _FILTER = _EffectFilter()
+        app.installEventFilter(_FILTER)
+    elif not wanted and _FILTER is not None:
+        app.removeEventFilter(_FILTER)
+        _FILTER = None
+
+
+def set_effect(kind: str) -> None:
+    """保存样式并当场预览：点设置里的选项时，按下那一刻已按旧样式播了一次，撤掉它，在鼠标处改播新样式。"""
+    app_settings.set_click_effect(kind)
+    install()
+    last = _LAST() if _LAST is not None else None
+    if last is not None and shiboken6.isValid(last):
+        window = last.window()
+        last.deleteLater()
+        if kind != "off" and not app_settings.get_lite_mode_enabled():
+            play(window, window.mapFromGlobal(QCursor.pos()), kind)

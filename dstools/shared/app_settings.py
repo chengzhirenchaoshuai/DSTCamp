@@ -43,7 +43,8 @@ _KEY_CUSTOM_BG_LIGHT_ENABLED = "custom_bg_light_enabled"  # 浅色背景图「�
 CUSTOM_BG_DARK_MODES = ("follow", "custom", "none")  # 深色模式背景图：沿用浅色 / 单独设置 / 不使用
 _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_BUTTON_TIERS = "button_tiers_enabled"
-_KEY_CLICK_RIPPLE = "click_ripple_enabled"
+_KEY_CLICK_EFFECT = "click_effect"
+CLICK_EFFECTS = ("off", "ring", "sparks", "ripples", "pixels", "stars")  # 点击特效：关闭 + 各种样式，设置里的顺序
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
 _KEY_LITE_MODE_PROMPTED = "lite_mode_prompted"
@@ -727,14 +728,17 @@ def set_button_tiers_enabled(value: bool) -> None:
     save_settings(data)
 
 
-def get_click_ripple_enabled() -> bool:
-    """在软件里点击时是否显示光圈特效，默认开启；轻量模式下不论开关都不显示。"""
-    return load_settings().get(_KEY_CLICK_RIPPLE, True) is not False
+def get_click_effect() -> str:
+    """在软件里点击时显示的特效（CLICK_EFFECTS 之一），默认光圈；轻量模式下不论选哪种都不显示。"""
+    value = load_settings().get(_KEY_CLICK_EFFECT)
+    return value if value in CLICK_EFFECTS else "ring"
 
 
-def set_click_ripple_enabled(value: bool) -> None:
+def set_click_effect(value: str) -> None:
+    if value not in CLICK_EFFECTS:
+        return
     data = load_settings()
-    data[_KEY_CLICK_RIPPLE] = bool(value)
+    data[_KEY_CLICK_EFFECT] = value
     save_settings(data)
 
 
