@@ -26,6 +26,7 @@ from dstools import __version__
 from dstools.i18n import get_lang, set_lang, t
 from dstools.models import Platform, SaveSource
 from dstools.qt import dialogs
+from dstools.qt.click_effect import NO_CLICK_EFFECT_PROP
 from dstools.qt.background import Background
 from dstools.qt.text_halo import TextHaloManager
 from dstools.qt.context import AppContext
@@ -166,6 +167,7 @@ class TitleBar(QWidget):
         super().__init__()
         self._window = window
         self.setFixedHeight(32)
+        self.setProperty(NO_CLICK_EFFECT_PROP, True)  # 按下即系统拖动，不出点击特效
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 4, 0)
         layout.setSpacing(2)

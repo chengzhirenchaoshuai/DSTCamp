@@ -3,7 +3,7 @@
 import ctypes
 from ctypes import wintypes
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea,
                                QSizePolicy, QStyle, QStyleOptionComboBox, QStylePainter, QToolTip, QVBoxLayout, QWidget)
@@ -631,6 +631,15 @@ _RESIZE_HITS = {
     HTTOPLEFT: (32642, _E.TopEdge | _E.LeftEdge), HTBOTTOMRIGHT: (32642, _E.BottomEdge | _E.RightEdge),
     HTTOPRIGHT: (32643, _E.TopEdge | _E.RightEdge), HTBOTTOMLEFT: (32643, _E.BottomEdge | _E.LeftEdge),
 }
+
+
+def in_resize_border(window: QWidget, pos: QPoint) -> bool:
+    """pos（窗口坐标，逻辑像素）是否落在 resize_border_result 报成缩放边框的边/角热区里。"""
+    w, h = window.width(), window.height()
+    x, y = pos.x(), pos.y()
+    near_x = x < _RESIZE_CORNER or x >= w - _RESIZE_CORNER
+    near_y = y < _RESIZE_CORNER or y >= h - _RESIZE_CORNER
+    return (near_x and near_y) or x < _RESIZE_EDGE or x >= w - _RESIZE_EDGE or y < _RESIZE_EDGE or y >= h - _RESIZE_EDGE
 
 
 class _WinRect(ctypes.Structure):

@@ -18,10 +18,15 @@ import weakref
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 
 from dstools.qt.theme import theme
+from dstools.qt.widgets import in_resize_border
 from dstools.shared import app_settings
+
+# 标题栏等按下即交给系统拖动的控件设这个属性：在按下那一刻建特效控件，偶尔会让系统拖动失败。
+# 其中的按钮（最小化、关闭等）照常有特效。
+NO_CLICK_EFFECT_PROP = "dstNoClickEffect"
 
 _HALF_SIZE = 56  # 特效画布半边长（逻辑像素），各样式的扩散范围都在这以内
 _DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 950, "pixels": 750, "stars": 1000}
@@ -171,6 +176,19 @@ def play(window: QWidget, center: QPoint, kind: str) -> None:
     _LAST = weakref.ref(_Effect(window, center, kind))
 
 
+def _blocked(widget: QWidget, window: QWidget, pos: QPoint) -> bool:
+    """拖动窗口、缩放窗口的位置不出特效：无边框窗口的边/角缩放热区，以及标记了 NO_CLICK_EFFECT_PROP 的控件。"""
+    if window.windowFlags() & Qt.WindowType.FramelessWindowHint and in_resize_border(window, pos):
+        return True
+    while widget is not None:
+        if isinstance(widget, QAbstractButton):
+            return False
+        if widget.property(NO_CLICK_EFFECT_PROP):
+            return True
+        widget = widget.parentWidget()
+    return False
+
+
 class _EffectFilter(QObject):
     def __init__(self):
         super().__init__()
@@ -183,9 +201,10 @@ class _EffectFilter(QObject):
             key = (event.timestamp(), global_pos.x(), global_pos.y())
             if key != self._last:
                 self._last = key
-                if not app_settings.get_lite_mode_enabled():
-                    window = obj.window()
-                    play(window, window.mapFromGlobal(global_pos), app_settings.get_click_effect())
+                window = obj.window()
+                pos = window.mapFromGlobal(global_pos)
+                if not app_settings.get_lite_mode_enabled() and not _blocked(obj, window, pos):
+                    play(window, pos, app_settings.get_click_effect())
         return False
 
 

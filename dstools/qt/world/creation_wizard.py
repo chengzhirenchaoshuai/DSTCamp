@@ -44,6 +44,7 @@ from dstools.shared.server_ports import (
 )
 from dstools.shared.token_manager import read_token
 from dstools.qt import dialogs
+from dstools.qt.click_effect import NO_CLICK_EFFECT_PROP
 from dstools.qt.mod.mod_session_panel import ModSessionPanel
 from dstools.qt.mod.mod_presets_dialogs import PresetPickerDialog, SavePresetDialog
 from dstools.qt.pages.server_config import ServerConfigPage
@@ -198,6 +199,7 @@ class _WizardTitleBar(QWidget):
         super().__init__()
         self._wizard = wizard
         self.setFixedHeight(32)
+        self.setProperty(NO_CLICK_EFFECT_PROP, True)  # 按下即系统拖动，不出点击特效
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
