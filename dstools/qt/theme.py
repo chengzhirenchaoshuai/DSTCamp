@@ -598,6 +598,13 @@ class Theme(QObject):
     def button_tiers(self) -> bool:
         return self._button_tiers
 
+    def secondary_active_text(self) -> str:
+        """次要按钮悬停/按下时底色接近实心主题色，文字在 TEXT 与 ON_PRIMARY 中取对比度高的
+        （浅色暮光主题的 TEXT 压在主题色上看不清）。"""
+        c = self.palette
+        primary = QColor(c['PRIMARY'])
+        return max((c['TEXT'], c['ON_PRIMARY']), key=lambda text: _contrast_ratio(QColor(text), primary))
+
     def set_button_tiers(self, enabled: bool) -> None:
         """开关按钮分主次（见 qss）：关掉后次要按钮也用实心主题色，给不习惯淡底色按钮的用户。"""
         if enabled == self._button_tiers:
@@ -776,11 +783,7 @@ class Theme(QObject):
         # 按钮分主次（默认开）：次要按钮淡主题色底，有后果的悬停时文字、描边变红。用户在设置里关掉后，
         # 次要按钮和主按钮一样实心，有后果的悬停时整块变红；设置窗口里的单选按钮（choice）靠主次表示
         # 选中哪一项，始终保留次要样式。
-        # 次要按钮悬停/按下时底色接近实心主题色，文字在 TEXT 与 ON_PRIMARY 中取对比度高的
-        # （浅色暮光主题的 TEXT 压在主题色上看不清）
-        primary = QColor(c['PRIMARY'])
-        secondary_active_text = max((c['TEXT'], c['ON_PRIMARY']),
-                                    key=lambda text: _contrast_ratio(QColor(text), primary))
+        secondary_active_text = self.secondary_active_text()
         if self._button_tiers:
             secondary = 'QPushButton[variant="secondary"]'
             # 底色保持较浅，红字才看得清

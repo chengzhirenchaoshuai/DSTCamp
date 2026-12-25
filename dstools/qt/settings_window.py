@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from dstools.i18n import get_lang, t
-from dstools.qt import dialogs
+from dstools.qt import click_ripple, dialogs
 from dstools.features.local_service.autostart import startup_problem
 from dstools.features.local_service.connect_address import check_public_host
 from dstools.qt.theme import FONT_SIZE_LEVELS, THEME_NAMES, freetype_engine_active, theme
@@ -306,6 +306,8 @@ class SettingsWindow(dialogs.Dialog):
                      app_settings.get_window_ornaments_enabled(), self._set_ornaments)
         self._switch(layout, t("settings.button_tiers_label"), t("settings.button_tiers_hint"),
                      theme.button_tiers, theme.set_button_tiers)
+        self._switch(layout, t("settings.click_ripple_label"), t("settings.click_ripple_hint"),
+                     app_settings.get_click_ripple_enabled(), click_ripple.set_enabled)
         page.addWidget(card)
         self._fill_font(page)
 

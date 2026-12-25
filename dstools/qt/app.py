@@ -22,6 +22,8 @@ from dstools.qt.window import MainWindow
 def create_window(app: QApplication) -> MainWindow:
     theme.load_fonts()
     theme.apply_to_app()
+    from dstools.qt import click_ripple
+    click_ripple.install()
     return MainWindow(AppContext())
 
 
