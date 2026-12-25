@@ -1173,13 +1173,13 @@ def location_icon_key(key: str, location: str) -> str | None:
 # Mod 更新后用 reference/dev_scripts/audit_world_settings.py 核对差异，改完登记表再更新这里。
 MOD_VERIFIED_VERSIONS: dict[str, str] = {
     _CHERRY_FOREST_ID: "1.6.108",
-    _IA_CORE_ID: "1.0.83",
-    _IA_SHIPWRECKED_ID: "1.0.66",
+    _IA_CORE_ID: "1.0.84",
+    _IA_SHIPWRECKED_ID: "1.0.67",
     _PORKLAND_ID: "1.0.51",
     _BWB_ID: "0.4.17.5",
     _TA_ID: "9999999",
-    _HOF_ID: "8.1-B",
-    _TA_REMAKE_ID: "26.12.21.2",
+    _HOF_ID: "8.2-B",
+    _TA_REMAKE_ID: "26.12.23",
 }
 
 
