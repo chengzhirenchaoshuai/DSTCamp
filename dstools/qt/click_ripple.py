@@ -1,4 +1,4 @@
-"""全局点击特效：在软件里任意位置按下鼠标左键，点击处泛起一圈强调色光圈，约 0.45 秒扩散淡出。
+"""全局点击特效：在软件里任意位置按下鼠标左键，点击处泛起一圈强调色光圈，约 0.7 秒扩散淡出。
 
 只在开关打开时给整个程序装一个事件过滤器（只看鼠标左键按下）。每次点击在被点控件所在窗口的最上层
 临时建一个只有光圈大小、不接收鼠标的子控件来画，动画结束即删除，平时没有额外开销。
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from dstools.qt.theme import theme
 from dstools.shared import app_settings
 
-_DURATION_MS = 450
+_DURATION_MS = 700
 _MAX_RADIUS = 36  # 光圈扩散到的最大半径（逻辑像素）
 _FILL_ALPHA = 0.45  # 内部填充刚出现时的不透明度，随扩散淡到 0
 _RING_ALPHA = 1.0  # 外圈描边刚出现时的不透明度
