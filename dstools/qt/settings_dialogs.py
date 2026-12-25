@@ -13,9 +13,12 @@ from dstools.i18n import t
 from dstools.qt import dialogs
 from dstools.qt.theme import theme
 from dstools.qt.threads import run_async
-from dstools.qt.widgets import Card, text_width
+from dstools.qt.widgets import Card, ToggleSwitch, text_width
 from dstools.shared.discovery import auto_klei_root, list_clusters
-from dstools.shared.app_settings import get_klei_root_override, set_cache_dir_override, set_klei_root_override
+from dstools.shared.app_settings import (
+    get_klei_root_override, get_remind_update_enabled, set_cache_dir_override, set_klei_root_override,
+    set_remind_update_enabled,
+)
 from dstools.shared import tool_store
 from dstools.shared.resource_paths import bundled_resource_dir, cache_root_dir, default_cache_root_dir, validate_cache_root
 from dstools.shared.update_check import check_latest_release, is_newer_version
@@ -507,6 +510,14 @@ class AboutDialog(dialogs.Dialog):
         self._update_status.setProperty("muted", True)
         self._update_status.linkActivated.connect(self._open_release_page)
         self.body.addWidget(self._update_status)
+
+        remind_row = QHBoxLayout()
+        remind_row.addWidget(self.text_label(t("about.remind_update_label"), size_key="FONT_SIZE_SM"))
+        remind_row.addStretch()
+        remind_switch = ToggleSwitch(checked=get_remind_update_enabled())
+        remind_switch.toggled.connect(set_remind_update_enabled)
+        remind_row.addWidget(remind_switch)
+        self.body.addLayout(remind_row)
 
         btn_row = QHBoxLayout()
         self._check_btn = QPushButton(t("about.check_update_btn"))

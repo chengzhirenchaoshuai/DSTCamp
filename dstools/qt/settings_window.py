@@ -274,8 +274,6 @@ class SettingsWindow(dialogs.Dialog):
         card, layout = section_card()
         self._switch(layout, t("settings.minimize_on_close_label"), t("settings.minimize_on_close_hint"),
                      app_settings.get_minimize_on_close(), app_settings.set_minimize_on_close)
-        self._switch(layout, t("about.remind_update_label"), t("settings.remind_update_hint"),
-                     app_settings.get_remind_update_enabled(), app_settings.set_remind_update_enabled)
         self._switch(layout, t("settings.lite_mode_label"), t("settings.lite_mode_hint"),
                      app_settings.get_lite_mode_enabled(), self._window.set_lite_mode)
         # 客户端模式只有加入房间一页，好友直连就是全部功能，不给关
