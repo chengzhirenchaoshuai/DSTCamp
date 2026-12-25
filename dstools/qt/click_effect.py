@@ -2,7 +2,7 @@
 
 - ring 光圈：一圈强调色光圈扩散淡出；
 - sparks 火花：向四周迸出几道火星，边飞边减速、变短淡出；
-- ripples 涟漪：先后扩散两圈细圈，像水面涟漪；
+- ripples 涟漪：中心落一个小水滴点，再先后荡开三圈越来越细、越来越淡的细圈；
 - pixels 像素：散开几个直角小方块，略往下落并淡出；
 - stars 星星：冒出几颗小星星，边旋转边向上飘、淡出。
 
@@ -29,11 +29,20 @@ from dstools.shared import app_settings
 NO_CLICK_EFFECT_PROP = "dstNoClickEffect"
 
 _HALF_SIZE = 56  # 特效画布半边长（逻辑像素），各样式的扩散范围都在这以内
-_DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 950, "pixels": 750, "stars": 1000}
+_DURATION_MS = {"ring": 700, "sparks": 650, "ripples": 1100, "pixels": 750, "stars": 1100}
 
 
 def _ease_out(t: float) -> float:
     return 1.0 - (1.0 - t) ** 3
+
+
+def _ease_in_out(t: float) -> float:
+    return 0.5 - 0.5 * math.cos(math.pi * t)
+
+
+def _smoothstep(edge0: float, edge1: float, t: float) -> float:
+    x = max(0.0, min(1.0, (t - edge0) / (edge1 - edge0)))
+    return x * x * (3 - 2 * x)
 
 
 def _with_alpha(color: QColor, alpha: float) -> QColor:
@@ -90,9 +99,10 @@ class _Effect(QWidget):
             return [(random.uniform(0, 2 * math.pi), random.uniform(16, 34), random.choice((4, 5, 6)), i % 3 == 0)
                     for i in range(9)]
         if kind == "stars":
-            # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟)
-            return [(random.uniform(-16, 16), random.uniform(28, 42), random.uniform(6, 9),
-                     random.choice((-1, 1)), i * 0.12) for i in range(3)]
+            # (横向偏移, 上升高度, 大小, 旋转方向, 出现延迟)；横向分左中右三个位置打乱，免得挤成一团
+            slots = random.sample((-18, 0, 18), 3)
+            return [(slot + random.uniform(-3, 3), random.uniform(28, 42), random.uniform(6, 9),
+                     random.choice((-1, 1)), i * 0.12) for i, slot in enumerate(slots)]
         return []
 
     def _step(self, value) -> None:
@@ -113,14 +123,21 @@ class _Effect(QWidget):
         painter.drawEllipse(center, radius, radius)
 
     def _paint_ripples(self, painter: QPainter, center: QPointF, t: float) -> None:
+        # 与光圈区分：中心先落一个小水滴点，再先后扩散三圈无填充的细圈，越往外越细、后面的圈越淡
+        if t < 0.25:
+            drop = 1.0 - t / 0.25
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_with_alpha(self._accent, 0.8 * drop))
+            painter.drawEllipse(center, 3.5 * drop + 1, 3.5 * drop + 1)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        for delay in (0.0, 0.28):
-            local = (t - delay) / (1.0 - 0.28)
+        life = 0.64  # 每圈占整段时长的比例
+        for index, (delay, strength) in enumerate(((0.0, 0.9), (0.18, 0.7), (0.36, 0.5))):
+            local = (t - delay) / life
             if not 0.0 < local < 1.0:
                 continue
-            p = _ease_out(local)
-            painter.setPen(QPen(_with_alpha(self._accent, 1.0 - p), 2.0))
-            radius = max(1.0, 40 * p)
+            p = 1.0 - (1.0 - local) ** 2  # 比光圈的缓动更匀，像水面慢慢荡开
+            painter.setPen(QPen(_with_alpha(self._accent, strength * (1.0 - local) ** 1.5), 2.5 - 1.7 * p))
+            radius = 4 + 42 * p
             painter.drawEllipse(center, radius, radius)
 
     def _paint_sparks(self, painter: QPainter, center: QPointF, t: float) -> None:
@@ -153,17 +170,19 @@ class _Effect(QWidget):
             painter.drawRect(QRectF(round(x - size / 2), round(y - size / 2), size, size))
 
     def _paint_stars(self, painter: QPainter, center: QPointF, t: float) -> None:
+        # 全程连续变化，不突变：渐显并由小变大，上升两头平缓，匀速旋转，后半段柔和淡出
         painter.setPen(Qt.PenStyle.NoPen)
         for offset_x, rise, size, spin, delay in self._particles:
             local = (t - delay) / (1.0 - delay)
             if not 0.0 < local < 1.0:
                 continue
-            p = _ease_out(local)
-            alpha = 1.0 if local < 0.5 else 1.0 - (local - 0.5) / 0.5
-            scale = 0.6 + 0.4 * min(1.0, local / 0.2)  # 冒出时由小变大
-            star_center = QPointF(center.x() + offset_x * p, center.y() - rise * p)
+            p = _ease_in_out(local)
+            grow = _ease_out(min(1.0, local / 0.3))
+            alpha = min(1.0, local / 0.12) * (1.0 - _smoothstep(0.45, 1.0, local))
+            # 横向先快后慢，尽早散开；上升两头平缓
+            star_center = QPointF(center.x() + offset_x * _ease_out(local), center.y() - rise * p)
             painter.setBrush(_with_alpha(self._accent, alpha))
-            painter.drawPath(_star_path(star_center, size * scale, spin * math.pi * p))
+            painter.drawPath(_star_path(star_center, size * (0.3 + 0.7 * grow), spin * 0.8 * math.pi * local))
 
 
 _LAST: weakref.ref | None = None  # 最近一次播放的特效，切换样式时撤掉它改播新的
