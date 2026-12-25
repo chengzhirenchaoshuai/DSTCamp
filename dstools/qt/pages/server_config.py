@@ -10,7 +10,7 @@ import webbrowser
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QScrollArea,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -75,6 +75,8 @@ def _blocklist_command(kid: str, added: bool, is_master: bool) -> str:
 
 
 _MASTER_UNBAN_DELAY_MS = 1500  # 等从世界执行完解封（会重写文件）再发主世界，文件以主世界为准
+_LOCATE_DELAY_MS = 100   # 切页后等布局完成再定位
+_LOCATE_HINT_MS = 4000   # 定位提示的停留时间，要够读完一句话
 
 
 class IdListPanel(QWidget):
@@ -597,6 +599,25 @@ class ServerConfigPage(Page):
             self._cluster_grids.append(grid)
         self._cluster_normal_h = self._normal_height(self._cluster_inner)
         self._update_compact()
+
+    def locate_cluster_field(self, section: str, key: str, hint: str) -> None:
+        """从别的页面跳来改某一项房间设置：切到「房间设置」，滚动到该项、选中内容，并在旁边提示要改什么。"""
+        self._tabs.set_current_index(0)
+        self._stack.setCurrentIndex(0)
+
+        def locate() -> None:
+            editor = next((grid.editors[(section, key)] for grid in self._cluster_grids
+                           if (section, key) in grid.editors), None)
+            if editor is None or not editor.widget.isVisible():
+                return
+            self._cluster_scroll.ensureWidgetVisible(editor.widget)
+            editor.widget.setFocus(Qt.FocusReason.OtherFocusReason)
+            if isinstance(editor.widget, QLineEdit):
+                editor.widget.selectAll()
+            dialogs.show_toast(self, hint, ms=_LOCATE_HINT_MS, near=editor.widget)
+
+        # 页面可能刚建好或刚切过来，等布局（含紧凑排版）完成后位置才准
+        QTimer.singleShot(_LOCATE_DELAY_MS, self, locate)
 
     def _cluster_values(self) -> dict:
         values: dict = {}

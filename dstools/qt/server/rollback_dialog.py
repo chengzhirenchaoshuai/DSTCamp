@@ -250,16 +250,18 @@ class RollbackDialog(dialogs.Dialog):
         undo_row.addWidget(self._undo_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addWidget(self._undo_bar)
 
-        # 保留份数提示：一行淡色说明，右侧一个次要按钮去「服务器配置」调大
+        # 保留份数提示：一行淡色说明，右侧一个次要按钮去「服务器配置」改「最大快照数」。
+        # 本地存档的这一项由游戏管理、那边只读，不给按钮
         limit_row = QHBoxLayout()
         limit_row.setSpacing(10)
         self._limit = self.text_label(t("local.rollback_limit_hint", n=max_snapshots(cluster)), muted=True)
         limit_row.addWidget(self._limit, 1)
-        limit_btn = dialogs.style_button(QPushButton(t("local.rollback_limit_btn")), "secondary")
-        limit_btn.setFont(theme.font("FONT_SIZE_SM"))
-        limit_btn.setAutoDefault(False)
-        limit_btn.clicked.connect(self._goto_limit)
-        limit_row.addWidget(limit_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        if cluster.source == SaveSource.SERVER:
+            limit_btn = dialogs.style_button(QPushButton(t("local.rollback_limit_btn")), "secondary")
+            limit_btn.setFont(theme.font("FONT_SIZE_SM"))
+            limit_btn.setAutoDefault(False)
+            limit_btn.clicked.connect(self._goto_limit)
+            limit_row.addWidget(limit_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addLayout(limit_row)
 
         self._confirm = self.add_buttons()
@@ -384,7 +386,11 @@ class RollbackDialog(dialogs.Dialog):
 
     def _goto_limit(self) -> None:
         self.reject()
+        window = self.page.window()
         self.page.ctx.goto_tab("server")
+        server_page = getattr(window, "pages", {}).get("server")
+        if server_page is not None:
+            server_page.locate_cluster_field("MISC", "max_snapshots", t("local.rollback_limit_locate"))
 
     def _set_working(self, working: bool) -> None:
         self._working = working

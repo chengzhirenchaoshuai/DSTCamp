@@ -110,8 +110,9 @@ CLUSTER_FIELD_INFO: dict[tuple[str, str], dict[str, tuple[str, str]]] = {
                "killed, so keep it on."),
     },
     ("MISC", "max_snapshots"): {
-        "zh": ("最大快照数", "每次存档时保留的历史存档快照数量上限，用于回档功能，默认 6。"),
-        "en": ("Max Snapshots", "Maximum number of historical save snapshots kept for rollback, default 6."),
+        "zh": ("最大快照数", "游戏最多保留几份历史存档，也就是「回档」窗口里最多能选几份，超出时自动删除最早的，默认 6。"),
+        "en": ("Max Snapshots", "How many past saves the game keeps, i.e. the most you can choose from "
+               "in the Rollback window. The oldest are deleted beyond that. Default 6."),
     },
     ("SHARD", "shard_enabled"): {
         "zh": ("世界互联", "是否启用主从世界架构（例如需要独立的洞穴世界时必须开启）。"),
