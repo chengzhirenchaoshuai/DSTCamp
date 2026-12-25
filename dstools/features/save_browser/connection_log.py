@@ -144,12 +144,28 @@ def _load_shard_files(shard_path: Path) -> list[tuple[float, dict[str, Any]]]:
     if cache_dirty or set(updated) != set(cached):
         connection_log_cache.save_cache(shard_path, updated)
 
-    try:
-        current_mtime = current_log.stat().st_mtime
-    except OSError:
-        current_mtime = 0.0
-    results.append((current_mtime, _parse_file_raw(current_log)))
+    results.append(_parse_current_log(current_log))
     return results
+
+
+# 当前日志的解析结果按 (大小, 修改时间) 在内存里留一份：Mod 刷屏时单个 server_log.txt 可到 20 MB、
+# 25 万行，整份解析约 0.4 秒，切页、读玩家信息时会反复读到同一份没变的日志（12-25 实测）。
+# 多个后台线程可能同时读写，只做整条替换，最坏情况是重复解析一次。
+_current_log_memo: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
+def _parse_current_log(current_log: Path) -> tuple[float, dict[str, Any]]:
+    try:
+        stat = current_log.stat()
+    except OSError:
+        return 0.0, _parse_file_raw(current_log)
+    key = str(current_log)
+    memo = _current_log_memo.get(key)
+    if memo and memo[0] == stat.st_size and memo[1] == stat.st_mtime_ns:
+        return stat.st_mtime, memo[2]
+    data = _parse_file_raw(current_log)
+    _current_log_memo[key] = (stat.st_size, stat.st_mtime_ns, data)
+    return stat.st_mtime, data
 
 
 

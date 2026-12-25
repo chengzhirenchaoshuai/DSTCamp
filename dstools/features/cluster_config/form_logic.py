@@ -256,12 +256,14 @@ class IdList:
     row_ids: list[str | None]      # 与 labels 一一对应的真实 ID；提示行/空状态行为 None
 
 
-def load_id_list(cluster: Cluster, path_attr: str) -> IdList:
-    """管理员/黑名单共用："每行一个 Klei ID"的纯文本文件，路径存在 Cluster 的不同属性上。"""
+def load_id_list(cluster: Cluster, path_attr: str, refresh_nicknames: bool = True) -> IdList:
+    """管理员/黑名单共用："每行一个 Klei ID"的纯文本文件，路径存在 Cluster 的不同属性上。
+    refresh_nicknames=False 时昵称只取登记簿里已记下的，不读日志。"""
     path = getattr(cluster, path_attr)
     ids = read_adminlist(path) if path else []
     # 日志里能确认昵称的账号带上昵称方便辨认；写文件/删除只认 ID，所以显示文字和真实 ID 分开存
-    nicknames = known_nicknames(cluster.shards) if cluster.source == SaveSource.SERVER else {}
+    nicknames = (known_nicknames(cluster.shards, refresh_nicknames)
+                 if cluster.source == SaveSource.SERVER else {})
     labels = [f"{a}（{nicknames[a]}）" if nicknames.get(a) else a for a in ids]
     row_ids: list[str | None] = list(ids)
     if path_attr == "adminlist_path" and cluster.source == SaveSource.SERVER:

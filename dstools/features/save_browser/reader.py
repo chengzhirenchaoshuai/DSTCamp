@@ -312,9 +312,11 @@ def list_known_player_ids(shards: list) -> list[tuple[str, str, bool]]:
     )
 
 
-def known_nicknames(shards: list) -> dict[str, str]:
-    """账号ID -> 已确认昵称（仅来自 "Client authenticated" 记录，不用角色名凑数）。"""
+def known_nicknames(shards: list, refresh: bool = True) -> dict[str, str]:
+    """账号ID -> 已确认昵称（仅来自 "Client authenticated" 记录，不用角色名凑数）。
+    refresh=False 只查登记簿、不读日志（日志可能有几十 MB，界面线程里用这个）。"""
     from dstools.shared import player_registry
 
-    refresh_player_registry(shards)
+    if refresh:
+        refresh_player_registry(shards)
     return {a: info["nickname"] for a, info in player_registry.load().items() if info.get("nickname")}

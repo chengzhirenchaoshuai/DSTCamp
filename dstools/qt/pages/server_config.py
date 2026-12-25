@@ -4,6 +4,7 @@
 名称、描述、密码、人数、PVP（写入 Master shardindex，见 local_server_data.py），其余只读展示。
 """
 
+import logging
 import webbrowser
 
 from PySide6.QtCore import QEvent, Qt, QTimer
@@ -131,7 +132,9 @@ class IdListPanel(QWidget):
         self.retranslate()
 
     def load(self, cluster) -> None:
-        id_list = form_logic.load_id_list(cluster, self._path_attr)
+        # 昵称先用登记簿里已记下的；读日志补新昵称在后台做（见 ServerConfigPage._refresh_nicknames），
+        # 日志可能有几十 MB，放界面线程里每次切到这页都会卡一下
+        id_list = form_logic.load_id_list(cluster, self._path_attr, refresh_nicknames=False)
         self._list.clear()
         self._list.addItems(id_list.labels)
         self._row_ids = id_list.row_ids
@@ -376,6 +379,7 @@ class ServerConfigPage(Page):
         self._shard_form: form_logic.ShardForm | None = None
         self._shard_grid: FormGrid | None = None
         self._shard_name = ""
+        self._nickname_generation = 0  # 后台补昵称的代数，切换存档后丢弃旧结果
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 12, 24, 12)
@@ -552,6 +556,25 @@ class ServerConfigPage(Page):
         self._admin.load(cluster)
         self._block.load(cluster)
         self._token.load(cluster)
+        if is_server:
+            self._refresh_nicknames(cluster)
+
+    def _refresh_nicknames(self, cluster) -> None:
+        """后台把各世界日志里的新账号、新昵称合并进登记簿，有变化再刷新管理员和黑名单列表。"""
+        self._nickname_generation += 1
+        generation = self._nickname_generation
+        shards = list(cluster.shards)
+
+        def done(changed: bool) -> None:
+            current = self.ctx.selected_cluster()
+            if (not changed or generation != self._nickname_generation
+                    or current is None or current.path != cluster.path):
+                return
+            self._admin.load(current)
+            self._block.load(current)
+
+        run_async(lambda: refresh_player_registry(shards), done,
+                  lambda exc: logging.getLogger(__name__).warning("读取日志补充昵称失败：%s", exc))
 
     def _clear_cluster_form(self) -> None:
         clear_layout(self._cluster_layout)
