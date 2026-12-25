@@ -13,10 +13,10 @@ from dstools.qt.theme import theme
 from dstools.shared import app_settings
 
 _DURATION_MS = 450
-_MAX_RADIUS = 26  # 光圈扩散到的最大半径（逻辑像素）
-_FILL_ALPHA = 0.28  # 内部填充刚出现时的不透明度，随扩散淡到 0
-_RING_ALPHA = 0.85  # 外圈描边刚出现时的不透明度
-_RING_WIDTH = 2.0
+_MAX_RADIUS = 36  # 光圈扩散到的最大半径（逻辑像素）
+_FILL_ALPHA = 0.45  # 内部填充刚出现时的不透明度，随扩散淡到 0
+_RING_ALPHA = 1.0  # 外圈描边刚出现时的不透明度
+_RING_WIDTH = 2.5
 
 
 class _Ripple(QWidget):
