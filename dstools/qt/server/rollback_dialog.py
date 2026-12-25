@@ -191,7 +191,8 @@ class RollbackDialog(dialogs.Dialog):
     有能撤销的留底时显示「撤销上次回档」（只在停服时可用）。"""
 
     def __init__(self, page, cluster):
-        super().__init__(page.window(), t("local.rollback_title"), "md",
+        # 用宽档：选中较早存档时的说明（第几天、保存时间、移走几份）要放在一行内，换行会把存档列表挤短
+        super().__init__(page.window(), t("local.rollback_title"), "lg",
                          confirm_text=t("local.rollback_confirm_btn"))
         self.page, self.cluster = page, cluster
         self._shard = master_shard(cluster) or (cluster.shards[0] if cluster.shards else None)
