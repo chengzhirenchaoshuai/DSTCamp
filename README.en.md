@@ -121,22 +121,44 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.3.4 changes
+## 2.3.5 changes
 
 ### ✨ New features
 
-- "Reset World Offline" adds "Keep the original map": terrain and resource locations stay the same, and the world goes back to how it was when first generated. For older saves whose initial map the game has cleaned up, it is recovered from backups automatically; if none has it, the option is unavailable.
+- Rollback now lets you pick which save to go back to; a rollback can be undone, and it also works while the server is stopped. The save page gets a "Rollback" button.
+- frpc for NAT traversal restarts automatically if it exits unexpectedly, for SakuraFrp, Lolia and self-hosted nodes.
+- Settings -> Unattended adds "Resume last servers when DSTCamp opens", with a choice of delay and a countdown you can cancel.
+- New click effects: clicking anywhere in the app shows a Ring, Sparks, Ripples, Pixels or Stars effect in colors you choose; change or turn it off under Settings -> Appearance -> Click Effect.
 
 ### ✨ Improvements
 
-- World settings are updated for the latest Beneath the World Below and Tropical Adventures remake.
+- A tray notification appears when frpc loses its node and reconnects while players drop; the status line shows reconnects in the last hour, with troubleshooting tips when there are many.
+- The save info page is reorganized: actions are grouped at the top, and player cards show nicknames plus health, sanity, hunger and temperature.
+- Buttons give clearer feedback when hovered and pressed.
+- The "switch back to an old session" confirmation is easier to read and only lists how each world's day count changes.
+- Qt's built-in dialogs, such as the color picker and text box context menus, now follow the interface language instead of always showing English.
 
 ### 🐞 Fixes
 
-- Another program's winmm.dll in the game folder was mistaken for the LuaJIT patch, and could be deleted or overwritten when uninstalling or updating before server start.
+- Day counts on the save page and in the pre-launch check were one day behind the game.
+- Switching to the Server Config page froze for about 1.6 seconds.
 
 <details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.3.3)</strong></summary>
+<summary><strong>Earlier versions (1.3.5 ~ 2.3.4)</strong></summary>
+
+### 2.3.4
+
+#### ✨ New features
+
+- "Reset World Offline" adds "Keep the original map": terrain and resource locations stay the same, and the world goes back to how it was when first generated. For older saves whose initial map the game has cleaned up, it is recovered from backups automatically; if none has it, the option is unavailable.
+
+#### ✨ Improvements
+
+- World settings are updated for the latest Beneath the World Below and Tropical Adventures remake.
+
+#### 🐞 Fixes
+
+- Another program's winmm.dll in the game folder was mistaken for the LuaJIT patch, and could be deleted or overwritten when uninstalling or updating before server start.
 
 ### 2.3.3
 
