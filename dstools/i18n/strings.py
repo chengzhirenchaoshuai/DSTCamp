@@ -248,13 +248,9 @@ STRINGS = {
         # 存档信息页签
         "save.shard": "世界：",
         "save.refresh": "刷新",
-        "save.session_id": "会话ID",
-        "save.summary": "摘要",
-        "save.slots": "槽位",
-        "save.size": "总大小",
         "save.no_saves": "未找到存档",
-        "save.extra_sessions": "另外还有 {count} 个旧会话，开服不会读取（这里显示的是存档索引指向的生效会话）",
-        "save.no_active_session": "存档索引（shardindex）没有指向这里的任何会话，下次开服会生成新世界（这里显示的是其中一个）",
+        "save.extra_sessions": "磁盘上还有 {count} 个旧世界没在使用（如断电后游戏另开了新世界），开服不会读取。",
+        "save.no_active_session": "存档索引没有指向这里的任何世界，下次开服会生成新世界。",
         "save.switch_session_btn": "切回旧会话",
         "save.switch_session_busy": "正在切换…",
         "save.switch_session_hover": "让下次开服读取磁盘上的旧会话（如断电后游戏另开了新世界），现在的会话保留，可以再切回来。",
@@ -273,13 +269,12 @@ STRINGS = {
         "save.switch_session_done": "已切换：{shards}。下次开服会回到旧世界。",
         "save.switch_session_failed": "切换失败：{error}",
         "save.loading": "加载中…",
-        "save.basic_info": "基本信息",
         "save.create_server_save": "创建服务器存档",
         "save.backup_now": "立即备份",
-        "save.backup_management": "备份管理",
+        "save.backup_management": "备份",
         "save.backup_title": "存档备份",
         "save.backup_failed": "备份失败：{error}",
-        "save.bundle_btn": "打包存档",
+        "save.bundle_btn": "打包分享",
         "save.bundle_running": "正在打包…",
         "save.bundle_title": "存档文件",
         "save.bundle_location_label": "存档包位置：",
@@ -300,7 +295,7 @@ STRINGS = {
         "save.delete_mapping_failed_item": "{method}：{shards} 的隧道（{error}）",
         "save.delete_mapping_not_logged_in": "未登录或未保存访问令牌",
         "save.delete_failed": "删除失败：{error}",
-        "save.reset_world_btn": "离线重置世界",
+        "save.reset_world_btn": "重置世界",
         "save.reset_world_title": "离线重置世界",
         "save.reset_world_hover": "不用启动服务器：删除各世界的会话存档，下次启动时游戏按当前世界设置自动生成全新世界。",
         "save.reset_world_none": "存档“{name}”还没有生成过世界，不需要重置。",
@@ -354,9 +349,17 @@ STRINGS = {
         "save.backup_policy_invalid": "请输入有效的数字。",
         "save.backup_retention_range_error": "备份保留份数需在 5~99 之间。",
         "save.backup_interval_range_error": "自动备份间隔需在 2~30 分钟之间。",
-        "save.storage_location": "存档位置",
         # Per-player character status (in the selected session's detail area)
-        "save.players_section": "每个玩家角色状态",
+        "save.players_section": "玩家",
+        "save.players_count": "玩家（{count}）",
+        "save.overview_players": "最多 {n} 人",
+        "save.overview_shards": "{n} 个世界",
+        "save.kind_server": "服务器存档",
+        "save.kind_local": "本地存档",
+        "save.shard_stats": "{slots} 份自动存档 · {size} MB · {mods} 个 Mod",
+        "save.session_id_hover": "会话 ID：{id}",
+        "save.bundle_hover": "把整个存档打包成 ZIP 并复制到剪贴板，方便发给别人。",
+        "save.rollback_hover": "回到游戏自动保留的较早存档；运行中、停服都能用，回错了可以撤销。",
         "save.no_players": "该存档暂无玩家角色数据",
         "save.player_id_label": "玩家标识",
         "save.player_note_label": "备注",
@@ -574,7 +577,7 @@ STRINGS = {
             "确定保存“{name}”的房间设置吗？"
         ),
         "cluster.port_conflict_effective": "UDP 端口 {value} 在当前存档内冲突：{owners}。游戏实际使用的默认端口也参与检查，请修改后再保存。",
-        "cluster.server_ini_damaged": "世界配置文件已损坏或不存在，没有改动它：{path}\n请到「存档信息」页用「从备份恢复」恢复到它还正常时的备份。",
+        "cluster.server_ini_damaged": "世界配置文件已损坏或不存在，没有改动它：{path}\n请到「存档信息」页用「备份 → 查看备份」恢复到它还正常时的备份。",
         "cluster.cross_cluster_port_title": "与其他存档端口重复",
         "cluster.cross_cluster_port_confirm": "该配置与其他服务器存档使用了相同端口。允许保存，但这些存档不能按当前配置同时启动：\n\n{details}\n\n仍要保存吗？",
         "cluster.range_hint": "取值范围：{min}~{max}",
@@ -598,11 +601,6 @@ STRINGS = {
         "status.ipv6_yes": "有",
         "status.ipv6_no": "无",
         # 环境信息页签
-        "env.mods": "个Mod",
-        "env.save_sessions": "个存档会话",
-        "env.game_mode": "游戏模式",
-        "env.max_players": "最大玩家数",
-        "env.cluster_name": "存档名称",
         "env.not_found": "未找到",
         "env.open_location": "打开位置",
         # 弹窗
@@ -1974,15 +1972,15 @@ STRINGS = {
         "local.port_conflict_confirm": "检测到以下端口冲突：\n\n{details}\n\n是否继续启动？",
         "local.server_ini_title": "世界配置文件不完整",
         "local.server_ini_problems": "以下世界的配置文件（server.ini）不完整，这样开服地上和洞穴连不起来：\n\n{details}\n\n"
-                                     "请到「存档信息」页用「从备份恢复」，恢复到配置还正常时的备份（恢复前会自动保留一份当前状态）。",
+                                     "请到「存档信息」页用「备份 → 查看备份」，恢复到配置还正常时的备份（恢复前会自动保留一份当前状态）。",
         "local.server_ini_damaged_line": "{shard}：文件是空的、已损坏或不存在",
         "local.server_ini_no_master_line": "{shard}：缺少「是否主世界」（is_master）",
         "local.save_damaged_title": "存档文件损坏",
         "local.save_index_lost": "以下世界的存档索引（save/shardindex）是空的或已损坏，多见于存档时黑屏、断电或强制重启。"
                                  "这样开服，游戏会不提示地生成一个全新的世界，原来的进度还在磁盘上，但不会再被读取：\n\n{details}\n\n"
                                  "DSTCamp 的备份里也没有找到能用的存档索引，无法直接修复。"
-                                 "请到「存档信息」页用「从备份恢复」恢复到正常的备份（恢复前会自动保留一份当前状态）；"
-                                 "确定要重新开始，可先用「离线重置世界」清掉旧进度再开服。\n\n"
+                                 "请到「存档信息」页用「备份 → 查看备份」恢复到正常的备份（恢复前会自动保留一份当前状态）；"
+                                 "确定要重新开始，可先用「存档信息 → 重置世界」清掉旧进度再开服。\n\n"
                                  "如果确认存档没问题（检查也可能误判），可以选「仍然开服」。",
         "local.save_index_lost_line": "{shard}：原有进度在会话 {session}（{day}）",
         "local.save_index_repair": "以下世界的存档索引（save/shardindex）是空的或已损坏，多见于存档时黑屏、断电或强制重启。"
@@ -2000,7 +1998,7 @@ STRINGS = {
         "local.save_snapshot_line": "{shard}：第 {bad} 份存档损坏，回退到第 {good} 份（{day}）",
         "local.save_snapshot_fix_btn": "回退并开服",
         "local.save_snapshot_unrecoverable": "以下世界的存档全部损坏，没有可回退的存档：\n\n{details}\n\n"
-                                             "请到「存档信息」页用「从备份恢复」恢复到正常的备份（恢复前会自动保留一份当前状态）。\n\n"
+                                             "请到「存档信息」页用「备份 → 查看备份」恢复到正常的备份（恢复前会自动保留一份当前状态）。\n\n"
                                              "如果确认存档没问题（检查也可能误判），可以选「仍然开服」。",
         "local.save_snapshot_none_line": "{shard}",
         "local.save_start_anyway_btn": "仍然开服",
@@ -2406,7 +2404,6 @@ STRINGS = {
         "local.rollback_mode_offline": "服务器未运行：回档后，下次开服从选中的存档继续。",
         "local.rollback_mode_busy": "世界正在启动或停止，请稍候再回档。",
         "local.rollback_mode_scheduled": "服务器即将自动开服（自动重启或恢复开服在等待中），请等它开起来后再回档，或先在本地服务器页停止。",
-        "local.rollback_menu_item": "回到历史存档",
         "local.rollback_limit_hint": "游戏最多保留 {n} 份存档，手动保存也占一份，更早的会被自动删除。",
         "local.rollback_limit_btn": "调整保留份数",
         "local.rollback_no_snapshots": "没有找到这个存档的历史存档。",
@@ -2595,7 +2592,7 @@ STRINGS = {
         "diag.save_corrupt.title": "存档文件损坏",
         "diag.save_corrupt.summary": "{shard} 读档失败：最新一份存档是空的或已损坏，多见于存档时黑屏、断电或强制重启，与 Mod 无关。",
         "diag.save_corrupt.tip1": "再点一次启动：开服前检查认出存档是空文件时，可以一键回退到上一份存档。",
-        "diag.save_corrupt.tip2": "回退不了时，到「存档信息」页用「从备份恢复」恢复到正常的备份。",
+        "diag.save_corrupt.tip2": "回退不了时，到「存档信息」页用「备份 → 查看备份」恢复到正常的备份。",
         "diag.luajit_boot_crash.title": "LuaJIT 注入器启动即崩溃",
         "diag.luajit_boot_crash.summary": "{shard} 在加载游戏数据前就退出了，崩溃发生在 LuaJIT 注入器里。",
         "diag.luajit_boot_crash.tip1": "最常见的原因：存档根目录（文档\\Klei\\DoNotStarveTogether）下有乱码名字的文件夹，多半是把存档文件夹改成中文名开服时游戏自己建的空文件夹。删掉它，存档文件夹名改回英文后再开服。",
@@ -3056,13 +3053,9 @@ STRINGS = {
         # 存档信息页签
         "save.shard": "Shard:",
         "save.refresh": "Refresh",
-        "save.session_id": "Session ID",
-        "save.summary": "Summary",
-        "save.slots": "Slots",
-        "save.size": "Total Size",
         "save.no_saves": "No save sessions found",
-        "save.extra_sessions": "{count} old session(s) also exist and won't be loaded (shown here is the active session the save index points to)",
-        "save.no_active_session": "The save index (shardindex) doesn't point to any of these sessions, so the next start will generate a new world (one of them is shown here)",
+        "save.extra_sessions": "{count} old world(s) on disk are not in use (e.g. the game started a new world after a power loss) and won't be loaded.",
+        "save.no_active_session": "The save index doesn't point to any of these worlds, so the next start will generate a new world.",
         "save.switch_session_btn": "Switch to Old Session",
         "save.switch_session_busy": "Switching…",
         "save.switch_session_hover": "Make the next start load an old session still on disk (e.g. the game made a new world after a power loss). The current session is kept, so you can switch back.",
@@ -3081,13 +3074,12 @@ STRINGS = {
         "save.switch_session_done": "Switched: {shards}. The next start goes back to the old world.",
         "save.switch_session_failed": "Switching failed: {error}",
         "save.loading": "Loading…",
-        "save.basic_info": "Basic Info",
         "save.create_server_save": "Create Server Save",
         "save.backup_now": "Backup Now",
-        "save.backup_management": "Backup Management",
+        "save.backup_management": "Backup",
         "save.backup_title": "Save Backup",
         "save.backup_failed": "Backup failed: {error}",
-        "save.bundle_btn": "Package Save",
+        "save.bundle_btn": "Package to Share",
         "save.bundle_running": "Packaging…",
         "save.bundle_title": "Save Package",
         "save.bundle_location_label": "Save package location:",
@@ -3108,7 +3100,7 @@ STRINGS = {
         "save.delete_mapping_failed_item": "{method}: tunnels for {shards} ({error})",
         "save.delete_mapping_not_logged_in": "not logged in or no access token saved",
         "save.delete_failed": "Delete failed: {error}",
-        "save.reset_world_btn": "Reset World Offline",
+        "save.reset_world_btn": "Reset World",
         "save.reset_world_title": "Reset World Offline",
         "save.reset_world_hover": "No need to start the server: deletes every world's session save, and the game generates a brand-new world from the current world settings on the next start.",
         "save.reset_world_none": "The save \"{name}\" hasn't generated a world yet, so there's nothing to reset.",
@@ -3162,9 +3154,17 @@ STRINGS = {
         "save.backup_policy_invalid": "Please enter valid numbers.",
         "save.backup_retention_range_error": "Backups to keep must be between 5 and 99.",
         "save.backup_interval_range_error": "Auto-backup interval must be between 2 and 30 minutes.",
-        "save.storage_location": "Save Location",
         # Per-player character status (in the selected session's detail area)
-        "save.players_section": "Player Character Status",
+        "save.players_section": "Players",
+        "save.players_count": "Players ({count})",
+        "save.overview_players": "up to {n} players",
+        "save.overview_shards": "{n} world(s)",
+        "save.kind_server": "Server save",
+        "save.kind_local": "Local save",
+        "save.shard_stats": "{slots} autosave(s) · {size} MB · {mods} mod(s)",
+        "save.session_id_hover": "Session ID: {id}",
+        "save.bundle_hover": "Packs the whole save into a ZIP and copies it to the clipboard, ready to send to others.",
+        "save.rollback_hover": "Go back to an earlier autosave kept by the game; works while running or stopped, and can be undone.",
         "save.no_players": "No player data found for this session",
         "save.player_id_label": "Player ID",
         "save.player_note_label": "Note",
@@ -3384,7 +3384,7 @@ STRINGS = {
             "Save the cluster settings of \"{name}\"?"
         ),
         "cluster.port_conflict_effective": "UDP port {value} conflicts inside this save: {owners}. Effective game defaults are included in this check; change the port before saving.",
-        "cluster.server_ini_damaged": "The shard config file is damaged or missing, so it was left unchanged: {path}\nUse \"Restore from Backup\" on the Save Info page to go back to a backup from before it broke.",
+        "cluster.server_ini_damaged": "The shard config file is damaged or missing, so it was left unchanged: {path}\nUse \"Backup → View Backups\" on the Save Info page to go back to a backup from before it broke.",
         "cluster.cross_cluster_port_title": "Port Also Used by Another Save",
         "cluster.cross_cluster_port_confirm": "This configuration shares ports with another server save. It may be saved, but the saves cannot run together with their current settings:\n\n{details}\n\nSave anyway?",
         "cluster.range_hint": "Valid range: {min}-{max}",
@@ -3408,11 +3408,6 @@ STRINGS = {
         "status.ipv6_yes": "Yes",
         "status.ipv6_no": "No",
         # 环境信息页签
-        "env.mods": "mods",
-        "env.save_sessions": "save sessions",
-        "env.game_mode": "Game Mode",
-        "env.max_players": "Max Players",
-        "env.cluster_name": "Save Name",
         "env.not_found": "Not found",
         "env.open_location": "Open Location",
         # 弹窗
@@ -4808,15 +4803,15 @@ STRINGS = {
         "local.port_conflict_confirm": "These port conflicts were found:\n\n{details}\n\nContinue launching?",
         "local.server_ini_title": "Shard Config Incomplete",
         "local.server_ini_problems": "The config file (server.ini) of these shards is incomplete, so the surface and caves can't connect:\n\n{details}\n\n"
-                                     "Use \"Restore from Backup\" on the Save Info page to go back to a backup from before it broke (the current state is kept first).",
+                                     "Use \"Backup → View Backups\" on the Save Info page to go back to a backup from before it broke (the current state is kept first).",
         "local.server_ini_damaged_line": "{shard}: the file is empty, damaged or missing",
         "local.server_ini_no_master_line": "{shard}: is_master (master shard or not) is missing",
         "local.save_damaged_title": "Save Files Damaged",
         "local.save_index_lost": "The save index (save/shardindex) of these shards is empty or damaged, usually from a black screen, power loss or forced restart while saving. "
                                  "Starting now would silently generate a brand-new world; the old progress is still on disk but would no longer be loaded:\n\n{details}\n\n"
                                  "No usable save index was found in DSTCamp's backups either, so it can't be repaired directly. "
-                                 "Use \"Restore from Backup\" on the Save Info page to go back to a good backup (the current state is kept first). "
-                                 "If you really want to start over, clear the old progress with \"Reset World Offline\" first.\n\n"
+                                 "Use \"Backup → View Backups\" on the Save Info page to go back to a good backup (the current state is kept first). "
+                                 "If you really want to start over, clear the old progress with \"Reset World\" first.\n\n"
                                  "If you are sure the save is fine (the check can be wrong), choose \"Start Anyway\".",
         "local.save_index_lost_line": "{shard}: previous progress is in session {session} ({day})",
         "local.save_index_repair": "The save index (save/shardindex) of these shards is empty or damaged, usually from a black screen, power loss or forced restart while saving. "
@@ -4834,7 +4829,7 @@ STRINGS = {
         "local.save_snapshot_line": "{shard}: save #{bad} is damaged, roll back to #{good} ({day})",
         "local.save_snapshot_fix_btn": "Roll Back and Start",
         "local.save_snapshot_unrecoverable": "Every save of these shards is damaged, so there is nothing to roll back to:\n\n{details}\n\n"
-                                             "Use \"Restore from Backup\" on the Save Info page to go back to a good backup (the current state is kept first).\n\n"
+                                             "Use \"Backup → View Backups\" on the Save Info page to go back to a good backup (the current state is kept first).\n\n"
                                              "If you are sure the save is fine (the check can be wrong), choose \"Start Anyway\".",
         "local.save_snapshot_none_line": "{shard}",
         "local.save_start_anyway_btn": "Start Anyway",
@@ -5242,7 +5237,6 @@ STRINGS = {
         "local.rollback_mode_offline": "Server stopped: the next start continues from the chosen save.",
         "local.rollback_mode_busy": "A world is starting or stopping. Please wait before rolling back.",
         "local.rollback_mode_scheduled": "The server is about to start automatically (an auto restart or resume is pending). Wait until it is running, or stop it on the Local Server page first.",
-        "local.rollback_menu_item": "Go Back to an Earlier Save",
         "local.rollback_limit_hint": "The game keeps at most {n} saves. Manual saves count too; older ones are deleted automatically.",
         "local.rollback_limit_btn": "Change Limit",
         "local.rollback_no_snapshots": "No saves were found for this world.",
@@ -5432,7 +5426,7 @@ STRINGS = {
         "diag.save_corrupt.title": "Save File Damaged",
         "diag.save_corrupt.summary": "{shard} failed to load its save: the latest save is empty or damaged, usually from a black screen, power loss or forced restart while saving. This is not a mod problem.",
         "diag.save_corrupt.tip1": "Start again: if the pre-start check finds the empty save file, you can roll back to the previous save in one click.",
-        "diag.save_corrupt.tip2": "If rolling back isn't possible, use \"Restore from Backup\" on the Save Info page to go back to a good backup.",
+        "diag.save_corrupt.tip2": "If rolling back isn't possible, use \"Backup → View Backups\" on the Save Info page to go back to a good backup.",
         "diag.luajit_boot_crash.title": "LuaJIT Injector Crashed at Startup",
         "diag.luajit_boot_crash.summary": "{shard} exited before loading game data. The crash happened inside the LuaJIT injector.",
         "diag.luajit_boot_crash.tip1": "Most common cause: a folder with a garbled name in the save root (Documents\\Klei\\DoNotStarveTogether), usually an empty folder the game created when a save folder was renamed to Chinese and started. Delete it and rename the save folder back to English, then start the server.",

@@ -1,4 +1,4 @@
-"""存档信息页：存档概览 → 世界选择 → 会话信息 → 玩家角色状态。
+"""存档信息页：存档概况（右侧是本页全部操作按钮）→ 世界选择与该世界的天数、份数 → 玩家角色状态。
 
 取数在后台线程（features/save_browser/view_data.py），连续切换时用"代数"丢弃过期结果。
 """
@@ -150,74 +150,72 @@ class SaveInfoPage(Page):
         super().__init__(ctx, parent)
         self._generation = 0
         self._shard = ""
+        self._player_count: int | None = None  # 当前世界的玩家数，没取到时标题不带数字
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 12, 24, 12)
-        # 外层边框内部全透明，跟其它主页签统一；下面玩家概览/每行玩家卡片是内容级
-        # 的 Card，不受这个影响，各自保留自己的底色。
+        # 外层边框内部全透明，跟其它主页签统一；概况卡片和每行玩家卡片是内容级的 Card，各自保留底色。
         card = Card(radius=15, alpha=0, border=True)
         outer.addWidget(card)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(22, 14, 22, 14)
         layout.setSpacing(8)
 
-        title_row = QHBoxLayout()
-        self._basic_title = _label(size_key="FONT_SIZE_BASE", bold=True, muted=False)
-        title_row.addWidget(self._basic_title)
-        title_row.addStretch()
-        # "打包存档"直接放标题行；立即备份/备份策略/恢复统一收进"备份管理"菜单
-        self._bundle_button = dialogs.style_button(QPushButton(), "secondary")
-        self._bundle_button.clicked.connect(self._on_bundle)
-        # "备份管理"用次要按钮外观（实心主按钮留给"复制为服务器存档"）；展开菜单用假透明底。按钮和菜单取两者
+        # ── 概况：左边存档名、要点和路径；右边是这页的全部操作，常用的在前，有后果的放最右
+        self._overview = Card(radius=14, alpha=128, fill_key="CARD_BG_ALT")
+        overview_row = QHBoxLayout(self._overview)
+        overview_row.setContentsMargins(16, 10, 14, 10)
+        overview_row.setSpacing(8)
+        overview_text = QVBoxLayout()
+        overview_text.setSpacing(2)
+        self._name_label = _label(size_key="FONT_SIZE_MD", bold=True, muted=False)
+        self._detail_label = _label(size_key="FONT_SIZE_SM")
+        self._path_label = _label()
+        for label in (self._name_label, self._detail_label, self._path_label):
+            label.setWordWrap(True)  # 窄窗口、大字号放不下时折行，不被右侧按钮挤掉一截
+            overview_text.addWidget(label)
+        overview_row.addLayout(overview_text, 1)
+
+        # 本地存档才有"复制为服务器存档"，它是这块唯一的实心主按钮
+        self._copy_to_server = QPushButton()
+        self._copy_to_server.clicked.connect(self._on_copy_to_server)
+        # "备份"下拉：立即备份 / 查看备份 / 备份策略。展开菜单用假透明底；按钮和菜单取两者
         # 自然宽度的较大值、两边设成同宽（见 _sync_manage_width），菜单文字不被挤占。
         self._manage_button = dialogs.style_button(QPushButton(), "secondary")
         self._manage_menu = FrostedMenu(self._manage_button)
         # 菜单项文字居中：QMenu 原生菜单项改不了对齐，用自绘的 MenuTextItem。
         self._backup_now_item = MenuTextItem(self._manage_menu, "", self._on_backup_now)
-        self._backup_policy_item = MenuTextItem(self._manage_menu, "", self._on_backup_policy)
         self._restore_item = MenuTextItem(self._manage_menu, "", self._on_restore)
-        # 回到游戏自己保留的历史存档（快照）；运行中、停服都能用，回档前的存档会留底、可撤销
-        self._rollback_item = MenuTextItem(self._manage_menu, "", self._on_rollback)
-        for item in (self._backup_now_item, self._backup_policy_item, self._restore_item, self._rollback_item):
+        self._backup_policy_item = MenuTextItem(self._manage_menu, "", self._on_backup_policy)
+        for item in (self._backup_now_item, self._restore_item, self._backup_policy_item):
             action = QWidgetAction(self._manage_menu)
             action.setDefaultWidget(item)
             self._manage_menu.addAction(action)
         self._manage_button.setMenu(self._manage_menu)
-        title_row.addWidget(self._bundle_button)
-        title_row.addWidget(self._manage_button)
-        layout.addLayout(title_row)
+        # 回档：回到游戏自己保留的较早存档（快照）；运行中、停服都能用，回档前的存档会留底、可撤销
+        self._rollback_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
+        self._rollback_button.clicked.connect(self._on_rollback)
+        self._bundle_button = dialogs.style_button(QPushButton(), "secondary")
+        self._bundle_button.clicked.connect(self._on_bundle)
         self._bundle_running = False
         self._log_dialog = None  # 复制为服务器存档的日志窗口，保持引用避免被回收
-
-        self._overview = Card(radius=14, alpha=128, fill_key="CARD_BG_ALT")
-        overview_row = QHBoxLayout(self._overview)
-        overview_row.setContentsMargins(14, 8, 14, 8)
-        overview_text = QVBoxLayout()
-        overview_text.setSpacing(2)
-        self._storage_label = _label()
-        self._detail_label = _label()
-        self._shards_label = _label()
-        for label in (self._storage_label, self._detail_label, self._shards_label):
-            label.setWordWrap(True)  # 窄窗口、大字号放不下时折行，不被右侧按钮挤掉一截
-            overview_text.addWidget(label)
-        overview_row.addLayout(overview_text, 1)
-        self._copy_to_server = QPushButton()
-        self._copy_to_server.clicked.connect(self._on_copy_to_server)
-        # "打开位置"挪到了顶部存档选择栏（"创建服务器存档"左侧），这里换成"删除存档"。
-        # 删除、重置世界有后果，用次要样式、悬停显出红色
-        self._delete_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
-        self._delete_button.clicked.connect(self._on_delete)
-        self._delete_running = False
+        # 重置世界、删除存档有后果，用次要样式、悬停显出红色
         self._reset_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._reset_button.clicked.connect(self._on_reset_world)
         self._reset_running = False
-        overview_row.addWidget(self._copy_to_server, 0, Qt.AlignmentFlag.AlignVCenter)
-        overview_row.addWidget(self._reset_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        overview_row.addWidget(self._delete_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._delete_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
+        self._delete_button.clicked.connect(self._on_delete)
+        self._delete_running = False
+        for button in (self._copy_to_server, self._manage_button, self._rollback_button, self._bundle_button,
+                       self._reset_button, self._delete_button):
+            overview_row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self._overview)
 
+        # ── 世界：选一个世界，下面是它的天数、份数、大小和 Mod 数；有没在用的旧世界时提示并可切回
+        layout.addSpacing(4)
         shard_row = QHBoxLayout()
-        self._shard_label = _label(size_key="FONT_SIZE_BASE", muted=False)
+        shard_row.setSpacing(10)
+        self._shard_label = _label(size_key="FONT_SIZE_BASE", bold=True, muted=False)
         self._shard_combo = ShardSelector()
         self._shard_combo.combo.setMinimumWidth(180)
         self._shard_combo.activated.connect(self._on_shard_picked)
@@ -226,12 +224,14 @@ class SaveInfoPage(Page):
         shard_row.addStretch()
         layout.addLayout(shard_row)
 
-        self._session_lines = [_label() for _ in range(4)]
-        for label in self._session_lines[:3]:
-            layout.addWidget(label)
-        # 第 4 行是"还有旧会话/索引没指向会话"的提示，旁边放"切回旧会话"（只在有别的会话时显示）
+        self._world_summary = _label(size_key="FONT_SIZE_SM", muted=False)  # 悬停显示会话 ID，排查时用
+        self._world_stats = _label()
+        layout.addWidget(self._world_summary)
+        layout.addWidget(self._world_stats)
         extra_row = QHBoxLayout()
-        extra_row.addWidget(self._session_lines[3])
+        self._extra_label = _label()
+        self._extra_label.setVisible(False)
+        extra_row.addWidget(self._extra_label)
         self._switch_button = dialogs.style_button(QPushButton(), "secondary")
         self._switch_button.clicked.connect(self._on_switch_session)
         self._switch_button.setVisible(False)
@@ -239,7 +239,10 @@ class SaveInfoPage(Page):
         extra_row.addWidget(self._switch_button)
         extra_row.addStretch()
         layout.addLayout(extra_row)
+        self._style_extra_label()
 
+        # ── 玩家
+        layout.addSpacing(4)
         self._players_title = _label(size_key="FONT_SIZE_BASE", bold=True, muted=False)
         layout.addWidget(self._players_title)
         self._scroll = QScrollArea()
@@ -260,9 +263,8 @@ class SaveInfoPage(Page):
 
     # ── 文案 ────────────────────────────────────────────────────────────
     def retranslate(self) -> None:
-        self._basic_title.setText(t("save.basic_info"))
         self._shard_label.setText(t("save.shard"))
-        self._players_title.setText(t("save.players_section"))
+        self._sync_players_title()
         self._delete_button.setText(t("save.delete_busy") if self._delete_running else t("save.delete_btn"))
         self._reset_button.setText(t("save.reset_world_busy") if self._reset_running else t("save.reset_world_btn"))
         self._reset_button.setToolTip(t("save.reset_world_hover"))
@@ -270,12 +272,22 @@ class SaveInfoPage(Page):
         self._switch_button.setToolTip(t("save.switch_session_hover"))
         self._copy_to_server.setText(t("save.copy_to_server"))
         self._bundle_button.setText(t("save.bundle_running") if self._bundle_running else t("save.bundle_btn"))
+        self._bundle_button.setToolTip(t("save.bundle_hover"))
+        self._rollback_button.setText(t("local.rollback_btn"))
+        self._rollback_button.setToolTip(t("save.rollback_hover"))
         self._manage_button.setText(t("save.backup_management"))
         self._backup_now_item.setText(t("save.backup_now"))
-        self._backup_policy_item.setText(t("save.backup_policy_btn"))
         self._restore_item.setText(t("save.backup_list_title"))
-        self._rollback_item.setText(t("local.rollback_menu_item"))
+        self._backup_policy_item.setText(t("save.backup_policy_btn"))
         self._sync_manage_width()
+
+    def _sync_players_title(self) -> None:
+        self._players_title.setText(t("save.players_section") if self._player_count is None
+                                    else t("save.players_count", count=self._player_count))
+
+    def _style_extra_label(self) -> None:
+        # 旧世界/索引异常的提示用警告色，主题切换时重设
+        self._extra_label.setStyleSheet(f"color: {theme.hex('WARNING')};")
 
     def _sync_manage_width(self) -> None:
         self._manage_button.setMinimumWidth(0)
@@ -289,6 +301,7 @@ class SaveInfoPage(Page):
     def _on_theme_changed(self) -> None:
         # 字体样式/字号可能变了：整页重新取数重建，颜色由 QSS/自绘控件自己跟随
         self._sync_manage_width()
+        self._style_extra_label()
         if self.isVisible():
             self.load()
         else:
@@ -310,6 +323,7 @@ class SaveInfoPage(Page):
         has_cluster = cluster is not None
         self._bundle_button.setEnabled(has_cluster and not self._bundle_running)
         self._manage_button.setEnabled(has_cluster)
+        self._rollback_button.setEnabled(has_cluster and bool(cluster.shards))
         # 只有本地存档才需要"复制为服务器存档"
         self._copy_to_server.setVisible(has_cluster and cluster.source == SaveSource.LOCAL)
         self._load_overview(cluster)
@@ -324,22 +338,22 @@ class SaveInfoPage(Page):
         if cluster is None:
             return
         generation = self._generation
-        for label in (self._storage_label, self._detail_label, self._shards_label):
-            label.setText("")
-        self._storage_label.setText(t("save.loading"))
+        self._name_label.setText(t("save.loading"))
+        self._detail_label.setText("")
+        self._path_label.setText("")
         self._delete_button.setEnabled(not self._delete_running)
         self._reset_button.setEnabled(not self._reset_running)
 
         def done(overview: view_data.ClusterOverview) -> None:
             if generation != self._generation:
                 return
-            self._storage_label.setText(f"{t('save.storage_location')}: {overview.path}")
-            self._detail_label.setText(
-                f"{t('env.game_mode')}: {overview.game_mode}   {t('env.max_players')}: {overview.max_players}"
-                f"   {t('env.cluster_name')}: {overview.cluster_name}")
-            self._shards_label.setText("  ".join(
-                f"{s.name}({s.mod_count}{t('env.mods')}/{s.session_count}{t('env.save_sessions')})"
-                for s in overview.shards))
+            self._name_label.setText(overview.cluster_name)
+            # cluster.ini 里游戏模式可能留空，空的那项不显示
+            parts = [t("save.kind_server" if overview.is_server else "save.kind_local"), overview.game_mode.strip(),
+                     t("save.overview_players", n=overview.max_players),
+                     t("save.overview_shards", n=overview.shard_count)]
+            self._detail_label.setText(" · ".join(part for part in parts if part))
+            self._path_label.setText(str(overview.path))
 
         run_async(lambda: view_data.load_cluster_overview(cluster), done, self._show_error)
         # 顺便留存初始快照：在游戏里自己开的存档和以前的存档不经过专服启动，靠这里补上，已被清掉的到备份里找
@@ -347,17 +361,24 @@ class SaveInfoPage(Page):
         run_async(lambda: [initial_map.capture_or_recover(path) for path in paths], lambda _saved: None,
                   lambda exc: logging.getLogger(__name__).warning("留存初始地图失败：%s", exc))
 
+    def _reset_world_info(self, summary: str = "") -> None:
+        """清空世界信息区，只在第一行显示 summary（加载中、没有存档、出错原因）。"""
+        self._world_summary.setText(summary)
+        self._world_summary.setToolTip("")
+        self._world_stats.setText("")
+        self._world_stats.setVisible(False)
+        self._extra_label.setVisible(False)
+        self._switch_button.setVisible(False)
+
     def _load_session(self, cluster) -> None:
         generation = self._generation
         self._clear_rows()
-        for label in self._session_lines:
-            label.setText("")
-            label.setVisible(False)
-        self._switch_button.setVisible(False)
+        self._player_count = None
+        self._sync_players_title()
         if cluster is None or not self._shard:
-            self._show_line(0, t("save.no_saves"))
+            self._reset_world_info(t("save.no_saves"))
             return
-        self._show_line(0, t("save.loading"))
+        self._reset_world_info(t("save.loading"))
         self._add_row_message(t("save.loading"))
         shard = self._shard
 
@@ -365,21 +386,23 @@ class SaveInfoPage(Page):
             if generation != self._generation:
                 return
             self._clear_rows()
-            for label in self._session_lines:
-                label.setVisible(False)
-            self._switch_button.setVisible(False)
             if session is None:
-                self._show_line(0, t("save.no_saves"))
+                self._reset_world_info(t("save.no_saves"))
                 self._add_row_message(t("save.no_players"))
                 return
-            self._show_line(0, f"{t('save.session_id')}: {session.session_id}")
-            self._show_line(1, f"{t('save.summary')}: {session.summary}")
-            self._show_line(2, f"{t('save.slots')}: {session.slot_count}    {t('save.size')}: {session.size_mb:.1f} MB")
-            if not session.active:
-                self._show_line(3, t("save.no_active_session"))
-            elif session.extra_sessions > 0:
-                self._show_line(3, t("save.extra_sessions", count=session.extra_sessions))
+            self._reset_world_info(session.summary)
+            self._world_summary.setToolTip(t("save.session_id_hover", id=session.session_id))
+            self._world_stats.setText(t("save.shard_stats", slots=session.slot_count,
+                                        size=f"{session.size_mb:.1f}", mods=session.mod_count))
+            self._world_stats.setVisible(True)
+            extra = (t("save.no_active_session") if not session.active
+                     else t("save.extra_sessions", count=session.extra_sessions) if session.extra_sessions > 0
+                     else "")
+            self._extra_label.setText(extra)
+            self._extra_label.setVisible(bool(extra))
             self._switch_button.setVisible(session.extra_sessions > 0)
+            self._player_count = len(session.players)
+            self._sync_players_title()
             if not session.players:
                 self._add_row_message(t("save.no_players"))
             for player in session.players:
@@ -389,13 +412,9 @@ class SaveInfoPage(Page):
 
     def _show_error(self, exc: Exception) -> None:
         self._clear_rows()
-        self._show_line(0, str(exc))
+        self._reset_world_info(str(exc))
 
     # ── 控件 ────────────────────────────────────────────────────────────
-    def _show_line(self, index: int, text: str) -> None:
-        self._session_lines[index].setText(text)
-        self._session_lines[index].setVisible(True)
-
     def _clear_rows(self) -> None:
         clear_layout(self._rows_layout, keep_last=1)  # 最后一项是撑开底部的 stretch
 

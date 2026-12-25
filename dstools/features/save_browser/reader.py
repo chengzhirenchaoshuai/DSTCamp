@@ -100,8 +100,8 @@ def read_session_metadata(session: SaveSession) -> SaveMetadata | None:
     return _read_meta_file(meta_files[-1])
 
 
-def get_save_summary(session: SaveSession) -> str:
-    """生成会话摘要，如 "第417天, 夏季第12天, 白天"。"""
+def get_save_summary(session: SaveSession, with_slots: bool = True, sep: str = ", ") -> str:
+    """生成会话摘要，如 "第417天, 夏季第12天, 白天, [15个存档槽]"；存档信息页另列份数，不带槽数。"""
     parts = []
 
     if session.metadata:
@@ -129,10 +129,10 @@ def get_save_summary(session: SaveSession) -> str:
     if not parts:
         parts.append("(无元数据)")
 
-    # 附加存档槽数量
-    parts.append(f"[{len(session.slots)}个存档槽]")
+    if with_slots:
+        parts.append(f"[{len(session.slots)}个存档槽]")
 
-    return ", ".join(parts)
+    return sep.join(parts)
 
 
 def _extract_lua_table_text(raw: bytes) -> str:

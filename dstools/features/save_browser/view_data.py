@@ -22,20 +22,13 @@ DEFAULT_AVATAR_PATH = bundled_resource_dir() / "icons" / "ui" / "character_icon_
 
 
 @dataclass
-class ShardBrief:
-    name: str
-    mod_count: int
-    session_count: int
-
-
-@dataclass
 class ClusterOverview:
     path: Path
     is_server: bool
     game_mode: str
     max_players: str
     cluster_name: str
-    shards: list[ShardBrief] = field(default_factory=list)
+    shard_count: int
 
 
 @dataclass
@@ -61,6 +54,7 @@ class SessionView:
     slot_count: int
     size_mb: float
     extra_sessions: int
+    mod_count: int = 0
     active: bool = True  # 是 shardindex 指向、开服会读的会话
     players: list[PlayerView] = field(default_factory=list)
 
@@ -84,19 +78,13 @@ def load_cluster_overview(cluster: Cluster) -> ClusterOverview:
     # 自定义模式）就照原样显示原始值，不瞎猜。
     choices = get_enum_choices("GAMEPLAY", "game_mode") or []
     game_mode = next((display for raw, display in choices if raw == raw_mode), raw_mode)
-    shards = []
-    for shard in cluster.shards:
-        mod_count = 0
-        if shard.mod_overrides_path:
-            mod_count = len(list_mods(load_mod_overrides(shard.mod_overrides_path)))
-        shards.append(ShardBrief(shard.name, mod_count, len(list_save_sessions(shard.path))))
     return ClusterOverview(
         path=cluster.path,
         is_server=cluster.source == SaveSource.SERVER,
         game_mode=str(game_mode),
         max_players=str(config.gameplay.get("max_players", "?")),
         cluster_name=str(config.network.get("cluster_name", "?")),
-        shards=shards,
+        shard_count=len(cluster.shards),
     )
 
 
@@ -145,10 +133,11 @@ def load_session_view(cluster: Cluster, shard_name: str) -> SessionView | None:
         ))
     return SessionView(
         session_id=session.session_id,
-        summary=get_save_summary(session),
+        summary=get_save_summary(session, with_slots=False, sep=" · "),
         slot_count=len(session.slots),
         size_mb=sum(slot.size for slot in session.slots) / (1024 * 1024),
         extra_sessions=len(sessions) - 1,
+        mod_count=len(list_mods(load_mod_overrides(shard.mod_overrides_path))) if shard.mod_overrides_path else 0,
         active=active is not None,
         players=players,
     )

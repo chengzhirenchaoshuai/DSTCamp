@@ -33,7 +33,7 @@
 | 🧩 | **Mods** | Steam/WeGame Mod scanning, toggling and configuration, presets, Workshop updates and status, V1 Legacy deployment, stale-copy cleanup, missing-Mod checks |
 | 🌍 | **World settings** | Independent Forest/Caves settings, icons and value labels, Island Adventures / Porkland / Beneath the World Below worlds |
 | ⚙️ | **Server config** | `cluster.ini`, `server.ini`, shared token pool, administrators and blocklist (pick from players in your saves) |
-| 💾 | **Saves** | Player status and Klei IDs, manual/automatic backup and restore, offline world reset, copy to a server save, package for sharing, create/delete saves |
+| 💾 | **Saves** | Player status and Klei IDs, manual/automatic backup and restore, rollback (undoable), offline world reset, copy to a server save, package for sharing, create/delete saves |
 | 🌐 | **Tunneling & acceleration** | SakuraFrp, Lolia, self-hosted frps (one-click SSH deploy), Mihomo TUN + WireGuard lobby acceleration with route diagnostics |
 
 Also included: Chinese/English UI, six themes, three fonts with four size levels, custom backgrounds, lite mode, system tray, remembered window size and position, and verified auto-update.
