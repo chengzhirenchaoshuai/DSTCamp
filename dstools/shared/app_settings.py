@@ -45,6 +45,7 @@ _KEY_WINDOW_ORNAMENTS = "window_ornaments_enabled"
 _KEY_BUTTON_TIERS = "button_tiers_enabled"
 _KEY_CLICK_EFFECT = "click_effect"
 _KEY_CLICK_EFFECT_COLORS = "click_effect_colors"  # {特效: [浅色, 深色]}，没有该特效=跟随主题
+_KEY_COLOR_DIALOG_CUSTOM = "color_dialog_custom_colors"  # 取色窗口里「自定义颜色」16 格，Qt 6 自己不保存
 CLICK_EFFECTS = ("off", "ring", "sparks", "ripples", "pixels", "stars")  # 点击特效：关闭 + 各种样式，设置里的顺序
 _KEY_LITE_MODE = "lite_mode_enabled"
 _KEY_HIDE_LOCAL_SAVES = "hide_local_saves"  # 存档下拉是否隐藏本地存档，默认不隐藏
@@ -755,6 +756,23 @@ def get_click_effect_colors(effect: str) -> tuple[str, str] | None:
     if isinstance(value, list) and len(value) == 2 and all(_is_hex_color(c) for c in value):
         return value[0], value[1]
     return None
+
+
+def get_color_dialog_custom_colors() -> list[str]:
+    """取色窗口「自定义颜色」各格的 #RRGGBB（按格子顺序）；没存过返回空列表，格式不对的格子跳过。"""
+    value = load_settings().get(_KEY_COLOR_DIALOG_CUSTOM)
+    if not isinstance(value, list):
+        return []
+    return [c if _is_hex_color(c) else "" for c in value]
+
+
+def set_color_dialog_custom_colors(colors: list[str]) -> None:
+    colors = [c for c in colors if _is_hex_color(c)]
+    data = load_settings()
+    if data.get(_KEY_COLOR_DIALOG_CUSTOM) == colors:
+        return
+    data[_KEY_COLOR_DIALOG_CUSTOM] = colors
+    save_settings(data)
 
 
 def set_click_effect_colors(effect: str, colors: tuple[str, str] | None) -> None:

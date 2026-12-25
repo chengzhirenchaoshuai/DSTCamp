@@ -17,7 +17,7 @@ from PySide6.QtGui import (
     QPainterPath, QPen, QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QColorDialog, QDialog, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QToolTip, QVBoxLayout,
     QWidget,
 )
@@ -29,8 +29,9 @@ from dstools.shared import folder_access, windows_defender
 from dstools.qt.threads import run_async
 from dstools.qt.widgets import ToggleSwitch, section_card
 from dstools.shared.app_settings import (
-    get_backup_auto_enabled, get_backup_interval_minutes, get_backup_retention, get_lite_mode_enabled,
-    set_backup_auto_enabled, set_backup_interval_minutes, set_backup_retention,
+    get_backup_auto_enabled, get_backup_interval_minutes, get_backup_retention, get_color_dialog_custom_colors,
+    get_lite_mode_enabled, set_backup_auto_enabled, set_backup_interval_minutes, set_backup_retention,
+    set_color_dialog_custom_colors,
 )
 
 
@@ -317,6 +318,18 @@ def ask_yes_no(parent, title: str, text: str, min_width: int = 0, danger: bool =
                (t("dlg.confirm_btn"), True, "danger" if danger else "primary")]
     return bool(MessageDialog(parent, "question", title, text, buttons, default=not danger, escape=False,
                               size=width_tier(min_width), rich=rich).ask())
+
+
+def pick_color(parent, initial: str, title: str) -> str | None:
+    """Qt 自带取色窗口，返回选中的 #rrggbb，取消返回 None。
+    窗口里的「自定义颜色」Qt 6 不保存（已实测：关窗、退出后新进程读到的都是空白），
+    打开前从设置填回，关闭后不论确定还是取消都存回设置，下次打开还在。"""
+    for index, color in enumerate(get_color_dialog_custom_colors()[:QColorDialog.customCount()]):
+        if color:
+            QColorDialog.setCustomColor(index, QColor(color))
+    chosen = QColorDialog.getColor(QColor(initial), parent, title)
+    set_color_dialog_custom_colors([QColorDialog.customColor(i).name() for i in range(QColorDialog.customCount())])
+    return chosen.name() if chosen.isValid() else None
 
 
 def ask_choice(parent, title: str, text: str, choices: list[tuple[str, str]], default: str = "",

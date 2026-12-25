@@ -9,9 +9,9 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QFont, QImageReader, QIntValidator, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
@@ -350,10 +350,10 @@ class SettingsWindow(dialogs.Dialog):
         def pick(index: int) -> None:
             kind = app_settings.get_click_effect()
             colors = list(click_effect.effect_colors(kind))
-            chosen = QColorDialog.getColor(QColor(colors[index]), self, t("settings.click_colors_pick_title"))
-            if not chosen.isValid():
+            chosen = dialogs.pick_color(self, colors[index], t("settings.click_colors_pick_title"))
+            if chosen is None:
                 return
-            colors[index] = chosen.name()
+            colors[index] = chosen
             app_settings.set_click_effect_colors(kind, (colors[0], colors[1]))
             refresh()
 
