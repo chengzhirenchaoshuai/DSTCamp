@@ -1123,6 +1123,8 @@ class MainWindow(QWidget):
         if old_lang == lang:
             return
         set_lang(lang)
+        from dstools.qt import qt_translation
+        qt_translation.apply(lang)  # Qt 自己画的界面（取色窗口、右键菜单等）也跟着换
         # 先把所有已创建控件上的静态文字按对照表换掉（各页面构造时写死的按钮/标签），
         # 再走下面各部分自己的 retranslate 和页面刷新，补上带参数的动态文字。
         from dstools.qt.retranslate import retranslate_all_widgets

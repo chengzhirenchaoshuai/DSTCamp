@@ -33,6 +33,10 @@ def _application() -> QApplication:
     if app is None:
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)  # 托盘常驻；也避免确认弹窗关闭时误触发退出
+        # Qt 自己画的界面（取色窗口、右键菜单等）跟随界面语言
+        from dstools.i18n import get_lang
+        from dstools.qt import qt_translation
+        qt_translation.apply(get_lang())
     return app
 
 
