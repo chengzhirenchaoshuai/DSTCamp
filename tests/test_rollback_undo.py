@@ -92,6 +92,11 @@ def test_copy_mode_and_keep_limit() -> None:
             ru.save_newer(cluster, 3, move=False)
         assert len(ru.list_sets(cluster)) == ru.KEEP_SETS
         assert stray.is_file() and not (copied.path / ru.MANIFEST_NAME).exists()
+        # 专服还没执行回档（原文件原样都在）时不提供撤销；专服删掉更新的快照后才可撤销
+        assert ru.latest_usable(cluster) is None
+        for path in list(cluster.rglob("000000000[45]*")):
+            path.unlink()
+        assert ru.latest_usable(cluster) == ru.list_sets(cluster)[0]
 
 
 if __name__ == "__main__":

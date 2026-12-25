@@ -4617,6 +4617,15 @@ class LocalServicePage(Page):
         forget_resume_shards([(key, name) for key, names in resume.items() for name in names])
         self._auto_restart.log_resume("启动恢复", "用户在倒计时中取消了恢复，已清空待恢复的世界")
 
+    def auto_start_pending(self, cluster) -> bool:
+        """这个存档马上可能被无人值守流程拉起：崩溃/更新重启在排队或等令牌，或打开软件时恢复正在倒计时。
+        回档窗口据此不让停服回档，免得移动快照文件时专服刚好启动。"""
+        if self._auto_restart.busy(cluster):
+            return True
+        pending = getattr(self.window(), "launch_resume_pending", None)
+        return bool(pending and pending()
+                    and any(c.path == cluster.path for c in self.resumable_clusters(get_resume_shards())))
+
     def resumable_clusters(self, resume: dict[str, list[str]]) -> list:
         """记下的世界里能自动恢复的存档：Steam 服务器存档（本地存档、WeGame、已删除的不恢复）。"""
         return [cluster for cluster in self.ctx.env.clusters

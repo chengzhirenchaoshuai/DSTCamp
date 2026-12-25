@@ -1104,6 +1104,10 @@ class MainWindow(QWidget):
         self._resume_notice.setVisible(False)
         self.pages["local"].resume_after_launch()
 
+    def launch_resume_pending(self) -> bool:
+        """打开软件时恢复上次的服务器正在倒计时。"""
+        return self._resume_timer.isActive()
+
     def _cancel_launch_resume(self) -> None:
         if not self._resume_timer.isActive():
             return

@@ -45,6 +45,7 @@ class UndoSet:
     newest_day: int | None          # 它的天数（游戏显示的第几天）
     newest_saved_at: float          # 它的保存时刻
     world_slots: tuple[int, ...] = ()  # 留底里主世界的快照编号（界面显示"共几份"）
+    copied: bool = False            # 运行中回档复制出来的（原文件交给专服删）；移动出来的为 False
 
 
 def _shard_dirs(cluster_path: Path) -> list[Path]:
@@ -107,10 +108,11 @@ def _write_manifest(path: Path, data: dict) -> None:
     os.replace(tmp, path / MANIFEST_NAME)
 
 
-def save_newer(cluster_path: Path, target: int, *, move: bool) -> UndoSet | None:
+def save_newer(cluster_path: Path, target: int, *, move: bool, prune: bool = True) -> UndoSet | None:
     """把各世界编号比 target 新的快照复制（move=False）或移动到一份新留底；没有这样的文件返回 None。
 
-    移动中途出错时把已移走的放回原处再抛出，存档保持原样。"""
+    移动中途出错时把已移走的放回原处再抛出，存档保持原样。prune=False 时先不清理更早的留底：
+    运行中回档要等专服确认执行后再调 prune_sets()，命令没发出去时不白白删掉最老的一份。"""
     cluster_path = Path(cluster_path)
     sessions = current_sessions(cluster_path)
     sources = []
@@ -143,6 +145,7 @@ def save_newer(cluster_path: Path, target: int, *, move: bool) -> UndoSet | None
             "newest_day": newest.day if newest else None,
             "newest_saved_at": newest.saved_at if newest else 0.0,
             "world_slots": world_slots,
+            "copied": not move,
         }
         _write_manifest(set_dir, data)
     except Exception:
@@ -157,7 +160,8 @@ def save_newer(cluster_path: Path, target: int, *, move: bool) -> UndoSet | None
                 pass
         _remove_empty_dirs(set_dir)
         raise
-    _prune(cluster_path)
+    if prune:
+        prune_sets(cluster_path)
     return _load(set_dir)
 
 
@@ -171,6 +175,7 @@ def _load(set_dir: Path) -> UndoSet | None:
             tuple(str(f) for f in data["files"]), int(data.get("newest_slot") or 0),
             data.get("newest_day"), float(data.get("newest_saved_at") or 0.0),
             tuple(int(s) for s in data.get("world_slots") or ()),
+            data.get("copied") is True,
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -187,8 +192,30 @@ def list_sets(cluster_path: Path) -> list[UndoSet]:
     return sorted(sets, key=lambda s: s.created, reverse=True)
 
 
+def _original_path(cluster_path: Path, rel: str) -> Path:
+    shard, session_id, *rest = rel.split("/")
+    return Path(cluster_path) / shard / "save" / "session" / session_id / Path(*rest)
+
+
+def _unchanged(cluster_path: Path, undo: UndoSet) -> bool:
+    """复制出来的留底在存档里原样都还在（运行中回档没真正执行）：这时撤销什么也不会改变。
+    copy2 保留修改时间，按大小与修改时间（纳秒）都相同判断；备份目录所在盘时间精度不够时判为已变，照常提供撤销。"""
+    if not undo.copied:
+        return False
+    for rel in undo.files:
+        try:
+            saved = (undo.path / rel).stat()
+            current = _original_path(cluster_path, rel).stat()
+        except OSError:
+            return False
+        if saved.st_size != current.st_size or saved.st_mtime_ns != current.st_mtime_ns:
+            return False
+    return True
+
+
 def latest_usable(cluster_path: Path) -> UndoSet | None:
-    """最近一份能撤销的留底：各世界会话号都与当前一致，且留底文件都还在。"""
+    """最近一份能撤销的留底：各世界会话号都与当前一致，留底文件都还在，且存档已不是留底时的样子
+    （运行中回档没收到专服回音时留底会保留，若其实没执行，原文件都还在，不提供撤销）。"""
     sets = list_sets(cluster_path)
     if not sets:
         return None
@@ -197,6 +224,8 @@ def latest_usable(cluster_path: Path) -> UndoSet | None:
     if any(current.get(shard) != sid for shard, sid in newest.sessions.items()):
         return None
     if not all((newest.path / rel).is_file() for rel in newest.files):
+        return None
+    if _unchanged(Path(cluster_path), newest):
         return None
     return newest
 
@@ -229,7 +258,8 @@ def _remove_empty_dirs(root: Path) -> None:
         pass
 
 
-def _prune(cluster_path: Path) -> None:
+def prune_sets(cluster_path: Path) -> None:
+    """只留最近 KEEP_SETS 份留底，更早的删掉。"""
     for old in list_sets(cluster_path)[KEEP_SETS:]:
         discard(old)
 
@@ -248,8 +278,7 @@ def restore(cluster_path: Path, undo: UndoSet) -> UndoSet | None:
     moved: list[tuple[Path, Path]] = []
     try:
         for rel in undo.files:
-            shard, session_id, *rest = rel.split("/")
-            dest = cluster_path / shard / "save" / "session" / session_id / Path(*rest)
+            dest = _original_path(cluster_path, rel)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(undo.path / rel), str(dest))
             moved.append((undo.path / rel, dest))
@@ -260,12 +289,9 @@ def restore(cluster_path: Path, undo: UndoSet) -> UndoSet | None:
             except OSError:
                 pass
         if swapped is not None:
-            restore_files = [(swapped.path / rel, rel) for rel in swapped.files]
-            for source, rel in restore_files:
-                shard, session_id, *rest = rel.split("/")
+            for rel in swapped.files:
                 try:
-                    shutil.move(str(source), str(cluster_path / shard / "save" / "session" / session_id
-                                                 / Path(*rest)))
+                    shutil.move(str(swapped.path / rel), str(_original_path(cluster_path, rel)))
                 except OSError:
                     pass
             discard(swapped)
