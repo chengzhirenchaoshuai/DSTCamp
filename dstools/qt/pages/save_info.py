@@ -663,15 +663,21 @@ class SaveInfoPage(Page):
 
     def _confirm_switch(self, cluster, plan, game_open: bool) -> None:
         title = t("save.switch_session_title")
-        lines = []
+        # 只写天数，不列会话 ID：天数变化相同的世界合成一行，要切换的在前、不变的在后
+        def day_of(brief) -> str:
+            if brief is None:
+                return t("save.switch_session_no_current")
+            return t("local.save_day", day=brief.day) if brief.day is not None else t("local.save_day_unknown")
+
+        groups: dict[tuple, list[str]] = {}
         for item in plan:
-            current = self._brief_text(item.current_brief) if item.current_brief else (
-                item.current or t("save.switch_session_no_current"))
-            if item.target is None:
-                lines.append(t("save.switch_session_keep_line", shard=item.shard, current=current))
-            else:
-                lines.append(t("save.switch_session_line", shard=item.shard, current=current,
-                               target=self._brief_text(item.target)))
+            key = (item.target is None, day_of(item.current_brief), day_of(item.target) if item.target else "")
+            groups.setdefault(key, []).append(item.shard)
+        lines = []
+        for (keep, current, target), shards in sorted(groups.items(), key=lambda kv: kv[0][0]):
+            names = "、".join(shards)
+            lines.append(t("save.switch_session_keep_line", shards=names, current=current) if keep
+                         else t("save.switch_session_line", shards=names, current=current, target=target))
         message = t("save.switch_session_confirm", name=cluster.name, details="\n".join(lines))
         if game_open:
             message += t("save.switch_session_game_open")
