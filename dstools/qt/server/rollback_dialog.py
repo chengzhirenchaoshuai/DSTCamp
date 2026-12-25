@@ -227,10 +227,8 @@ class RollbackDialog(dialogs.Dialog):
         self._area.setWidget(inner)
         self.body.addWidget(self._area, 1)
 
+        # 说明文案都控制在一行内，切换选中时上面的存档列表才不会跟着变短变长
         self._summary = self.text_label("", size_key="FONT_SIZE_BASE")
-        # 说明有时一行有时两行，固定预留两行并靠上，免得切换选中时上面的存档列表跟着变短变长
-        self._summary.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self._summary.setMinimumHeight(self._summary.fontMetrics().lineSpacing() * 2)
         self.body.addWidget(self._summary)
 
         # 撤销上次回档：淡底圆角条，左边说明留底的是哪几份，右边按钮；没有可撤销的留底时整条隐藏
