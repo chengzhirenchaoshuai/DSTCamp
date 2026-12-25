@@ -728,7 +728,7 @@ def set_button_tiers_enabled(value: bool) -> None:
 
 
 def get_click_ripple_enabled() -> bool:
-    """点按钮时是否显示波纹，默认开启；轻量模式下不论开关都不显示。"""
+    """在软件里点击时是否显示光圈特效，默认开启；轻量模式下不论开关都不显示。"""
     return load_settings().get(_KEY_CLICK_RIPPLE, True) is not False
 
 

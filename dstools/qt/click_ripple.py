@@ -1,52 +1,33 @@
-"""点按钮时的波纹特效：从点击位置向外扩散一圈半透明圆，约 0.4 秒淡出。
+"""全局点击特效：在软件里任意位置按下鼠标左键，点击处泛起一圈强调色光圈，约 0.45 秒扩散淡出。
 
-只在开关打开时给整个程序装一个事件过滤器（只看鼠标左键按下），按下按钮时临时建一个盖在按钮上、
-不接收鼠标的子控件画波纹，动画结束即删除，平时不给任何按钮增加开销。轻量模式（不播动画）下不显示。
-波纹颜色取按钮按下时的文字色，保证在各主题、各类按钮的按下底色上都看得见。
+只在开关打开时给整个程序装一个事件过滤器（只看鼠标左键按下）。每次点击在被点控件所在窗口的最上层
+临时建一个只有光圈大小、不接收鼠标的子控件来画，动画结束即删除，平时没有额外开销。
+轻量模式（不播动画）下不显示。下拉列表、菜单是独立的小窗口，点选后随即关闭，特效也跟着消失。
 """
 
-import math
-
-import shiboken6
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QWidget
 
 from dstools.qt.theme import theme
 from dstools.shared import app_settings
 
-_DURATION_MS = 400
-_START_ALPHA = 0.35  # 波纹刚出现时的不透明度，随扩散线性淡到 0
-_FLAT_RADIUS = 5  # flat 按钮的圆角（与 theme.qss 一致），波纹裁在圆角内
-
-
-def _ripple_color(button: QPushButton) -> QColor | None:
-    """按钮按下时的文字色；链接式按钮没有底色，不画波纹。"""
-    if button.property("link") in (True, "true"):
-        return None
-    if button.property("flat") in (True, "true"):
-        return theme.color("PRIMARY")
-    variant = button.property("variant")
-    if variant == "secondary" and (theme.button_tiers or button.property("choice") in (True, "true")):
-        if button.property("risky") in (True, "true"):
-            return theme.color("ERROR")
-        return QColor(theme.secondary_active_text())
-    return theme.color("ON_PRIMARY")
+_DURATION_MS = 450
+_MAX_RADIUS = 26  # 光圈扩散到的最大半径（逻辑像素）
+_FILL_ALPHA = 0.28  # 内部填充刚出现时的不透明度，随扩散淡到 0
+_RING_ALPHA = 0.85  # 外圈描边刚出现时的不透明度
+_RING_WIDTH = 2.0
 
 
 class _Ripple(QWidget):
-    """盖在按钮上的一次性波纹层：铺满按钮、不接收鼠标，动画结束自行删除。"""
+    """盖在窗口最上层的一次性光圈：只有光圈大小、不接收鼠标，动画结束自行删除。"""
 
-    def __init__(self, button: QPushButton, center: QPointF, color: QColor):
-        super().__init__(button)
+    def __init__(self, window: QWidget, center: QPoint):
+        super().__init__(window)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setGeometry(button.rect())
-        self._center = center
-        self._color = color
-        self._rounded = button.property("flat") in (True, "true")
-        # 扩散到离点击位置最远的角，波纹恰好盖满整个按钮
-        w, h = button.width(), button.height()
-        self._max_radius = max(math.hypot(x - center.x(), y - center.y()) for x in (0, w) for y in (0, h))
+        size = 2 * (_MAX_RADIUS + int(_RING_WIDTH) + 1)
+        self.setGeometry(center.x() - size // 2, center.y() - size // 2, size, size)
+        self._color = theme.color("ACCENT")
         self._progress = 0.0
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(_DURATION_MS)
@@ -55,6 +36,7 @@ class _Ripple(QWidget):
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._step)
         self._anim.finished.connect(self.deleteLater)
+        self.raise_()
         self.show()
         self._anim.start()
 
@@ -65,26 +47,33 @@ class _Ripple(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._rounded:
-            clip = QPainterPath()
-            clip.addRoundedRect(self.rect(), _FLAT_RADIUS, _FLAT_RADIUS)
-            painter.setClipPath(clip)
-        color = QColor(self._color)
-        color.setAlphaF(_START_ALPHA * (1.0 - self._progress))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(color)
-        radius = self._max_radius * self._progress
-        painter.drawEllipse(self._center, radius, radius)
+        fade = 1.0 - self._progress
+        radius = max(1.0, _MAX_RADIUS * self._progress)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        fill = QColor(self._color)
+        fill.setAlphaF(_FILL_ALPHA * fade)
+        ring = QColor(self._color)
+        ring.setAlphaF(_RING_ALPHA * fade)
+        painter.setPen(QPen(ring, _RING_WIDTH))
+        painter.setBrush(fill)
+        painter.drawEllipse(center, radius, radius)
 
 
 class _RippleFilter(QObject):
+    def __init__(self):
+        super().__init__()
+        self._last = None  # 同一次按下会沿父控件逐级派发，每级都经过过滤器，只画一次
+
     def eventFilter(self, obj, event) -> bool:
-        if (event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QPushButton)
-                and event.button() == Qt.MouseButton.LeftButton and obj.isEnabled()
-                and not app_settings.get_lite_mode_enabled()):
-            color = _ripple_color(obj)
-            if color is not None and shiboken6.isValid(obj):
-                _Ripple(obj, event.position(), color)
+        if (event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget)
+                and event.button() == Qt.MouseButton.LeftButton):
+            global_pos = event.globalPosition().toPoint()
+            key = (event.timestamp(), global_pos.x(), global_pos.y())
+            if key != self._last:
+                self._last = key
+                if not app_settings.get_lite_mode_enabled():
+                    window = obj.window()
+                    _Ripple(window, window.mapFromGlobal(global_pos))
         return False
 
 
