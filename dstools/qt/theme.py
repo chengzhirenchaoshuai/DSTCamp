@@ -805,8 +805,8 @@ class Theme(QObject):
             {secondary} {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
                 border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
             /* 次要按钮悬停明显加深、描边不透明，但不整块变实心：免得和主按钮、选中的单选项混淆 */
-            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 160)}; border-color: {c['PRIMARY']}; }}
-            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 200)}; border-color: {c['PRIMARY']};
+            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 190)}; border-color: {c['PRIMARY']}; }}
+            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 225)}; border-color: {c['PRIMARY']};
                 padding: 6px 15px 4px 15px; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover {{ background: {QColor(c['ERROR']).darker(120).name()}; }}
