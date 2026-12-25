@@ -776,6 +776,11 @@ class Theme(QObject):
         # 按钮分主次（默认开）：次要按钮淡主题色底，有后果的悬停时文字、描边变红。用户在设置里关掉后，
         # 次要按钮和主按钮一样实心，有后果的悬停时整块变红；设置窗口里的单选按钮（choice）靠主次表示
         # 选中哪一项，始终保留次要样式。
+        # 次要按钮悬停/按下时底色接近实心主题色，文字在 TEXT 与 ON_PRIMARY 中取对比度高的
+        # （浅色暮光主题的 TEXT 压在主题色上看不清）
+        primary = QColor(c['PRIMARY'])
+        secondary_active_text = max((c['TEXT'], c['ON_PRIMARY']),
+                                    key=lambda text: _contrast_ratio(QColor(text), primary))
         if self._button_tiers:
             secondary = 'QPushButton[variant="secondary"]'
             # 底色保持较浅，红字才看得清
@@ -804,9 +809,11 @@ class Theme(QObject):
                 border: 1px solid {_rgba(c['TEXT_MUTED'], 70)}; padding: 5px 15px; }}
             {secondary} {{ background: {_rgba(c['PRIMARY'], 70)}; color: {c['TEXT']};
                 border: 1px solid {_rgba(c['PRIMARY'], 170)}; padding: 5px 15px; font-weight: normal; }}
-            /* 次要按钮悬停明显加深、描边不透明，但不整块变实心：免得和主按钮、选中的单选项混淆 */
-            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 190)}; border-color: {c['PRIMARY']}; }}
-            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 225)}; border-color: {c['PRIMARY']};
+            /* 次要按钮悬停、按下明显加深（用户要求），描边不透明；底色仍留一点透明，不完全等同主按钮 */
+            {secondary}:hover {{ background: {_rgba(c['PRIMARY'], 215)}; border-color: {c['PRIMARY']};
+                color: {secondary_active_text}; }}
+            {secondary}:pressed {{ background: {_rgba(c['PRIMARY'], 240)}; border-color: {c['PRIMARY']};
+                color: {secondary_active_text};
                 padding: 6px 15px 4px 15px; }}
             QPushButton[variant="danger"] {{ background: {c['ERROR']}; color: {c['ON_PRIMARY']}; }}
             QPushButton[variant="danger"]:hover {{ background: {QColor(c['ERROR']).darker(120).name()}; }}

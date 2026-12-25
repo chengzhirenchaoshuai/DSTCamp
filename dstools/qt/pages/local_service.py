@@ -1054,7 +1054,6 @@ class LocalServicePage(Page):
         self._logs_btn.setToolTip(t("local.get_logs_tip"))
         self._logs_btn.clicked.connect(self._get_logs)
         self._net_check_btn = dialogs.style_button(QPushButton(t("local.net_check_btn")), "secondary")
-        self._net_check_btn.setToolTip(t("local.net_check_tip"))
         self._net_check_btn.clicked.connect(self._run_network_check)
         # 只调小字号（直角边框是全局默认）。QPushButton 默认横向策略会随窗口拉伸，需固定宽度
         buttons = (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._logs_btn,
