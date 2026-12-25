@@ -274,7 +274,6 @@ class SaveInfoPage(Page):
         self._bundle_button.setText(t("save.bundle_running") if self._bundle_running else t("save.bundle_btn"))
         self._bundle_button.setToolTip(t("save.bundle_hover"))
         self._rollback_button.setText(t("local.rollback_btn"))
-        self._rollback_button.setToolTip(t("save.rollback_hover"))
         self._manage_button.setText(t("save.backup_management"))
         self._backup_now_item.setText(t("save.backup_now"))
         self._restore_item.setText(t("save.backup_list_title"))
@@ -446,47 +445,55 @@ class SaveInfoPage(Page):
                 avatar.setPixmap(pixmap)
         row_layout.addWidget(avatar)
 
+        # 中间三行：昵称（查不到时用角色名）+ 角色名小标签 → 四项状态 → 上线记录与各种 ID（小字淡色）
         body = QVBoxLayout()
-        body.setSpacing(2)
-        title = (f"{t('save.player_id_label')}: {player.player_id}" if player.parse_error
-                 else player.character_name)
-        body.addWidget(_label(title, size_key="FONT_SIZE_BASE", bold=True, muted=False))
-
-        pending = t("save.player_pending")
+        body.setSpacing(3)
         account_id, nickname = player.identity or ("", "")
-        parts = []
-        if player.connection_times:
-            parts.append(t("save.player_connection_fragment",
-                           last=player.connection_times[-1], count=len(player.connection_times)))
-        parts.append(t("save.player_identity_fragment", id=account_id or pending))
-        parts.append(t("save.player_nickname_fragment", nickname=nickname or pending))
-        body.addWidget(_label("  ·  ".join(parts)))
-
-        id_row = QHBoxLayout()
-        id_row.addWidget(_label(f"{t('save.player_id_label')}: {player.player_id}"))
-        id_row.addSpacing(12)
-        id_row.addWidget(_label(f"{t('save.player_note_label')}:"))
-        note = QLineEdit(player.note)
-        note.setFixedWidth(180)
-        note.setFont(theme.font("FONT_SIZE_XS"))
-        # 备注框比全局输入框矮一些：上下内边距收小并固定高度。
-        note.setStyleSheet("padding: 1px 8px;")
-        note.setFixedHeight(22)
-        # 按玩家标识全局存一份备注；回车/失焦提交（输入法组词时 Qt 不会提前触发 editingFinished）
-        note.editingFinished.connect(
-            lambda pid=player.player_id, edit=note: set_player_note(pid, edit.text().strip()))
-        id_row.addWidget(note)
-        id_row.addStretch()
-        body.addLayout(id_row)
+        if player.parse_error:
+            # 这个世界里没有可读的角色存档（如角色此刻在另一个世界），只能认出是谁
+            tag = t("save.player_no_character")
+        else:
+            tag = player.character_name if nickname else ""
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(_label(nickname or (player.player_id if player.parse_error else player.character_name),
+                                  size_key="FONT_SIZE_BASE", bold=True, muted=False))
+        if tag:
+            name_row.addWidget(_label(tag, size_key="FONT_SIZE_SM"), 0, Qt.AlignmentFlag.AlignBottom)
+        name_row.addStretch()
+        body.addLayout(name_row)
 
         if not player.parse_error:
             def fmt(value):
                 return "?" if value is None else (f"{value:.0f}" if isinstance(value, float) else str(value))
-            body.addWidget(_label(
-                f"{t('save.stat_health')}: {fmt(player.health)}   {t('save.stat_sanity')}: {fmt(player.sanity)}"
-                f"   {t('save.stat_hunger')}: {fmt(player.hunger)}"
-                f"   {t('save.stat_temperature')}: {fmt(player.temperature)}"))
+            stats = [(t("save.stat_health"), fmt(player.health)), (t("save.stat_sanity"), fmt(player.sanity)),
+                     (t("save.stat_hunger"), fmt(player.hunger)),
+                     (t("save.stat_temperature"), fmt(player.temperature) + ("°" if player.temperature is not None
+                                                                            else ""))]
+            body.addWidget(_label("  ·  ".join(f"{name} {value}" for name, value in stats),
+                                  size_key="FONT_SIZE_SM", muted=False))
+
+        meta = []
+        if player.connection_times:
+            meta.append(t("save.player_connection_fragment",
+                          last=player.connection_times[-1], count=len(player.connection_times)))
+        meta.append(t("save.player_identity_fragment", id=account_id or t("save.player_pending")))
+        meta.append(t("save.player_id_fragment", id=player.player_id))
+        body.addWidget(_label("  ·  ".join(meta)))
         row_layout.addLayout(body, 1)
+
+        # 右侧：备注框（按玩家标识全局存一份，所有存档通用）和打开角色存档所在文件夹
+        note = QLineEdit(player.note)
+        note.setPlaceholderText(t("save.player_note_label"))
+        note.setFixedWidth(180)
+        note.setFont(theme.font("FONT_SIZE_XS"))
+        # 备注框比全局输入框矮一些：上下内边距收小并固定高度。
+        note.setStyleSheet("padding: 1px 8px;")
+        note.setFixedHeight(26)
+        # 回车/失焦提交（输入法组词时 Qt 不会提前触发 editingFinished）
+        note.editingFinished.connect(
+            lambda pid=player.player_id, edit=note: set_player_note(pid, edit.text().strip()))
+        row_layout.addWidget(note, 0, Qt.AlignmentFlag.AlignVCenter)
 
         open_path = dialogs.style_button(QPushButton(t("save.player_open_path")), "secondary")
         open_path.setEnabled(bool(player.save_file))
