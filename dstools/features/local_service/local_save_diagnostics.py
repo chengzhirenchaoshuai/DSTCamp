@@ -330,8 +330,6 @@ class LocalSaveWatcher:
         # 没被监视的日志：路径 -> (修改时间, 大小, 开头记录的客户端 PID)；没变就不再读开头
         self._heads: dict[str, tuple[int, int, int | None]] = {}
         self._client_logs: dict[str, _ClientLog] = {}
-        # 见过没有游戏客户端在运行：之后启动的客户端，client_log.txt 里全是新内容
-        self._seen_no_client = False
 
     @property
     def watching(self) -> bool:
@@ -348,10 +346,10 @@ class LocalSaveWatcher:
         self._hosting_since = {pid: self._hosting_since.get(pid, now) for pid in hosting}
         clients = {pid for pid, _parent, image in processes if image in _CLIENT_IMAGES}
         events: list[LiveEvent] = []
-        if not clients:
-            self._seen_no_client = True
         if clients or any(log.run is not None for log in self._client_logs.values()):
             self._step_client_logs(clusters, bool(clients), now, events)
+        else:
+            self._skip_old_client_logs(clusters)
         if not hosting and not self._watched:
             return events
         if hosting and discover:
@@ -366,12 +364,26 @@ class LocalSaveWatcher:
         return events
 
     # ── 不带洞穴：世界跑在客户端里，读 client_log.txt ──────────────────
+    def _skip_old_client_logs(self, clusters) -> None:
+        """没有客户端在运行：现有内容都是上次游戏的，记下开头并跳过。之后启动的客户端换出新文件（开头变了）才从头读，
+        免得进程已出现、日志还没轮换时把旧日志当成新内容。"""
+        for root in {Path(cluster.path).parent.parent for cluster in clusters}:
+            path = root / CLIENT_LOG_NAME
+            log = self._client_logs.setdefault(str(path), _ClientLog(path))
+            log.primed, log.pending = True, None
+            try:
+                with path.open("rb") as stream:
+                    log.head = stream.read(_IDENTITY_BYTES)
+                    log.pos = stream.seek(0, 2)
+            except OSError:
+                log.head, log.pos = b"", 0
+
     def _step_client_logs(self, clusters, client_running: bool, now: float, events) -> None:
         roots = {Path(cluster.path).parent.parent for cluster in clusters}
         for root in roots:
             key = str(root / CLIENT_LOG_NAME)
             log = self._client_logs.setdefault(key, _ClientLog(root / CLIENT_LOG_NAME))
-            first = not log.primed and not self._seen_no_client
+            first = not log.primed
             while self._read_client_log(log, clusters, now, events, fresh=not first):
                 pass
             log.primed = True
@@ -483,15 +495,16 @@ class LocalSaveWatcher:
 
     @staticmethod
     def _client_run_cluster(log: _ClientLog, clusters, now: float, fresh: bool):
-        """按会话 ID 找存档（存档里有同名会话文件夹）；新世界没有时按刚改写的 cluster.ini。"""
-        if log.session:
-            for cluster in clusters:
-                if any((Path(shard.path) / "save" / "session" / log.session).is_dir() for shard in cluster.shards):
-                    return cluster
-        if not fresh:
+        """按会话 ID 找存档（存档里有同名会话文件夹），复制出来的存档会话 ID 相同，取 cluster.ini 最近改写的
+        （开存档时游戏会重写它）；新世界还没有会话文件夹时按刚改写的 cluster.ini。"""
+        matched = [cluster for cluster in clusters if log.session and any(
+            (Path(shard.path) / "save" / "session" / log.session).is_dir() for shard in cluster.shards)]
+        if len(matched) == 1:
+            return matched[0]
+        if not matched and not fresh:
             return None
-        newest, newest_time = None, now - _NEW_WORLD_SECONDS
-        for cluster in clusters:
+        newest, newest_time = (matched[0], 0.0) if matched else (None, now - _NEW_WORLD_SECONDS)
+        for cluster in matched or clusters:
             try:
                 written = (Path(cluster.path) / "cluster.ini").stat().st_mtime
             except OSError:

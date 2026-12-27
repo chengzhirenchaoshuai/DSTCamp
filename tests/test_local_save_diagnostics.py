@@ -191,6 +191,17 @@ def test_live_watch_world_inside_client() -> None:
         assert kinds(step()) == [("attached", "Cluster_6"), ("started", "Cluster_6")]
         # 客户端退出：结束这次运行
         assert kinds(step(())) == [("detached", "Cluster_6")]
+        # 带错误的旧日志还没轮换、新客户端进程已出现：不当成新内容
+        _append(log, ["[00:00:00]: System Memory: old"] + run_lines + ready + error, "w")
+        watcher = LocalSaveWatcher()
+        assert step(()) == [] and step() == []
+        # 复制出来的存档会话 ID 相同：取 cluster.ini 刚被游戏改写的
+        (clusters[1].path / "Master" / "save" / "session" / session).mkdir(parents=True)
+        for age, cluster in zip((100, 0), clusters):
+            (cluster.path / "cluster.ini").write_text("[GAMEPLAY]\n", encoding="utf-8")
+            os.utime(cluster.path / "cluster.ini", (time.time() - age,) * 2)
+        _append(log, ["[00:00:00]: System Memory: newer"] + run_lines, "w")
+        assert kinds(step()) == [("attached", "Cluster_6"), ("started", "Cluster_6")]
 
 
 def test_save_open_inside_client_counts_as_running() -> None:

@@ -54,7 +54,10 @@ class LocalSaveWatch:
 
         def work():
             from dstools.shared.process_snapshot import snapshot_processes
-            return watcher.step(clusters, snapshot_processes() or [], skip, discover=discover)
+            processes = snapshot_processes()
+            if processes is None:
+                return []  # 快照失败不等于游戏退出了，这一轮跳过
+            return watcher.step(clusters, processes, skip, discover=discover)
 
         run_async(work, self._done, self._failed)
 
