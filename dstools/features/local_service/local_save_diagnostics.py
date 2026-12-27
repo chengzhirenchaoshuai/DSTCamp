@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from dstools.features.local_service.dedicated_server import (
 )
 from dstools.features.local_service.mod_outdated_watch import parse_mod_loading_name
 from dstools.features.local_service.server_diagnostics import (
+    _LUAJIT_RESTART_RE,
     DiagnosticReport,
     ModErrorCollector,
     analyze_mod_loading,
@@ -43,6 +45,8 @@ _CURRENT_TIME_RE = re.compile(r"Current time:\s*(.+?)\s*$")
 _ARG_SPLIT_RE = re.compile(r"\s+(?=-[A-Za-z_]+(?:\s|$))")
 # 正常关服的最后一行（本体 C++ 输出）；回主菜单、c_shutdown 都会打印
 _SHUTDOWN_MARKER = "shutting down"
+# 实时诊断用的日志窗口，与开服控制台一致
+RECENT_LINES = 700
 
 
 def parse_launch_args(lines) -> dict[str, str]:
@@ -58,6 +62,8 @@ def parse_launch_args(lines) -> dict[str, str]:
             if not part.startswith("-"):
                 continue
             name, _, value = part[1:].partition(" ")
+            if name == "token":
+                continue  # 客户端向 Klei 申请的临时令牌，用不上也不留
             args[name] = value.strip().replace("\\\\", "\\")
         return args
     return {}
@@ -85,23 +91,37 @@ class ShardRun:
     mod_display: dict[str, str] = field(default_factory=dict)  # Mod ID -> 「ID（名称）」
 
 
-def scan_shard_log(shard_name: str, log_path: Path, lines: list[str], is_master: bool) -> ShardRun:
-    """按开服控制台同一套规则（``ServerProcess._read_loop``）扫描整份日志，并给出诊断。"""
-    run = ShardRun(shard_name, Path(log_path), found=True)
-    run.launch_args = parse_launch_args(lines[:80])
-    collector = ModErrorCollector(run.mods_enabled)
-    real_start_seen = False
-    mod_context = None
-    for line in lines:
-        if not run.started_at:
-            m = _CURRENT_TIME_RE.search(line)
-            if m:
-                run.started_at = m.group(1)
+class ShardLogScanner:
+    """逐行消费一个世界一次运行的日志，规则同开服控制台（``ServerProcess._read_loop``）；离线扫描和实时监视共用。"""
+
+    def __init__(self, shard_name: str, log_path: Path, is_master: bool):
+        self.run = ShardRun(shard_name, Path(log_path), found=True)
+        self.is_master = is_master
+        self.recent: deque[str] = deque(maxlen=RECENT_LINES)  # 实时诊断用的最近一段日志
+        self.luajit_restarts = 0
+        self.last_line = ""
+        self._lines_seen = 0
+        self._collector = ModErrorCollector(self.run.mods_enabled)
+        self._real_start_seen = False
+        self._mod_context = None
+
+    def feed(self, line: str) -> bool:
+        """消费一行，返回这一行是否让世界刚刚完成启动。"""
+        run = self.run
+        self.recent.append(line)
+        self._lines_seen += 1
+        if line.strip():
+            self.last_line = line
+        if _LUAJIT_RESTART_RE.search(line):
+            self.luajit_restarts += 1
+        if self._lines_seen <= 80 and not run.launch_args and _COMMAND_LINE_MARKER in line:
+            run.launch_args = parse_launch_args((line,))
+        if not run.started_at and (m := _CURRENT_TIME_RE.search(line)):
+            run.started_at = m.group(1)
         if run.world_ready:
-            continue
-        collector.feed(line)
-        m = _MOD_ENABLING_RE.search(line)
-        if m:
+            return False
+        self._collector.feed(line)
+        if (m := _MOD_ENABLING_RE.search(line)):
             run.mods_enabled.add(m.group(1))
         elif (m := _MOD_LOADING_RE.search(line)):
             run.mods_loaded.add(mod_name_from_infoname(m.group(1), run.mods_enabled))
@@ -110,31 +130,49 @@ def scan_shard_log(shard_name: str, log_path: Path, lines: list[str], is_master:
                 run.mod_names[named[1]] = named[0]
         elif (m := _MOD_REGISTER_RE.search(line)):
             run.mods_loaded.add(m.group(1))
-        context = _MOD_CONTEXT_RE.search(line)
-        if context:
-            mod_context = mod_name_from_infoname(context.group(1), run.mods_enabled)
-        if "error loading mod!" in line.lower() and mod_context:
-            run.mods_failed.add(mod_context)
-        disabled = _MOD_DISABLED_RE.search(line)
-        if disabled:
+        if (context := _MOD_CONTEXT_RE.search(line)):
+            self._mod_context = mod_name_from_infoname(context.group(1), run.mods_enabled)
+        if "error loading mod!" in line.lower() and self._mod_context:
+            run.mods_failed.add(self._mod_context)
+        if (disabled := _MOD_DISABLED_RE.search(line)):
             run.mods_failed.add(mod_name_from_infoname(disabled.group(1), run.mods_enabled))
-        real_start_seen, ready_now = advance_world_ready_marker(line, is_master, real_start_seen)
+        self._real_start_seen, ready_now = advance_world_ready_marker(line, self.is_master, self._real_start_seen)
         if ready_now:
             run.world_ready = True
-    collector.finish()
-    run.mod_errors = dict(collector.errors)
-    last = next((line for line in reversed(lines) if line.strip()), "")
-    run.ended_normally = _SHUTDOWN_MARKER in last.lower()
-    if run.world_ready:
-        run.failed_mods = analyze_mod_loading(
-            enabled_mods=run.mods_enabled, loaded_mods=run.mods_loaded, failed_mods=run.mods_failed,
-        ).failed_mods
-    report = diagnose_server_failure(
-        shard_name=shard_name, exit_code=None, world_ready=run.world_ready, log_lines=lines,
-        enabled_mods=run.mods_enabled, loaded_mods=run.mods_loaded, ignore_token_conflict=True,
-    )
-    run.report = None if report is None or report.category in _SKIPPED_CATEGORIES else report
-    return run
+            self._collector.finish()
+            run.mod_errors = dict(self._collector.errors)
+            run.failed_mods = analyze_mod_loading(
+                enabled_mods=run.mods_enabled, loaded_mods=run.mods_loaded, failed_mods=run.mods_failed,
+            ).failed_mods
+        return ready_now
+
+    @property
+    def ended_normally(self) -> bool:
+        return _SHUTDOWN_MARKER in self.last_line.lower()
+
+    def diagnose(self, lines=None) -> ShardRun:
+        """按目前读到的内容给出诊断，写进并返回 ``run``；``lines`` 不传时用最近一段日志。"""
+        run = self.run
+        if not run.world_ready:
+            self._collector.finish()
+            run.mod_errors = dict(self._collector.errors)
+        run.ended_normally = self.ended_normally
+        report = diagnose_server_failure(
+            shard_name=run.shard_name, exit_code=None, world_ready=run.world_ready,
+            log_lines=self.recent if lines is None else lines,
+            enabled_mods=run.mods_enabled, loaded_mods=run.mods_loaded, ignore_token_conflict=True,
+            luajit_restarts=self.luajit_restarts,
+        )
+        run.report = None if report is None or report.category in _SKIPPED_CATEGORIES else report
+        return run
+
+
+def scan_shard_log(shard_name: str, log_path: Path, lines: list[str], is_master: bool) -> ShardRun:
+    """扫描一个世界的整份日志并给出诊断。"""
+    scanner = ShardLogScanner(shard_name, log_path, is_master)
+    for line in lines:
+        scanner.feed(line)
+    return scanner.diagnose(lines)
 
 
 def _resolve_display_names(run: ShardRun) -> None:
@@ -178,3 +216,203 @@ def analyze_local_save(cluster) -> list[ShardRun]:
         _resolve_display_names(run)
         runs.append(run)
     return runs
+
+
+# ── 实时监视：游戏客户端正在开的本地存档 ─────────────────────────────
+# 客户端开存档时拉起的专服是它的子进程（命令行带 -monitor_parent_process <客户端 PID>，客户端退出它也退出）。
+# 进程快照里"有专服子进程的客户端"就是正在开服的客户端，再按日志开头记录的这个 PID 认出是哪个存档、哪个世界。
+# 读不到别的进程的命令行也不要紧：日志里已经有了。
+_CLIENT_IMAGES = frozenset({"dontstarve_steam.exe", "dontstarve_steam_x64.exe"})
+_SERVER_IMAGES = frozenset({"dontstarve_dedicated_server_nullrenderer.exe",
+                            "dontstarve_dedicated_server_nullrenderer_x64.exe"})
+_HEAD_BYTES = 16384  # 命令行在日志第 27 行左右（约 2 KB）
+# 比对是否重写用的开头长度：开头是启动时的内存统计，每次运行都不同
+_IDENTITY_BYTES = 512
+_MAX_READ = 4 * 1024 * 1024  # 单次最多读这么多；世界生成时一次能刷几 MB，余下的下一轮再读
+# 发现日志时它在看到客户端开服之前就停止写入了：可能是这个客户端之前开过的存档，也可能是 DSTCamp 启动前
+# 就在跑、暂时没写日志的世界。两种都不报已有内容里的旧问题，只看之后新写的
+_STALE_SECONDS = 5
+
+
+def hosting_clients(processes) -> set[int]:
+    """进程快照 [(PID, 父 PID, 小写映像名)] 里有专服子进程的游戏客户端 PID。"""
+    clients = {pid for pid, _parent, image in processes if image in _CLIENT_IMAGES}
+    return {parent for _pid, parent, image in processes if image in _SERVER_IMAGES and parent in clients}
+
+
+def _read_head_args(path: Path) -> dict[str, str]:
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(_HEAD_BYTES)
+    except OSError:
+        return {}
+    return parse_launch_args(head.decode("utf-8", "replace").splitlines())
+
+
+@dataclass
+class LiveEvent:
+    """``started``：发现某个世界开始运行（界面据此清掉这个存档上次的提醒）；
+    ``finding``：发现问题，``run`` 带诊断结果或没加载上的 Mod。"""
+
+    kind: str
+    cluster: object
+    run: ShardRun
+
+
+@dataclass
+class _Watched:
+    cluster: object
+    path: Path
+    client_pid: int
+    scanner: ShardLogScanner
+    pos: int = 0
+    head: bytes = b""            # 文件开头一段，变了说明被重写（新日志可能在两次轮询之间就长过旧位置）
+    active: bool = True          # 这次运行是发现之后才开始或有新内容（否则结束时不按旧内容补报）
+    reported: bool = False       # 已报过诊断（每次运行只报一次，与控制台一致）
+    mods_reported: bool = False  # 已报过没加载上的 Mod
+    done: bool = False           # 这次运行已结束；文件被截断重写（再次开服）时重新开始
+
+
+class LocalSaveWatcher:
+    """实时诊断游戏客户端正在开的本地存档。``step()`` 会读盘，须在后台线程调用，且不能并发调用。"""
+
+    def __init__(self) -> None:
+        self._watched: dict[str, _Watched] = {}
+        self._hosting_since: dict[int, float] = {}
+
+    def step(self, clusters, processes, skip_paths=(), now: float | None = None) -> list[LiveEvent]:
+        """``clusters`` 为本地存档，``processes`` 为进程快照，``skip_paths`` 为 DSTCamp 自己正在开的存档路径。"""
+        import time
+
+        now = time.time() if now is None else now
+        hosting = hosting_clients(processes)
+        self._hosting_since = {pid: self._hosting_since.get(pid, now) for pid in hosting}
+        if not hosting and not self._watched:
+            return []
+        events: list[LiveEvent] = []
+        if hosting:
+            self._discover(clusters, hosting, set(map(str, skip_paths)), now, events)
+        for key, item in list(self._watched.items()):
+            self._read(item, events)
+            if item.client_pid not in hosting:
+                # 客户端退出或已没有专服子进程：这次运行结束，读完剩下的再收尾
+                self._finish(item, events)
+                del self._watched[key]
+        return events
+
+    def _discover(self, clusters, hosting, skip_paths, now, events) -> None:
+        from dstools.shared.shard_roles import master_shard
+
+        for cluster in clusters:
+            if str(cluster.path) in skip_paths:
+                continue
+            master = master_shard(cluster)
+            for shard in cluster.shards:
+                path = Path(shard.path) / LOG_NAME
+                if str(path) in self._watched:
+                    continue
+                try:
+                    client_pid = int(_read_head_args(path).get("monitor_parent_process", ""))
+                except ValueError:
+                    continue
+                if client_pid not in hosting:
+                    continue
+                try:
+                    stale = path.stat().st_mtime < self._hosting_since[client_pid] - _STALE_SECONDS
+                except OSError:
+                    continue
+                item = _Watched(cluster, path, client_pid, ShardLogScanner(shard.name, path, shard is master),
+                                active=not stale)
+                self._watched[str(path)] = item
+                while self._read(item, events, announce=False):
+                    pass  # 已有内容一次读完，免得下一轮被当成新内容检查
+                if not stale:
+                    events.append(LiveEvent("started", cluster, item.scanner.run))
+                    self._check(item, item.scanner.recent, events, check_all=True)
+
+    def _read(self, item: _Watched, events, announce: bool = True) -> bool:
+        """读新写入的完整行，返回是否还有没读完的（单次读取有上限）。"""
+        try:
+            size = item.path.stat().st_size
+            with item.path.open("rb") as stream:
+                head = stream.read(_IDENTITY_BYTES)
+        except OSError:
+            return False
+        rewritten = size < item.pos or not head.startswith(item.head)
+        item.head = head
+        if rewritten:
+            # 原地截断重写：同一个世界重新开服了（回主菜单后再开、重新生成世界）
+            self._finish(item, events)
+            shard = item.scanner.run.shard_name
+            item.scanner = ShardLogScanner(shard, item.path, item.scanner.is_master)
+            item.pos, item.active, item.reported, item.mods_reported, item.done = 0, True, False, False, False
+            if announce:
+                events.append(LiveEvent("started", item.cluster, item.scanner.run))
+        if size == item.pos:
+            return False
+        try:
+            with item.path.open("rb") as stream:
+                stream.seek(item.pos)
+                data = stream.read(min(size - item.pos, _MAX_READ))
+        except OSError:
+            return False
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            return False  # 最后一行还没写完
+        more = size - item.pos > _MAX_READ
+        item.pos += cut + 1
+        lines = data[:cut].decode("utf-8", "replace").splitlines()
+        became_ready = False
+        for line in lines:
+            became_ready = item.scanner.feed(line) or became_ready
+        if announce:
+            item.active = True
+            if not item.done:
+                self._check(item, lines, events, became_ready=became_ready)
+        return more
+
+    def _check(self, item: _Watched, lines, events, became_ready=False, check_all=False) -> None:
+        """与开服控制台相同的触发条件：启动失败、就绪后的 Lua 错误、LuaJIT 反复重载；世界就绪时报没加载上的 Mod。"""
+        from dstools.features.local_service.server_diagnostics import (
+            LUAJIT_RELOAD_LOOP_THRESHOLD, contains_runtime_lua_error, contains_startup_failure,
+        )
+
+        scanner = item.scanner
+        run = scanner.run
+        if (became_ready or check_all) and run.world_ready and run.failed_mods and not item.mods_reported:
+            item.mods_reported = True
+            events.append(LiveEvent("finding", item.cluster, _snapshot(run, with_report=False)))
+        if item.reported:
+            return
+        triggered = (scanner.luajit_restarts >= LUAJIT_RELOAD_LOOP_THRESHOLD
+                     or (run.world_ready and contains_runtime_lua_error(lines))
+                     or (not run.world_ready and contains_startup_failure(lines)))
+        if scanner.ended_normally:
+            triggered = True  # 正常关闭：收尾诊断一次（世界生成放弃等问题不在上面的触发条件里）
+        if triggered:
+            self._report(item, events)
+        if scanner.ended_normally:
+            item.done = True
+
+    def _report(self, item: _Watched, events) -> None:
+        run = item.scanner.diagnose()
+        if run.report is not None:
+            item.reported = True
+            events.append(LiveEvent("finding", item.cluster, _snapshot(run)))
+
+    def _finish(self, item: _Watched, events) -> None:
+        """一次运行结束（正常关闭、进程没了、被重开）：还没报过时按最后一段日志收尾诊断一次。"""
+        if item.active and not item.done and not item.reported:
+            self._report(item, events)
+        item.done = True
+
+
+def _snapshot(run: ShardRun, with_report: bool = True) -> ShardRun:
+    """交给界面的副本（扫描器还会继续改原对象），顺带解析 Mod 显示名；``with_report`` 为假时只带没加载上的 Mod。"""
+    from copy import deepcopy
+
+    copy = deepcopy(run)
+    if not with_report:
+        copy.report = None
+    _resolve_display_names(copy)
+    return copy

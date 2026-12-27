@@ -1,12 +1,18 @@
-"""本地存档最近一次运行的离线日志诊断。"""
+"""本地存档的日志诊断：最近一次运行（离线）与游戏客户端正在开的存档（实时）。"""
 
+import os
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _harness import run  # noqa: E402
 
-from dstools.features.local_service.local_save_diagnostics import parse_launch_args, scan_shard_log
+from dstools.features.local_service.local_save_diagnostics import (
+    LocalSaveWatcher, parse_launch_args, scan_shard_log,
+)
+from dstools.models import Cluster, SaveSource, Shard
 
 # 2026-12-03 真机本地存档日志的形态（路径里的反斜杠在日志中成对出现；这里另加了带空格的目录）
 _HEAD = [
@@ -31,6 +37,7 @@ def test_local_save_log_diagnosis() -> None:
     args = parse_launch_args(_HEAD)
     assert args["cluster"] == "Cluster_4" and args["shard"] == "Master"
     assert args["ugc_directory"] == "F:\\My Games\\steamapps\\workshop"
+    assert "token" not in args
 
     clean = _scan(_HEAD + _SHUTDOWN)
     assert clean.world_ready and clean.ended_normally and clean.report is None
@@ -54,6 +61,52 @@ def test_local_save_log_diagnosis() -> None:
     assert conflict.report is None
     starting = _scan(_HEAD[:4])
     assert not starting.world_ready and not starting.ended_normally and starting.report is None
+
+
+def test_live_watch_client_hosted_save() -> None:
+    client = (7596, 1, "dontstarve_steam_x64.exe")  # 与日志头里的 -monitor_parent_process 一致
+    server = (200, 7596, "dontstarve_dedicated_server_nullrenderer_x64.exe")
+    error = ["[00:05:00]: [string \"../mods/workshop-123/modmain.lua\"]:7: attempt to index a nil value",
+             "LUA ERROR stack traceback:", "    ../mods/workshop-123/modmain.lua:7 in (local) fn"]
+    with tempfile.TemporaryDirectory() as tmp:
+        clusters = []
+        for name in ("Cluster_1", "Cluster_2"):
+            (Path(tmp) / name / "Master").mkdir(parents=True)
+            clusters.append(Cluster(name, Path(tmp) / name, source=SaveSource.LOCAL,
+                                    shards=[Shard("Master", Path(tmp) / name / "Master")]))
+        old_log = clusters[0].path / "Master" / "server_log.txt"
+        log = clusters[1].path / "Master" / "server_log.txt"
+
+        def write(path, lines, mode="w"):
+            with path.open(mode, encoding="utf-8", newline="\n") as stream:
+                stream.write("".join(line + "\n" for line in lines))
+
+        # 同一个客户端之前开过、已带错误正常关掉的存档：不再报旧问题
+        write(old_log, _HEAD + error + _SHUTDOWN)
+        os.utime(old_log, (time.time() - 100, time.time() - 100))
+        write(log, _HEAD[:6])
+        watcher = LocalSaveWatcher()
+
+        def step(processes=(client, server)):
+            return [(e.kind, e.cluster.name, e.run) for e in watcher.step(clusters, list(processes))]
+
+        assert [(kind, name) for kind, name, _run in step()] == [("started", "Cluster_2")]
+        write(log, _HEAD[6:], "a")
+        events = step()
+        assert [(kind, run.failed_mods, run.report) for kind, _name, run in events] == [
+            ("finding", ("workshop-456",), None)]
+        write(log, error, "a")
+        events = step()
+        assert len(events) == 1 and events[0][2].report.category == "mod_conflict"
+        assert events[0][2].mod_display["workshop-123"].endswith(("（Show Me (中文)）", "(Show Me (中文))"))
+        write(log, error, "a")
+        assert step() == []  # 每次运行只报一次
+        # 回主菜单后重开：新日志原地重写
+        write(log, ["[00:00:00]: Current time: Fri Dec 04 10:00:00 2026"] + _HEAD[1:4])
+        assert [(kind, name) for kind, name, _run in step()] == [("started", "Cluster_2")]
+        # 专服退出（客户端没有专服子进程了）：没有明确错误时不报
+        assert step((client,)) == []
+        assert step((client,)) == []
 
 
 if __name__ == "__main__":

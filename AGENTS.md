@@ -23,7 +23,7 @@ dstools/qt/           界面基础设施：app.py 装配与入口、window.py �
                       例外：「提醒更新」开关只放「关于」窗口，紧挨检查更新）
   mod/ world/         Mod 与世界相关的弹窗、面板（创建向导在 world/）
   tunnel/             三种内网穿透面板、节点选择、frpc 后台下载
-  server/             专服控制台与无人值守调度（崩溃/更新自动重启、Mod 过期与卡死探测、开机恢复开服）
+  server/             专服控制台与无人值守调度（崩溃/更新自动重启、Mod 过期与卡死探测、开机恢复开服、游戏里开的本地存档实时诊断）
 dstools/features/     单功能业务逻辑（不依赖界面，可直接测试）
 dstools/shared/       两个以上功能共用的基础设施；palettes.py 调色板、font_styles.py 字体样式、
                       resource_paths.py 资源与运行时目录（顶部有完整目录清单）

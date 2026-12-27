@@ -81,6 +81,7 @@ from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
 from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.server.hang_monitor import HangMonitor
+from dstools.qt.server.local_save_watch import LocalSaveWatch
 from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ElidedLabel, StableWidthLabel, VScrollArea, text_width
 from dstools.shared.app_settings import (
@@ -812,8 +813,9 @@ def _analyze_sounds(cluster_path, ids, content_root, mods_root, install_dir):
     return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders, registered)
 
 
-def _last_run_text(runs) -> str:
-    """本地存档「诊断上次运行」的结果正文：逐个世界写运行状态、诊断详情和没加载上的 Mod。"""
+def _last_run_text(runs, note: str | None = None) -> str:
+    """诊断结果正文：逐个世界写运行状态、诊断详情和没加载上的 Mod，末尾附说明。
+    用于「诊断上次运行」和游戏里开的存档的实时提醒（后者没有日志写入时间，只写世界名）。"""
     from dstools.features.local_service.server_diagnostics import summarize_mod_error
 
     blocks = []
@@ -821,10 +823,13 @@ def _last_run_text(runs) -> str:
         if not run.found:
             blocks.append(t("local.diag_last_run_no_log", shard=run.shard_name))
             continue
-        written = time.strftime("%Y-%m-%d %H:%M", time.localtime(run.last_write)) if run.last_write else "?"
-        lines = [t("local.diag_last_run_header", shard=run.shard_name, time=written,
-                   ready=t("local.diag_last_run_ready" if run.world_ready else "local.diag_last_run_not_ready"),
-                   ended=t("local.diag_last_run_ended" if run.ended_normally else "local.diag_last_run_not_ended"))]
+        if run.last_write is None:
+            lines = [t("local.live_diag_shard_header", shard=run.shard_name)]
+        else:
+            written = time.strftime("%Y-%m-%d %H:%M", time.localtime(run.last_write))
+            lines = [t("local.diag_last_run_header", shard=run.shard_name, time=written,
+                       ready=t("local.diag_last_run_ready" if run.world_ready else "local.diag_last_run_not_ready"),
+                       ended=t("local.diag_last_run_ended" if run.ended_normally else "local.diag_last_run_not_ended"))]
         if run.report is not None:
             related = tuple(run.mod_display.get(mod_id, mod_id) for mod_id in run.report.related_mods)
             lines.append(run.report.title)
@@ -838,7 +843,7 @@ def _last_run_text(runs) -> str:
         if run.report is None and not run.failed_mods:
             lines.append(t("local.diag_last_run_ok"))
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks + [t("local.diag_last_run_note")])
+    return "\n\n".join(blocks + [note or t("local.diag_last_run_note")])
 
 
 def _registered_after(ids) -> set[int] | None:
@@ -873,6 +878,7 @@ class LocalServicePage(Page):
         self._auto_restart = AutoRestartController(self)
         self._update_watch = ModOutdatedWatcher(self, self._auto_restart)
         self._hang_monitor = HangMonitor(self, self._auto_restart)
+        self._local_save_watch = LocalSaveWatch(self, self._refresh_live_diag_banner)
         # 开服程序只从 server_runtime.resolve_runtime() 取；_install_dir 保留给自动重启等旧调用方。
         self._runtime_resolution = None
         self._runtime = None
@@ -1128,6 +1134,11 @@ class LocalServicePage(Page):
         layout.addWidget(self._console_banner)
         self._auto_restart_banner = Banner()
         layout.addWidget(self._auto_restart_banner)
+        # 游戏里开的本地存档出问题时的提醒（不论当前选中哪个存档都显示），点击看详情
+        self._live_diag_banner = Banner()
+        self._live_diag_banner.set_clickable(True)
+        self._live_diag_banner.clicked.connect(self._show_live_diag)
+        layout.addWidget(self._live_diag_banner)
 
         # WeGame 世界不能从这里启动，选中 WeGame 存档时用检测面板代替世界列表下方内容。
         self._wegame_banner = Banner()
@@ -4581,6 +4592,22 @@ class LocalServicePage(Page):
 
         run_async(lambda: analyze_local_save(cluster), done, error)
 
+    # ── 本地存档：游戏里开的存档实时诊断 ────────────────────────────────
+    def _refresh_live_diag_banner(self) -> None:
+        self._live_diag_banner.set_text(self._local_save_watch.banner_text())
+
+    def _show_live_diag(self) -> None:
+        watch = self._local_save_watch
+        key = watch.latest_key
+        if key is None or key not in watch.findings:
+            return
+        name, runs = watch.findings[key]
+        if self._diag_dialog is None:
+            self._diag_dialog = DiagnosticDetailDialog(self.window())
+        self._diag_dialog.show_detail(
+            t("local.live_diag_title", name=name), _last_run_text(runs, note=t("local.live_diag_note")),
+            [(t("local.live_diag_clear_btn"), lambda: watch.clear(key))])
+
 
     def _maybe_periodic_backup(self) -> None:
         if not get_backup_auto_enabled():
@@ -4663,6 +4690,7 @@ class LocalServicePage(Page):
         self._maybe_periodic_backup()
         self._update_watch.poll()
         self._hang_monitor.poll()
+        self._local_save_watch.poll()
         # 有专服在运行时阻止电脑自动睡眠（状态没变时不调用系统）
         set_keep_awake(get_keep_awake_enabled() and bool(self.manager.running()))
 

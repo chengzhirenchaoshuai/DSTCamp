@@ -2426,6 +2426,15 @@ STRINGS = {
                                     "拿不到进程退出码，闪退但日志里没留下错误时判断不出原因，可以把存档目录里各世界的 "
                                     "server_log.txt 发到群里排查。",
         "local.diag_last_run_failed": "诊断失败：{error}",
+        "local.live_diag_mods_failed": "{count} 个 Mod 没有加载上",
+        "local.live_diag_tray_title": "本地存档诊断",
+        "local.live_diag_tray": "游戏里开的存档「{name}」的 {shard}：{title}。打开 DSTCamp「本地服务器」页查看详情。",
+        "local.live_diag_banner": "⚠ 游戏里开的存档「{name}」的 {shard}：{title} · 点击查看详情",
+        "local.live_diag_title": "游戏里开的存档 - {name}",
+        "local.live_diag_shard_header": "【{shard}】",
+        "local.live_diag_note": "说明：这些问题是从游戏里正在开（或刚开过）的这个存档的日志里实时发现的，"
+                                "世界重新开始运行时对应的提醒会自动清除。只认 Steam 版游戏。",
+        "local.live_diag_clear_btn": "清除提醒",
         "local.logs_bundle_title": "日志文件",
         "local.logs_bundle_copied": "日志文件已复制到剪贴板",
         "local.logs_bundle_path_copied": "日志位置：\n{path}\n文件路径已复制到剪贴板，请手动粘贴。",
@@ -5308,6 +5317,15 @@ STRINGS = {
                                     "start. The exit code is not available, so a crash that left no error in the log cannot "
                                     "be explained. Send each world's server_log.txt from the save folder to the group for help.",
         "local.diag_last_run_failed": "Diagnosis failed: {error}",
+        "local.live_diag_mods_failed": "{count} mod(s) did not load",
+        "local.live_diag_tray_title": "Local save diagnosis",
+        "local.live_diag_tray": "{shard} of \"{name}\", hosted in the game: {title}. Open the Local Server tab in DSTCamp for details.",
+        "local.live_diag_banner": "⚠ {shard} of \"{name}\", hosted in the game: {title} · Click for details",
+        "local.live_diag_title": "Hosted in the game - {name}",
+        "local.live_diag_shard_header": "[{shard}]",
+        "local.live_diag_note": "Note: these problems were found live in the log of this save while it was hosted in the game "
+                                "(or just after). They clear automatically when the world starts again. Steam version only.",
+        "local.live_diag_clear_btn": "Clear",
         "local.logs_bundle_title": "Server logs",
         "local.logs_bundle_copied": "The log files were copied to the clipboard",
         "local.logs_bundle_path_copied": "Log location:\n{path}\nThe file path was copied to the clipboard; paste it manually.",
