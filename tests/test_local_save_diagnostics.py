@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _harness import run  # noqa: E402
 
 from dstools.features.local_service.local_save_diagnostics import (
-    LocalSaveWatcher, parse_launch_args, scan_shard_log,
+    LocalSaveWatcher, parse_launch_args, running_inside_client, scan_shard_log,
 )
 from dstools.models import Cluster, SaveSource, Shard
 
@@ -191,6 +191,33 @@ def test_live_watch_world_inside_client() -> None:
         assert kinds(step()) == [("attached", "Cluster_6"), ("started", "Cluster_6")]
         # 客户端退出：结束这次运行
         assert kinds(step(())) == [("detached", "Cluster_6")]
+
+
+def test_save_open_inside_client_counts_as_running() -> None:
+    """不带洞穴的存档没有专服进程，改动前的检测要能从客户端日志认出它正开着。"""
+    start = ["[00:01:00]: About to start a server with the following settings:", "[00:01:00]:   Dedicated: false",
+             "[00:01:00]: cGame::StartPlaying"]
+    session = "1641593A891FA202"
+    loading = [f"[00:01:07]: Loading world: session/{session}/0000000089"]
+    with tempfile.TemporaryDirectory() as tmp:
+        clusters = _clusters(Path(tmp), ("Cluster_1", "Cluster_2"))
+        for age, cluster in zip((100, 0), clusters):
+            ini = cluster.path / "cluster.ini"
+            ini.write_text("[GAMEPLAY]\n", encoding="utf-8")
+            os.utime(ini, (time.time() - age,) * 2)
+        log = Path(tmp) / "client_log.txt"
+
+        def running():
+            return [running_inside_client(cluster) for cluster in clusters]
+
+        assert running() == [False, False]  # 没有日志
+        _append(log, ["[00:00:00]: System Memory:"] + start, "w")
+        assert running() == [False, True]  # 还没读到会话 ID：按刚改写的 cluster.ini
+        (clusters[0].path / "Master" / "save" / "session" / session).mkdir(parents=True)
+        _append(log, loading)
+        assert running() == [True, False]  # 按会话 ID
+        _append(log, ["[00:04:39]: Removing server from lobby"])
+        assert running() == [False, False]  # 回到主菜单
 
 
 if __name__ == "__main__":

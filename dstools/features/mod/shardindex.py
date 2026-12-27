@@ -76,6 +76,7 @@ def local_save_play_state(cluster) -> str:
     """判断能否改本地存档的 shardindex（会跑 tasklist/netstat，须在后台线程调用）。
 
     本地存档只能由游戏客户端拉起，所以客户端开着且有开服进程占用该存档配置的端口时视为运行中；
+    不带洞穴的存档直接跑在客户端进程里，另按客户端日志判断。
     同端口的其他专服会被误判为运行中，提示文案按"可能"措辞。"""
     from dstools.features.local_service.dedicated_server import detect_external_shard_processes
     from dstools.features.mod.legacy_v1 import is_dst_client_running
@@ -83,7 +84,10 @@ def local_save_play_state(cluster) -> str:
     if not is_dst_client_running():
         return LOCAL_SAVE_CLOSED
     shards = detect_external_shard_processes(cluster) if cluster is not None else {}
-    return LOCAL_SAVE_RUNNING if any(info["running"] for info in shards.values()) else LOCAL_SAVE_OPEN
+    if any(info["running"] for info in shards.values()):
+        return LOCAL_SAVE_RUNNING
+    from dstools.features.local_service.local_save_diagnostics import running_inside_client
+    return LOCAL_SAVE_RUNNING if cluster is not None and running_inside_client(cluster) else LOCAL_SAVE_OPEN
 
 
 def decode_persistent_bytes(raw: bytes) -> tuple[str, bool]:

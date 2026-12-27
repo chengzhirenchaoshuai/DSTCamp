@@ -18,6 +18,7 @@ from dstools.features.local_service.backup_manager import (
     create_backup, list_backups, restore_backup, shards_missing_from_backup,
 )
 from dstools.features.local_service.dedicated_server import detect_external_shard_processes
+from dstools.features.local_service.local_save_diagnostics import running_inside_client
 from dstools.features.save_browser import view_data
 from dstools.shared.cluster_names import validate_cluster_folder_name
 from dstools.features.save_browser.cluster_copy import (
@@ -510,14 +511,23 @@ class SaveInfoPage(Page):
 
     # ── 动作 ────────────────────────────────────────────────────────────
     def _cluster_in_use(self, cluster) -> bool:
-        """本程序启动的世界，或外部启动的专服进程正在用这个存档。"""
+        """本程序启动的世界、外部启动的专服进程，或游戏客户端（本地存档）正在用这个存档。"""
         if self.ctx.running_shard_names(cluster):
             return True
         try:
             external = detect_external_shard_processes(cluster)
-            return any(info.get("running") for info in external.values())
+            if any(info.get("running") for info in external.values()):
+                return True
         except (OSError, ValueError, KeyError):
-            return False
+            pass
+        return (cluster.source == SaveSource.LOCAL and is_dst_client_running()
+                and running_inside_client(cluster))
+
+    def _warn_in_use(self, cluster, title: str, text: str) -> None:
+        """提示存档正在运行：``text`` 是停止服务器的说法；本地存档不是本程序开的，就是在游戏里开着。"""
+        if cluster.source == SaveSource.LOCAL and not self.ctx.running_shard_names(cluster):
+            text = t("save.running_in_game", name=cluster.name)
+        dialogs.show_warning(self._window(), title, text)
 
     def _on_delete(self) -> None:
         """删除当前存档（移到回收站）：可选先打包 ZIP 备份（存到存档目录之外）再删除。"""
@@ -526,7 +536,7 @@ class SaveInfoPage(Page):
             return
         title = t("save.delete_title")
         if self._cluster_in_use(cluster):
-            dialogs.show_warning(self._window(), title, t("save.delete_running", name=cluster.name))
+            self._warn_in_use(cluster, title, t("save.delete_running", name=cluster.name))
             return
         message = t("save.delete_confirm", name=cluster.name, dir=str(default_save_bundle_output_dir()))
         methods = mapping_method_names(self.ctx, cluster)
@@ -587,7 +597,7 @@ class SaveInfoPage(Page):
             return
         title = t("save.reset_world_title")
         if self._cluster_in_use(cluster):
-            dialogs.show_warning(self._window(), title, t("save.reset_world_running", name=cluster.name))
+            self._warn_in_use(cluster, title, t("save.reset_world_running", name=cluster.name))
             return
         shards = shards_with_sessions(cluster.path)
         if not shards:
@@ -665,7 +675,7 @@ class SaveInfoPage(Page):
             return
         title = t("save.switch_session_title")
         if self._cluster_in_use(cluster):
-            dialogs.show_warning(self._window(), title, t("save.switch_session_running", name=cluster.name))
+            self._warn_in_use(cluster, title, t("save.switch_session_running", name=cluster.name))
             return
         shard_dir = next((s.path for s in cluster.shards if s.name == self._shard), None)
         candidates = session_switch.inactive_sessions(shard_dir) if shard_dir is not None else []
@@ -783,6 +793,9 @@ class SaveInfoPage(Page):
         running = self.ctx.running_shard_names(cluster)
         if running:
             dialogs.show_warning(self._window(), title, t("save.restore_shards_running", shards="、".join(running)))
+            return
+        if self._cluster_in_use(cluster):  # 游戏里开着，或别的开服工具开着
+            self._warn_in_use(cluster, title, t("save.restore_running", name=cluster.name))
             return
         backup = picker.result_backup
         try:

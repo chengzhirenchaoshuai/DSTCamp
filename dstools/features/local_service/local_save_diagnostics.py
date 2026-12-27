@@ -234,6 +234,35 @@ def hosting_clients(processes) -> set[int]:
     return {parent for _pid, parent, image in processes if image in _SERVER_IMAGES and parent in clients}
 
 
+def running_inside_client(cluster) -> bool:
+    """游戏客户端进程里是否正开着这个本地存档（不带洞穴的存档没有专服进程，查进程和端口都认不出来）。
+
+    调用前须确认游戏客户端在运行；会从头读 client_log.txt。宁可误报：复制出来的存档会话 ID 相同，都算在运行。"""
+    account_dir = Path(cluster.path).parent
+    log = _ClientLog(account_dir.parent / CLIENT_LOG_NAME)
+    watcher = LocalSaveWatcher()
+    while watcher._read_client_log(log, (), 0.0, [], fresh=False):
+        pass
+    if log.run is None:
+        return False
+    if log.session and _has_session(cluster.path, log.session):
+        return True
+    siblings = [path.parent for path in account_dir.glob("*/cluster.ini")]
+    if log.session and any(_has_session(path, log.session) for path in siblings):
+        return False
+    # 新世界还没有会话文件夹，或刚开始还没读到会话 ID：最近改写 cluster.ini 的那个是正在开的
+    # （别的账号目录下的存档也会落到这里，同样按正在运行处理）
+    try:
+        written = (Path(cluster.path) / "cluster.ini").stat().st_mtime
+        return all(written >= (path / "cluster.ini").stat().st_mtime for path in siblings)
+    except OSError:
+        return True
+
+
+def _has_session(cluster_path, session_id: str) -> bool:
+    return any(path.is_dir() for path in Path(cluster_path).glob(f"*/save/session/{session_id}"))
+
+
 def _read_head_args(path: Path) -> dict[str, str]:
     try:
         with path.open("rb") as stream:
