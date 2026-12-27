@@ -60,7 +60,20 @@ def status_color(status) -> str:
     }[status]
 
 
-class _DiagnosticDetailDialog(QDialog):
+def report_detail_text(report, related: tuple[str, ...] = ()) -> str:
+    """诊断详情正文：摘要、建议、疑似相关 Mod（``related`` 为已解析成显示名的 ``report.related_mods``）、日志证据。"""
+    detail = report.summary + "\n\n" + t("local.console_diag_tips") + "\n" + "\n".join(
+        f"{index}. {suggestion}" for index, suggestion in enumerate(report.suggestions, 1))
+    if related:
+        detail += "\n\n" + t("local.console_diag_related_mods") + "\n" + "\n".join(related[:8])
+        if len(related) > 8:
+            detail += "\n" + t("local.console_diag_more_mods", count=len(related) - 8)
+    if report.evidence:
+        detail += "\n\n" + t("local.console_diag_evidence") + "\n" + "\n".join(report.evidence)
+    return detail
+
+
+class DiagnosticDetailDialog(QDialog):
     """崩溃/异常诊断详情——非模态，内容可滚动选中复制，重复触发只更新内容并重新置顶。"""
 
     def __init__(self, parent):
@@ -475,7 +488,7 @@ class ConsolePane(QWidget):
         self._klei_auth_lines: list[str] = []  # 本次进程里进服验证失败相关的行，横幅按累计次数显示
         self._diagnostic_detail = ""
         self._diagnostic_detail_title = ""
-        self._detail_dialog: _DiagnosticDetailDialog | None = None
+        self._detail_dialog: DiagnosticDetailDialog | None = None
         self._command_history: list[str] = []
         self._command_history_index = 0
         self._command_draft = ""
@@ -861,7 +874,7 @@ class ConsolePane(QWidget):
         if not self._diagnostic_detail:
             return
         if self._detail_dialog is None:
-            self._detail_dialog = _DiagnosticDetailDialog(self.window())
+            self._detail_dialog = DiagnosticDetailDialog(self.window())
         actions = ()
         if self._diagnostic_category == "token_conflict" and self._token_conflict_actions is not None:
             actions = self._token_conflict_actions(self.proc)
@@ -883,17 +896,9 @@ class ConsolePane(QWidget):
         self._diagnostic_label.setStyleSheet(
             f"background: {theme.hex('BANNER_BG')}; color: {theme.hex('BANNER_TEXT')};")
         self._diagnostic_label.setVisible(True)
-        detail = report.summary + "\n\n" + t("local.console_diag_tips") + "\n" + "\n".join(
-            f"{index}. {suggestion}" for index, suggestion in enumerate(report.suggestions, 1))
-        if report.related_mods:
-            related = mod_display_names(self.proc, report.related_mods)
-            detail += "\n\n" + t("local.console_diag_related_mods") + "\n" + "\n".join(related[:8])
-            if len(related) > 8:
-                detail += "\n" + t("local.console_diag_more_mods", count=len(related) - 8)
-        if report.evidence:
-            detail += "\n\n" + t("local.console_diag_evidence") + "\n" + "\n".join(report.evidence)
+        related = mod_display_names(self.proc, report.related_mods) if report.related_mods else ()
         self._diagnostic_detail_title = report.title
-        self._diagnostic_detail = detail
+        self._diagnostic_detail = report_detail_text(report, related)
         if popup:
             QTimer.singleShot(0, self._show_diagnostic_detail)
 

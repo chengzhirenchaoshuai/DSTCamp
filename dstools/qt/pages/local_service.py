@@ -71,7 +71,9 @@ from dstools.features.sakura import api as sakura_frp
 from dstools.i18n import get_lang, t
 from dstools.models import Platform, SaveSource
 from dstools.qt import dialogs
-from dstools.qt.server.local_console import ConsolePane, ConsoleTabWidget, status_color
+from dstools.qt.server.local_console import (
+    ConsolePane, ConsoleTabWidget, DiagnosticDetailDialog, report_detail_text, status_color,
+)
 from dstools.qt.server.rollback_dialog import RollbackDialog
 from dstools.qt.option_cards import OptionCard, OptionCardsDialog
 from dstools.qt.pages.base import Page
@@ -810,6 +812,35 @@ def _analyze_sounds(cluster_path, ids, content_root, mods_root, install_dir):
     return sound_limit.analyze(sound_limit.read_base_sounds(install_dir), folders, registered)
 
 
+def _last_run_text(runs) -> str:
+    """本地存档「诊断上次运行」的结果正文：逐个世界写运行状态、诊断详情和没加载上的 Mod。"""
+    from dstools.features.local_service.server_diagnostics import summarize_mod_error
+
+    blocks = []
+    for run in runs:
+        if not run.found:
+            blocks.append(t("local.diag_last_run_no_log", shard=run.shard_name))
+            continue
+        written = time.strftime("%Y-%m-%d %H:%M", time.localtime(run.last_write)) if run.last_write else "?"
+        lines = [t("local.diag_last_run_header", shard=run.shard_name, time=written,
+                   ready=t("local.diag_last_run_ready" if run.world_ready else "local.diag_last_run_not_ready"),
+                   ended=t("local.diag_last_run_ended" if run.ended_normally else "local.diag_last_run_not_ended"))]
+        if run.report is not None:
+            related = tuple(run.mod_display.get(mod_id, mod_id) for mod_id in run.report.related_mods)
+            lines.append(run.report.title)
+            lines.append(report_detail_text(run.report, related))
+        if run.failed_mods:
+            lines.append(t("local.diag_last_run_failed_mods"))
+            for mod_id in run.failed_mods:
+                error = run.mod_errors.get(mod_id)
+                name = run.mod_display.get(mod_id, mod_id)
+                lines.append(f"  {name}{_label_colon()}{summarize_mod_error(error)}" if error else f"  {name}")
+        if run.report is None and not run.failed_mods:
+            lines.append(t("local.diag_last_run_ok"))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks + [t("local.diag_last_run_note")])
+
+
 def _registered_after(ids) -> set[int] | None:
     """修完后立即读一次专服用的工坊清单（Steam 重订后 1 秒内写盘，已实测）；读不到返回 None。"""
     from dstools.features.mod.parser import find_shared_ugc_directory
@@ -836,6 +867,8 @@ class LocalServicePage(Page):
         self._restarting_keys: set[tuple[str, str]] = set()
         # 日志打包进行中：按钮保持禁用并显示「正在打包…」，切换存档等刷新也不重新启用
         self._logs_busy = False
+        self._diag_busy = False  # 本地存档「诊断上次运行」进行中
+        self._diag_dialog: DiagnosticDetailDialog | None = None
         self._token_reservations: dict[str, str] = {}
         self._auto_restart = AutoRestartController(self)
         self._update_watch = ModOutdatedWatcher(self, self._auto_restart)
@@ -1055,9 +1088,14 @@ class LocalServicePage(Page):
         self._logs_btn.clicked.connect(self._get_logs)
         self._net_check_btn = dialogs.style_button(QPushButton(t("local.net_check_btn")), "secondary")
         self._net_check_btn.clicked.connect(self._run_network_check)
+        # 只在选中本地存档时显示（含 WeGame 本地存档：日志照样有，只是不能从这里开服）
+        self._diag_btn = dialogs.style_button(QPushButton(t("local.diag_last_run_btn")), "secondary")
+        self._diag_btn.setToolTip(t("local.diag_last_run_tip"))
+        self._diag_btn.clicked.connect(self._diagnose_last_run)
+        self._diag_btn.setVisible(False)
         # 只调小字号（直角边框是全局默认）。QPushButton 默认横向策略会随窗口拉伸，需固定宽度
         buttons = (self._start_all_btn, self._stop_all_btn, self._restart_all_btn, self._logs_btn,
-                   self._net_check_btn)
+                   self._net_check_btn, self._diag_btn)
         for button in buttons:
             button.setFont(theme.font("FONT_SIZE_SM"))
         # 横向 Fixed、宽度取 sizeHint：随字号自适应，不随窗口拉伸（写死宽度在大字号下会溢出）
@@ -1068,7 +1106,7 @@ class LocalServicePage(Page):
         for button in (self._start_all_btn, self._stop_all_btn, self._restart_all_btn):
             btn_row.addWidget(button)
         btn_row.addSpacing(16)
-        for button in (self._logs_btn, self._net_check_btn):
+        for button in (self._logs_btn, self._net_check_btn, self._diag_btn):
             btn_row.addWidget(button)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -1211,6 +1249,7 @@ class LocalServicePage(Page):
         self._update_main_button_variants(c)
         self._update_restart_all_btn_state(c)
         self._update_logs_btn_state(c)
+        self._update_diag_btn_state(c)
         if is_server:
             self._local_banner.set_text(t("local.local_save_launch_hint") if c.source == SaveSource.LOCAL else "")
             self._connect_row.setVisible(True)
@@ -4506,6 +4545,41 @@ class LocalServicePage(Page):
             dialogs.show_error(self.window(), t("local.logs_bundle_title"), t("local.logs_bundle_failed", error=str(exc)))
 
         run_async(work, done, error)
+
+    # ── 本地存档：诊断上次运行 ──────────────────────────────────────────
+    def _update_diag_btn_state(self, cluster) -> None:
+        is_local = bool(cluster and cluster.source == SaveSource.LOCAL)
+        self._diag_btn.setVisible(is_local)
+        self._diag_btn.setText(t("local.diag_last_run_busy" if self._diag_busy else "local.diag_last_run_btn"))
+        self._diag_btn.setEnabled(is_local and not self._diag_busy and any(
+            (Path(shard.path) / "server_log.txt").is_file() for shard in cluster.shards))
+
+    def _diagnose_last_run(self) -> None:
+        cluster = self.get_cluster()
+        if self._diag_busy or not cluster or cluster.source != SaveSource.LOCAL:
+            return
+        from dstools.features.local_service.local_save_diagnostics import analyze_local_save
+
+        self._diag_busy = True
+        self._update_diag_btn_state(cluster)
+
+        def finish() -> None:
+            self._diag_busy = False
+            self._update_diag_btn_state(self.get_cluster())
+
+        def done(runs) -> None:
+            finish()
+            if self._diag_dialog is None:
+                self._diag_dialog = DiagnosticDetailDialog(self.window())
+            self._diag_dialog.show_detail(
+                f"{t('local.diag_last_run_title')} - {cluster.name}", _last_run_text(runs))
+
+        def error(exc: Exception) -> None:
+            finish()
+            dialogs.show_error(self.window(), t("local.diag_last_run_title"),
+                               t("local.diag_last_run_failed", error=f"{type(exc).__name__}: {exc}"), exc=exc)
+
+        run_async(lambda: analyze_local_save(cluster), done, error)
 
 
     def _maybe_periodic_backup(self) -> None:

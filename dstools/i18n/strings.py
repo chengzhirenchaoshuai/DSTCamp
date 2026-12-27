@@ -2409,6 +2409,23 @@ STRINGS = {
         "local.get_logs_btn": "获取日志文件",
         "local.get_logs_busy": "正在打包…",
         "local.get_logs_tip": "打包所有世界的日志并复制到剪贴板，可直接发群排查。\n不含令牌、账号等敏感信息。",
+        "local.diag_last_run_btn": "诊断上次运行",
+        "local.diag_last_run_busy": "正在诊断…",
+        "local.diag_last_run_tip": "读取这个本地存档每个世界最近一次运行的日志（在游戏里「创建游戏」开的也算），\n"
+                                   "用开服控制台同一套规则找出错原因。只读，不改任何文件。",
+        "local.diag_last_run_title": "上次运行诊断",
+        "local.diag_last_run_no_log": "【{shard}】没有日志：这个世界还没运行过。",
+        "local.diag_last_run_header": "【{shard}】最后写入 {time}，{ready}，{ended}",
+        "local.diag_last_run_ready": "世界已完成启动",
+        "local.diag_last_run_not_ready": "世界没有完成启动",
+        "local.diag_last_run_ended": "已正常关闭",
+        "local.diag_last_run_not_ended": "日志没有正常结束（可能还在运行，或闪退、被强制结束）",
+        "local.diag_last_run_ok": "没有发现明确的错误。",
+        "local.diag_last_run_failed_mods": "启用了但没有加载上的 Mod：",
+        "local.diag_last_run_note": "说明：每个世界只保留最近一次运行的日志，重开后旧的会被覆盖。"
+                                    "拿不到进程退出码，闪退但日志里没留下错误时判断不出原因，可以把存档目录里各世界的 "
+                                    "server_log.txt 发到群里排查。",
+        "local.diag_last_run_failed": "诊断失败：{error}",
         "local.logs_bundle_title": "日志文件",
         "local.logs_bundle_copied": "日志文件已复制到剪贴板",
         "local.logs_bundle_path_copied": "日志位置：\n{path}\n文件路径已复制到剪贴板，请手动粘贴。",
@@ -5273,6 +5290,24 @@ STRINGS = {
         "local.get_logs_busy": "Packing…",
         "local.get_logs_tip": "Packs logs for every world and copies them to the clipboard, ready to share.\n"
                               "Tokens and account info are left out.",
+        "local.diag_last_run_btn": "Diagnose last run",
+        "local.diag_last_run_busy": "Diagnosing…",
+        "local.diag_last_run_tip": "Reads the log of each world's most recent run of this local save (including runs started "
+                                   "with Host Game in the game),\nand checks it with the same rules as the server console. "
+                                   "Read-only; no files are changed.",
+        "local.diag_last_run_title": "Last run diagnosis",
+        "local.diag_last_run_no_log": "[{shard}] No log: this world has not been run yet.",
+        "local.diag_last_run_header": "[{shard}] Last written {time}: {ready}, {ended}",
+        "local.diag_last_run_ready": "the world finished starting",
+        "local.diag_last_run_not_ready": "the world did not finish starting",
+        "local.diag_last_run_ended": "shut down normally",
+        "local.diag_last_run_not_ended": "the log did not end normally (still running, crashed, or killed)",
+        "local.diag_last_run_ok": "No clear error found.",
+        "local.diag_last_run_failed_mods": "Enabled mods that did not load:",
+        "local.diag_last_run_note": "Note: each world keeps only the log of its most recent run; it is overwritten on the next "
+                                    "start. The exit code is not available, so a crash that left no error in the log cannot "
+                                    "be explained. Send each world's server_log.txt from the save folder to the group for help.",
+        "local.diag_last_run_failed": "Diagnosis failed: {error}",
         "local.logs_bundle_title": "Server logs",
         "local.logs_bundle_copied": "The log files were copied to the clipboard",
         "local.logs_bundle_path_copied": "Log location:\n{path}\nThe file path was copied to the clipboard; paste it manually.",
