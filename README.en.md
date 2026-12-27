@@ -121,16 +121,31 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 
 `tests/_harness.py` runs every `test_*` function in definition order, so new tests need no registration. Real Windows GUI, Steam, frpc, and game behavior still require manual validation before release.
 
-## 2.3.5 changes
+## 2.3.6 changes
 
 ### ✨ New features
+
+- Local saves hosted from the game now get a live log and error diagnosis.
+- The save info page adds "Copy as Local Save" to turn a server save into a local save the game can open.
+
+### 🐞 Fixes
+
+- The app occasionally crashed after closing a dialog.
+- A local save without caves open in the game wasn't detected as running, so related actions could conflict with the game.
+
+<details>
+<summary><strong>Earlier versions (1.3.5 ~ 2.3.5)</strong></summary>
+
+### 2.3.5
+
+#### ✨ New features
 
 - Rollback now lets you pick which save to go back to; a rollback can be undone, and it also works while the server is stopped. The save page gets a "Rollback" button.
 - frpc for NAT traversal restarts automatically if it exits unexpectedly, for SakuraFrp, Lolia and self-hosted nodes.
 - Settings -> Unattended adds "Resume last servers when DSTCamp opens", with a choice of delay and a countdown you can cancel.
 - New click effects: clicking anywhere in the app shows a Ring, Sparks, Ripples, Pixels or Stars effect in colors you choose; change or turn it off under Settings -> Appearance -> Click Effect.
 
-### ✨ Improvements
+#### ✨ Improvements
 
 - A tray notification appears when frpc loses its node and reconnects while players drop; the status line shows reconnects in the last hour, with troubleshooting tips when there are many.
 - The save info page is reorganized: actions are grouped at the top, and player cards show nicknames plus health, sanity, hunger and temperature.
@@ -138,13 +153,10 @@ python scripts/build_exe.py         # stage allowlisted resources in build/, wri
 - The "switch back to an old session" confirmation is easier to read and only lists how each world's day count changes.
 - Qt's built-in dialogs, such as the color picker and text box context menus, now follow the interface language instead of always showing English.
 
-### 🐞 Fixes
+#### 🐞 Fixes
 
 - Day counts on the save page and in the pre-launch check were one day behind the game.
 - Switching to the Server Config page froze for about 1.6 seconds.
-
-<details>
-<summary><strong>Earlier versions (1.3.5 ~ 2.3.4)</strong></summary>
 
 ### 2.3.4
 
