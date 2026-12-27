@@ -4685,6 +4685,8 @@ class LocalServicePage(Page):
         self._update_main_button_variants(cluster)
         self._update_restart_all_btn_state(cluster)
         self._update_logs_btn_state(cluster)
+        # 没运行过的本地存档在游戏里开过之后才有日志，选中期间也要跟着变成可点
+        self._update_diag_btn_state(cluster)
         self._update_luajit_row(cluster)
         self.ctx.poll_lobby_accel()
         self._maybe_periodic_backup()
