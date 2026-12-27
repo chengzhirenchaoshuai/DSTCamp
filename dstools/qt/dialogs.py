@@ -777,6 +777,42 @@ class CopyToServerDialog(Dialog):
         self.accept()
 
 
+class CopyToLocalDialog(Dialog):
+    """复制为本地存档：说明 + 存档编号（预填空闲编号），校验交给调用方传入的 validator（返回错误文字或 None）。"""
+
+    def __init__(self, parent, message: str, suggested_slot: int, validator):
+        super().__init__(parent, t("save.copy_to_local"), "md", confirm_text=t("save.copy_to_local_btn"))
+        self._validator = validator
+        self.result_slot: int | None = None
+        self.body.addWidget(self.text_label(message, size_key="FONT_SIZE_BASE"))
+        row = QHBoxLayout()
+        row.addWidget(self.text_label(t("save.copy_to_local_slot"), size_key="FONT_SIZE_BASE", wrap=False))
+        row.addWidget(self.text_label("Cluster_", size_key="FONT_SIZE_BASE", wrap=False))
+        self._edit = QLineEdit(str(suggested_slot))
+        self._edit.setFont(theme.font("FONT_SIZE_BASE"))
+        self._edit.setMaxLength(5)
+        self._edit.setFixedWidth(100)
+        row.addWidget(self._edit)
+        row.addStretch()
+        self.body.addLayout(row)
+        self.body.addWidget(self.text_label(t("save.copy_to_local_slot_hint"), muted=True, size_key="FONT_SIZE_XS"))
+        self._error = self.error_label()
+        self.body.addWidget(self._error)
+        self.add_buttons()
+        self._edit.setFocus()
+        self._edit.selectAll()
+
+    def accept_if_valid(self) -> None:
+        text = self._edit.text().strip()
+        slot = int(text) if text.isascii() and text.isdigit() else 0
+        error = self._validator(slot)
+        if error:
+            self._error.setText(error)
+            return
+        self.result_slot = slot
+        self.accept()
+
+
 def format_backup_label(path: Path, cluster_name: str) -> str:
     """备份文件名（{cluster}_{YYYYMMDD_HHMMSS}[_n].zip）转成可读时间，解析失败原样显示文件名。"""
     stem = path.stem

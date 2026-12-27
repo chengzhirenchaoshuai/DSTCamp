@@ -104,22 +104,32 @@ def local_copy_blocker(shard_paths: list[Path]) -> str:
     return ""
 
 
-def next_local_cluster_dir(account_dir: Path) -> Path:
-    """账号目录下编号最小的空闲 Cluster_N（同名文件或目录存在都算占用）。"""
-    n = 1
-    while (account_dir / f"Cluster_{n}").exists():
-        n += 1
-    return account_dir / f"Cluster_{n}"
+MAX_LOCAL_SLOT = 99999  # 再大是云存档的编号（constants.lua 的 CLOUD_SAVES_SAVE_OFFSET）
 
 
-def copy_server_cluster_to_local(server_cluster_path: Path, account_dir: Path, on_log=None) -> Path:
-    """把服务器存档复制成账号目录下新的 Cluster_N，返回新存档路径；调用前须确认专服没在运行、local_copy_blocker 为空。
+def local_cluster_dir(account_dir: Path, slot: int) -> Path:
+    return account_dir / f"Cluster_{slot}"
+
+
+def next_local_slot(account_dir: Path) -> int:
+    """账号目录下最小的空闲存档编号（同名文件或目录存在都算占用）。"""
+    slot = 1
+    while local_cluster_dir(account_dir, slot).exists():
+        slot += 1
+    return slot
+
+
+def copy_server_cluster_to_local(server_cluster_path: Path, account_dir: Path, slot: int, on_log=None) -> Path:
+    """把服务器存档复制成账号目录下新的 Cluster_<slot>，返回新存档路径；编号已被占用时报错，不覆盖；调用前须确认专服没在运行、local_copy_blocker 为空。
 
     先复制到临时目录、全部处理好再改名，游戏和本程序都不会看到复制到一半的存档；出错时删掉临时目录，异常原样抛出。"""
     def log(line: str) -> None:
         if on_log:
             on_log(line)
 
+    dest = local_cluster_dir(account_dir, slot)
+    if dest.exists():
+        raise FileExistsError(t("copy.dest_exists", dest=dest))
     staging = account_dir / f"dstcamp_copying_{secrets.token_hex(4)}"
     staging.mkdir()
     try:
@@ -133,8 +143,7 @@ def copy_server_cluster_to_local(server_cluster_path: Path, account_dir: Path, o
                 log(t("copy.copying_file", name=entry.name))
                 shutil.copy2(entry, staging / entry.name)
         _sync_mods_to_shardindex(staging, log)
-        dest = next_local_cluster_dir(account_dir)
-        staging.rename(dest)
+        staging.rename(dest)  # Windows 上目标已存在会报错，不会覆盖
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

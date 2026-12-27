@@ -21,8 +21,8 @@ from dstools.features.local_service.dedicated_server import detect_external_shar
 from dstools.features.save_browser import view_data
 from dstools.shared.cluster_names import validate_cluster_folder_name
 from dstools.features.save_browser.cluster_copy import (
-    LOCAL_COPY_BAD_SHARDS, copy_local_cluster_to_server, copy_server_cluster_to_local, local_copy_blocker,
-    next_local_cluster_dir, suggest_new_cluster_name,
+    LOCAL_COPY_BAD_SHARDS, MAX_LOCAL_SLOT, copy_local_cluster_to_server, copy_server_cluster_to_local,
+    local_cluster_dir, local_copy_blocker, next_local_slot, suggest_new_cluster_name,
 )
 from dstools.features.save_browser.save_bundle import create_save_bundle, default_save_bundle_output_dir
 from dstools.features.save_browser.save_delete import recycle_cluster_dir
@@ -889,7 +889,7 @@ class SaveInfoPage(Page):
         run_async_with_log(work, log.append, done)
 
     def _on_copy_to_local(self) -> None:
-        """把服务器存档复制成当前游戏账号下新的本地存档（文件夹名由游戏规定，自动取空闲编号）。"""
+        """把服务器存档复制成当前游戏账号下新的本地存档（文件夹名固定为 Cluster_编号，编号可选）。"""
         cluster = self.ctx.selected_cluster()
         if cluster is None or cluster.source != SaveSource.SERVER:
             return
@@ -917,15 +917,19 @@ class SaveInfoPage(Page):
         run_async(lambda: self._cluster_in_use(cluster), checked, lambda _exc: checked(False))
 
     def _confirm_copy_to_local(self, cluster, account) -> None:
-        title = t("save.copy_to_local")
-        choice = dialogs.ask_choice(
-            self._window(), title,
-            t("save.copy_to_local_confirm", name=cluster.name, account=self.ctx.account_text(account),
-              folder=next_local_cluster_dir(account.path).name),
-            [(t("dlg.cancel_btn"), "cancel"), (t("save.copy_to_local_btn"), "copy")],
-            default="copy", min_width=dialogs.DIALOG_WIDTHS["md"])
-        if choice != "copy":
+        def validate(slot: int) -> str | None:
+            if not 1 <= slot <= MAX_LOCAL_SLOT:
+                return t("save.copy_to_local_slot_invalid", max=MAX_LOCAL_SLOT)
+            if local_cluster_dir(account.path, slot).exists():
+                return t("save.copy_to_local_slot_taken", slot=slot)
+            return None
+
+        picker = dialogs.CopyToLocalDialog(
+            self._window(), t("save.copy_to_local_confirm", name=cluster.name, account=self.ctx.account_text(account)),
+            next_local_slot(account.path), validate)
+        if not picker.exec() or picker.result_slot is None:
             return
+        slot = picker.result_slot
 
         self._copy_to_local.setEnabled(False)
         log = self._log_dialog = dialogs.LogDialog(self._window(), t("save.copy_result_title"))
@@ -934,7 +938,7 @@ class SaveInfoPage(Page):
 
         def work(emit):
             try:
-                copy_server_cluster_to_local(cluster.path, account.path, on_log=emit)
+                copy_server_cluster_to_local(cluster.path, account.path, slot, on_log=emit)
                 if is_dst_client_running():
                     emit(t("copy.local_game_open"))
             except Exception as exc:  # noqa: BLE001 - 原始错误写进日志窗口

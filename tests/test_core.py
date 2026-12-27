@@ -891,7 +891,7 @@ def test_cluster_copy():
 
 
 def test_copy_server_cluster_to_local():
-    """服务器存档复制为本地存档：自动取空闲 Cluster_N，不带令牌和名单，Mod 写进游戏认的 shardindex；失败不留半成品。"""
+    """服务器存档复制为本地存档：指定编号、不覆盖已有的，不带令牌和名单，Mod 写进游戏认的 shardindex；失败不留半成品。"""
     from dstools.features.mod.shardindex import load_shardindex_mods
     from dstools.features.save_browser import cluster_copy as cc
 
@@ -911,8 +911,14 @@ def test_copy_server_cluster_to_local():
             'return { ["workshop-1"]={ configuration_options={ a=2 }, enabled=true } }', encoding="utf-8")
 
         assert cc.local_copy_blocker(shards) == ""
-        dest = cc.copy_server_cluster_to_local(server, account)
-        assert dest == account / "Cluster_2"
+        assert cc.next_local_slot(account) == 2
+        dest = cc.copy_server_cluster_to_local(server, account, 7)
+        assert dest == account / "Cluster_7"
+        try:
+            cc.copy_server_cluster_to_local(server, account, 1)
+            assert False, "编号已被占用时不能覆盖"
+        except FileExistsError:
+            pass
         assert sorted(p.name for p in dest.iterdir()) == ["Caves", "Master", "cluster.ini"]
         assert load_shardindex_mods(dest / "Master" / "save" / "shardindex")["workshop-1"].configuration_options == {"a": 2}
         assert b"workshop-1" not in (server / "Master" / "save" / "shardindex").read_bytes()  # 原存档不动
@@ -922,11 +928,11 @@ def test_copy_server_cluster_to_local():
         (server / "Master" / "save" / "shardindex").write_bytes(b"\0" * 32)
         assert cc.local_copy_blocker(shards) == cc.LOCAL_COPY_NO_WORLD
         try:
-            cc.copy_server_cluster_to_local(server, account)
+            cc.copy_server_cluster_to_local(server, account, 2)
             assert False, "索引损坏时应报错"
         except Exception as exc:
             assert not isinstance(exc, AssertionError)
-        assert sorted(p.name for p in account.iterdir()) == ["Cluster_1", "Cluster_2"]
+        assert sorted(p.name for p in account.iterdir()) == ["Cluster_1", "Cluster_7"]
         assert cc.local_copy_blocker([server / "Master", server / "Island"]) == cc.LOCAL_COPY_BAD_SHARDS
 
 
