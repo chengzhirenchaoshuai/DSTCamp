@@ -1,14 +1,24 @@
-"""把本地存档的整个 cluster 文件夹复制成新的服务器存档。
+"""本地存档与服务器存档互相复制：整个 cluster 文件夹复制成一份新的，原存档不动。
 
 ``-cluster`` 指向的文件夹名可以是任意字符串（已查官方命令行文档与社区工具），不强制
 ``Cluster_<数字>``；名称校验见 shared/cluster_names.py。
+
+复制为本地存档的依据（游戏脚本 shardsaveindex.lua、servercreationscreen.lua、networking.lua）：
+- 本地存档按数字编号管理，文件夹固定叫 ``Cluster_<编号>``，世界固定是 Master 和 Caves。
+- 房间设置、世界设置、Mod、角色文件夹是否混淆编码（encode_user_path）都取自 Master 的 shardindex，专服每次启动
+  会把这些写进去，格式与客户端相同；开存档时客户端再据此重写 cluster.ini、leveldataoverride.lua、modoverrides.lua。
+  所以上次开服之后才改、还没开过服的房间和世界设置带不过去；Mod 在复制时按 modoverrides.lua 写进 shardindex。
 """
 
+import secrets
 import shutil
 from pathlib import Path
 
 from dstools.features.mod.manager import load_mod_overrides, save_mod_overrides
-from dstools.features.mod.shardindex import PROXY_MOD_NAMES, unproxy_mods
+from dstools.features.local_service.save_integrity import read_session_id
+from dstools.features.mod.shardindex import (
+    PROXY_MOD_NAMES, load_shardindex_mods, save_shardindex_mods, shardindex_path, unproxy_mods,
+)
 from dstools.i18n import t
 from dstools.shared import app_settings
 from dstools.shared.token_manager import is_valid_token, read_token, write_token
@@ -72,3 +82,75 @@ def copy_local_cluster_to_server(local_cluster_path: Path, klei_root: Path,
 
     log(t("copy.done"))
     return dest
+
+
+# 本地存档支持的世界组合（shardsaveindex.lua 的 SHARD_NAMES）
+_LOCAL_SHARD_SETS = ({"Master"}, {"Master", "Caves"})
+# 只对专服有用的文件：令牌不外传；开本地存档的人自动是管理员，名单里又多是专服上的玩家
+_SERVER_ONLY_FILES = {"cluster_token.txt", "adminlist.txt", "blocklist.txt", "whitelist.txt"}
+
+LOCAL_COPY_BAD_SHARDS = "shards"      # 世界文件夹不是 Master / Master + Caves
+LOCAL_COPY_NO_WORLD = "no_world"      # 有世界还没生成过（没开过服，或存档索引读不出）
+
+
+def local_copy_blocker(shard_paths: list[Path]) -> str:
+    """服务器存档不能复制为本地存档的原因（LOCAL_COPY_*），可以复制时返回空串。"""
+    if {path.name for path in shard_paths} not in _LOCAL_SHARD_SETS:
+        return LOCAL_COPY_BAD_SHARDS
+    for path in shard_paths:
+        session_id = read_session_id(path)
+        if not session_id or not (path / "save" / "session" / session_id).is_dir():
+            return LOCAL_COPY_NO_WORLD
+    return ""
+
+
+def next_local_cluster_dir(account_dir: Path) -> Path:
+    """账号目录下编号最小的空闲 Cluster_N（同名文件或目录存在都算占用）。"""
+    n = 1
+    while (account_dir / f"Cluster_{n}").exists():
+        n += 1
+    return account_dir / f"Cluster_{n}"
+
+
+def copy_server_cluster_to_local(server_cluster_path: Path, account_dir: Path, on_log=None) -> Path:
+    """把服务器存档复制成账号目录下新的 Cluster_N，返回新存档路径；调用前须确认专服没在运行、local_copy_blocker 为空。
+
+    先复制到临时目录、全部处理好再改名，游戏和本程序都不会看到复制到一半的存档；出错时删掉临时目录，异常原样抛出。"""
+    def log(line: str) -> None:
+        if on_log:
+            on_log(line)
+
+    staging = account_dir / f"dstcamp_copying_{secrets.token_hex(4)}"
+    staging.mkdir()
+    try:
+        # cluster.ini 最后复制：没有它的目录不会被当成存档
+        entries = sorted(server_cluster_path.iterdir(), key=lambda p: (p.name == "cluster.ini", p.name))
+        for entry in entries:
+            if entry.is_dir():
+                log(t("copy.copying_dir", name=entry.name))
+                shutil.copytree(entry, staging / entry.name)
+            elif entry.name.lower() not in _SERVER_ONLY_FILES:
+                log(t("copy.copying_file", name=entry.name))
+                shutil.copy2(entry, staging / entry.name)
+        _sync_mods_to_shardindex(staging, log)
+        dest = next_local_cluster_dir(account_dir)
+        staging.rename(dest)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    log(t("copy.local_done", dest=dest))
+    return dest
+
+
+def _sync_mods_to_shardindex(cluster_path: Path, log) -> None:
+    """游戏打开本地存档时只认 Master shardindex 里的 Mod：上次开服后改过 modoverrides.lua 的在这里带过去。"""
+    overrides_path = cluster_path / "Master" / "modoverrides.lua"
+    if not overrides_path.is_file():
+        return
+    index_path = shardindex_path(cluster_path)
+    mods = unproxy_mods(load_mod_overrides(overrides_path).mods)
+    if mods != load_shardindex_mods(index_path):
+        save_shardindex_mods(index_path, mods)
+        log(t("copy.local_mods_synced"))
+    if any(entry.enabled for entry in mods.values()):
+        log(t("copy.local_mods_hint"))

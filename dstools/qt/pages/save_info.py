@@ -21,7 +21,8 @@ from dstools.features.local_service.dedicated_server import detect_external_shar
 from dstools.features.save_browser import view_data
 from dstools.shared.cluster_names import validate_cluster_folder_name
 from dstools.features.save_browser.cluster_copy import (
-    copy_local_cluster_to_server, suggest_new_cluster_name,
+    LOCAL_COPY_BAD_SHARDS, copy_local_cluster_to_server, copy_server_cluster_to_local, local_copy_blocker,
+    next_local_cluster_dir, suggest_new_cluster_name,
 )
 from dstools.features.save_browser.save_bundle import create_save_bundle, default_save_bundle_output_dir
 from dstools.features.save_browser.save_delete import recycle_cluster_dir
@@ -29,6 +30,7 @@ from dstools.features.save_browser import initial_map, session_switch
 from dstools.features.save_browser.world_reset import (
     master_shard_dir_name, reset_worlds, shards_with_sessions, shards_without_initial_map,
 )
+from dstools.features.mod.legacy_v1 import is_dst_client_running
 from dstools.features.mod.shardindex import LOCAL_SAVE_OPEN, ShardIndexError, local_save_play_state
 from dstools.i18n import t
 from dstools.models import SaveSource
@@ -179,6 +181,9 @@ class SaveInfoPage(Page):
         # 本地存档才有"复制为服务器存档"，它是这块唯一的实心主按钮
         self._copy_to_server = QPushButton()
         self._copy_to_server.clicked.connect(self._on_copy_to_server)
+        # 服务器存档在同一位置是"复制为本地存档"，不是这页的主要操作，用次要样式
+        self._copy_to_local = dialogs.style_button(QPushButton(), "secondary")
+        self._copy_to_local.clicked.connect(self._on_copy_to_local)
         # "备份"下拉：立即备份 / 查看备份 / 备份策略。展开菜单用假透明底；按钮和菜单取两者
         # 自然宽度的较大值、两边设成同宽（见 _sync_manage_width），菜单文字不被挤占。
         self._manage_button = dialogs.style_button(QPushButton(), "secondary")
@@ -198,7 +203,7 @@ class SaveInfoPage(Page):
         self._bundle_button = dialogs.style_button(QPushButton(), "secondary")
         self._bundle_button.clicked.connect(self._on_bundle)
         self._bundle_running = False
-        self._log_dialog = None  # 复制为服务器存档的日志窗口，保持引用避免被回收
+        self._log_dialog = None  # 复制存档的日志窗口，保持引用避免被回收
         # 重置世界、删除存档有后果，用次要样式、悬停显出红色
         self._reset_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._reset_button.clicked.connect(self._on_reset_world)
@@ -206,7 +211,7 @@ class SaveInfoPage(Page):
         self._delete_button = dialogs.style_button(QPushButton(), "secondary", risky=True)
         self._delete_button.clicked.connect(self._on_delete)
         self._delete_running = False
-        for button in (self._copy_to_server, self._manage_button, self._rollback_button, self._bundle_button,
+        for button in (self._copy_to_server, self._copy_to_local, self._manage_button, self._rollback_button, self._bundle_button,
                        self._reset_button, self._delete_button):
             overview_row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self._overview)
@@ -271,6 +276,7 @@ class SaveInfoPage(Page):
         self._switch_button.setText(t("save.switch_session_busy") if self._switch_running else t("save.switch_session_btn"))
         self._switch_button.setToolTip(t("save.switch_session_hover"))
         self._copy_to_server.setText(t("save.copy_to_server"))
+        self._copy_to_local.setText(t("save.copy_to_local"))
         self._bundle_button.setText(t("save.bundle_running") if self._bundle_running else t("save.bundle_btn"))
         self._bundle_button.setToolTip(t("save.bundle_hover"))
         self._rollback_button.setText(t("local.rollback_btn"))
@@ -323,8 +329,9 @@ class SaveInfoPage(Page):
         self._bundle_button.setEnabled(has_cluster and not self._bundle_running)
         self._manage_button.setEnabled(has_cluster)
         self._rollback_button.setEnabled(has_cluster and bool(cluster.shards))
-        # 只有本地存档才需要"复制为服务器存档"
+        # 本地存档显示"复制为服务器存档"，服务器存档显示"复制为本地存档"
         self._copy_to_server.setVisible(has_cluster and cluster.source == SaveSource.LOCAL)
+        self._copy_to_local.setVisible(has_cluster and cluster.source == SaveSource.SERVER)
         self._load_overview(cluster)
         self._load_session(cluster)
 
@@ -878,5 +885,64 @@ class SaveInfoPage(Page):
             self._copy_to_server.setEnabled(True)
             self.ctx.refresh_env()
             self.ctx.clear_stale_mappings(klei_root / new_name)
+
+        run_async_with_log(work, log.append, done)
+
+    def _on_copy_to_local(self) -> None:
+        """把服务器存档复制成当前游戏账号下新的本地存档（文件夹名由游戏规定，自动取空闲编号）。"""
+        cluster = self.ctx.selected_cluster()
+        if cluster is None or cluster.source != SaveSource.SERVER:
+            return
+        title = t("save.copy_to_local")
+        blocker = local_copy_blocker([shard.path for shard in cluster.shards])
+        if blocker:
+            text = (t("save.copy_to_local_shards", shards="、".join(shard.name for shard in cluster.shards))
+                    if blocker == LOCAL_COPY_BAD_SHARDS else t("save.copy_to_local_no_world"))
+            dialogs.show_warning(self._window(), title, text)
+            return
+        account = self.ctx.env.current_account(cluster.platform)
+        if account is None or not account.path.is_dir():
+            dialogs.show_warning(self._window(), title, t("save.copy_to_local_no_account"))
+            return
+
+        def checked(in_use: bool) -> None:
+            self._copy_to_local.setEnabled(True)
+            if in_use:
+                dialogs.show_warning(self._window(), title, t("save.copy_to_local_running", name=cluster.name))
+                return
+            self._confirm_copy_to_local(cluster, account)
+
+        # 查外部专服进程要跑系统命令，慢的机器要好几秒，放后台
+        self._copy_to_local.setEnabled(False)
+        run_async(lambda: self._cluster_in_use(cluster), checked, lambda _exc: checked(False))
+
+    def _confirm_copy_to_local(self, cluster, account) -> None:
+        title = t("save.copy_to_local")
+        choice = dialogs.ask_choice(
+            self._window(), title,
+            t("save.copy_to_local_confirm", name=cluster.name, account=self.ctx.account_text(account),
+              folder=next_local_cluster_dir(account.path).name),
+            [(t("dlg.cancel_btn"), "cancel"), (t("save.copy_to_local_btn"), "copy")],
+            default="copy", min_width=dialogs.DIALOG_WIDTHS["md"])
+        if choice != "copy":
+            return
+
+        self._copy_to_local.setEnabled(False)
+        log = self._log_dialog = dialogs.LogDialog(self._window(), t("save.copy_result_title"))
+        log.setModal(False)
+        log.show()
+
+        def work(emit):
+            try:
+                copy_server_cluster_to_local(cluster.path, account.path, on_log=emit)
+                if is_dst_client_running():
+                    emit(t("copy.local_game_open"))
+            except Exception as exc:  # noqa: BLE001 - 原始错误写进日志窗口
+                emit(t("sync.error_prefix", detail=str(exc)))
+
+        def done(_result) -> None:
+            log.finish()
+            self._copy_to_local.setEnabled(True)
+            self.ctx.refresh_env()
 
         run_async_with_log(work, log.append, done)

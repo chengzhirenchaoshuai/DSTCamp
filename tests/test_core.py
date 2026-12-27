@@ -890,6 +890,44 @@ def test_cluster_copy():
             set_global_tokens(original_pool)
 
 
+def test_copy_server_cluster_to_local():
+    """服务器存档复制为本地存档：自动取空闲 Cluster_N，不带令牌和名单，Mod 写进游戏认的 shardindex；失败不留半成品。"""
+    from dstools.features.mod.shardindex import load_shardindex_mods
+    from dstools.features.save_browser import cluster_copy as cc
+
+    with tempfile.TemporaryDirectory() as tmp:
+        server, account = Path(tmp) / "MyServer", Path(tmp) / "123456"
+        (account / "Cluster_1").mkdir(parents=True)
+        shards = [server / "Master", server / "Caves"]
+        for shard in shards:
+            (shard / "save" / "session" / "ABCDEF0123456789").mkdir(parents=True)
+            (shard / "server.ini").write_text("[SHARD]\n", encoding="utf-8")
+            (shard / "save" / "shardindex").write_bytes(
+                b'KLEI     1 return {session_id="ABCDEF0123456789",server={encode_user_path=true},enabled_mods={}}')
+        for name in ("cluster.ini", "cluster_token.txt", "adminlist.txt", "blocklist.txt"):
+            (server / name).write_text("x", encoding="utf-8")
+        # 上次开服后才启用的 Mod：shardindex 里还没有，复制时要带过去
+        (server / "Master" / "modoverrides.lua").write_text(
+            'return { ["workshop-1"]={ configuration_options={ a=2 }, enabled=true } }', encoding="utf-8")
+
+        assert cc.local_copy_blocker(shards) == ""
+        dest = cc.copy_server_cluster_to_local(server, account)
+        assert dest == account / "Cluster_2"
+        assert sorted(p.name for p in dest.iterdir()) == ["Caves", "Master", "cluster.ini"]
+        assert load_shardindex_mods(dest / "Master" / "save" / "shardindex")["workshop-1"].configuration_options == {"a": 2}
+        assert b"workshop-1" not in (server / "Master" / "save" / "shardindex").read_bytes()  # 原存档不动
+        assert (server / "cluster_token.txt").exists()
+
+        # 写 Mod 失败（索引损坏）：不留下复制到一半的存档
+        (server / "Master" / "save" / "shardindex").write_bytes(b"\0" * 32)
+        assert cc.local_copy_blocker(shards) == cc.LOCAL_COPY_NO_WORLD
+        try:
+            cc.copy_server_cluster_to_local(server, account)
+            assert False, "索引损坏时应报错"
+        except Exception as exc:
+            assert not isinstance(exc, AssertionError)
+        assert sorted(p.name for p in account.iterdir()) == ["Cluster_1", "Cluster_2"]
+        assert cc.local_copy_blocker([server / "Master", server / "Island"]) == cc.LOCAL_COPY_BAD_SHARDS
 
 
 def test_app_settings_toggles():
