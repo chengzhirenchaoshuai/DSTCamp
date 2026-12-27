@@ -842,6 +842,9 @@ class LocalServicePage(Page):
         self._logs_busy = False
         # 游戏里开的世界出错时的诊断详情窗（日志页被用户关掉时也要能弹）
         self._diag_dialog: DiagnosticDetailDialog | None = None
+        # 发现问题时 DSTCamp 不在前台（多半正在玩）：先不弹详情，切回来再弹；(日志页键, 诊断结果)，只留最新一条
+        self._pending_diag: tuple[str, object] | None = None
+        QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
         self._token_reservations: dict[str, str] = {}
         self._auto_restart = AutoRestartController(self)
         self._update_watch = ModOutdatedWatcher(self, self._auto_restart)
@@ -4527,6 +4530,8 @@ class LocalServicePage(Page):
         """实时监视读到的日志事件：建/更新游戏里开的世界的只读日志页。"""
         key = event.log_key
         pane = self._hosted_panes.get(key)
+        if event.kind in ("attached", "started") and self._pending_diag and self._pending_diag[0] == key:
+            self._pending_diag = None  # 又重新开服了，上次的问题不再弹
         if event.kind == "attached":
             if pane is None:
                 pane = HostedLogPane(event.cluster.path, event.run.shard_name, event.run.log_path,
@@ -4547,7 +4552,10 @@ class LocalServicePage(Page):
             # 与开服控制台一致：诊断出错时自动弹一次详情（非模态），进服验证失败和没加载上的 Mod 只亮横幅
             report = event.run.report
             if report is not None and report.category != "klei_auth_failed":
-                self._show_hosted_detail(event.run)
+                if QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
+                    self._show_hosted_detail(event.run)
+                else:
+                    self._pending_diag = (key, event.run)  # 托盘通知已发，不抢正在玩的游戏的焦点
         elif pane is None:
             return  # 用户关掉了这个页
         elif event.kind == "lines":
@@ -4568,7 +4576,17 @@ class LocalServicePage(Page):
         pane.deleteLater()
         self._update_console_panel_visibility()
 
+    def _on_app_state(self, state) -> None:
+        if state == Qt.ApplicationState.ApplicationActive and self._pending_diag is not None:
+            # 等这次窗口激活处理完再弹，免得刚弹出就被主窗口盖住
+            QTimer.singleShot(0, self._show_pending_diag)
+
+    def _show_pending_diag(self) -> None:
+        if self._pending_diag is not None:
+            self._show_hosted_detail(self._pending_diag[1])
+
     def _show_hosted_detail(self, run) -> None:
+        self._pending_diag = None
         if self._diag_dialog is None:
             self._diag_dialog = DiagnosticDetailDialog(self.window())
         self._diag_dialog.show_detail(*finding_detail(run))
