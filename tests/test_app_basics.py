@@ -208,5 +208,35 @@ def test_cached_row_list_reuses_rows_and_fills_in_batches():
     host.deleteLater()
 
 
+def test_garbage_collected_only_in_ui_thread():
+    """后台线程大量分配对象时不回收循环引用（里面可能有已关闭的弹窗，跨线程销毁会闪退），由界面线程回收。"""
+    import gc
+    import threading
+    import weakref
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from dstools.qt.threads import _UiThreadGc, collect_garbage_in_ui_thread
+
+    class Node:
+        pass
+
+    app = QApplication.instance() or QApplication([])
+    collect_garbage_in_ui_thread(app)
+    freed_in = []
+    node = Node()
+    node.me = node
+    weakref.finalize(node, lambda: freed_in.append(threading.get_ident()))
+    del node
+    worker = threading.Thread(target=lambda: [[] for _ in range(gc.get_threshold()[0] * 20)])
+    worker.start()
+    worker.join()
+    assert not freed_in
+    keep = [[] for _ in range(gc.get_threshold()[0] + 1)]
+    app.findChild(_UiThreadGc).check()
+    assert freed_in == [threading.get_ident()], (freed_in, len(keep))
+
+
 if __name__ == "__main__":
     run(globals())

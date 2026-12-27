@@ -33,6 +33,9 @@ def _application() -> QApplication:
     if app is None:
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)  # 托盘常驻；也避免确认弹窗关闭时误触发退出
+        # 垃圾回收只在界面线程做，否则后台任务会跨线程销毁已关闭的弹窗，导致闪退
+        from dstools.qt.threads import collect_garbage_in_ui_thread
+        collect_garbage_in_ui_thread(app)
         # Qt 自己画的界面（取色窗口、右键菜单等）跟随界面语言
         from dstools.i18n import get_lang
         from dstools.qt import qt_translation

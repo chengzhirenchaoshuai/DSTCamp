@@ -3,7 +3,41 @@
 坑：不能把普通函数直接连到信号上，否则会在发信号的工作线程里执行。页面用"代数"丢弃过期结果。
 """
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+import gc
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+
+
+class _UiThreadGc(QObject):
+    """关掉 Python 的自动垃圾回收，改由界面线程的定时器按原来的阈值执行。
+
+    坑：自动回收在哪个线程触发，就在哪个线程销毁对象。关掉的弹窗多半有循环引用，只能等垃圾回收，后台解析存档时
+    触发就会在工作线程里销毁 Qt 控件；窗口上还有动画（如点「取消」的点击特效）时整个程序闪退（已复现）。
+    因此后台线程里也不要调用 gc.collect()。"""
+
+    INTERVAL_MS = 1000
+
+    def __init__(self, parent: QObject):
+        super().__init__(parent)
+        gc.disable()
+        self._timer = QTimer(self, interval=self.INTERVAL_MS)
+        self._timer.timeout.connect(self.check)
+        self._timer.start()
+
+    def check(self) -> None:
+        # 与解释器相同的分代规则：从最老的一代看起，哪一代的计数超过阈值就回收到哪一代
+        counts, thresholds = gc.get_count(), gc.get_threshold()
+        if counts[0] <= thresholds[0]:
+            return
+        generation = 0
+        if counts[1] > thresholds[1]:
+            generation = 2 if counts[2] > thresholds[2] else 1
+        gc.collect(generation)
+
+
+def collect_garbage_in_ui_thread(app: QObject) -> None:
+    """界面启动时在界面线程调用一次，见 _UiThreadGc。"""
+    _UiThreadGc(app)
 
 
 class _Bridge(QObject):
