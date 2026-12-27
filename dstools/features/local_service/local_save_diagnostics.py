@@ -1,4 +1,4 @@
-"""本地存档（游戏客户端「创建游戏」开的世界）最近一次运行的离线日志诊断。
+"""本地存档（游戏客户端「创建游戏」开的世界）的日志诊断：游戏开服期间实时读日志，套用开服控制台的规则。
 
 客户端开本地存档时拉起的也是专服进程，日志写在存档各世界目录的 server_log.txt（每次启动原地截断重写，
 所以这份文件就是最近一次运行），第一屏有完整命令行（``-cluster``、``-shard``、``-ugc_directory``、
@@ -79,7 +79,6 @@ class ShardRun:
     world_ready: bool = False
     ended_normally: bool = False
     started_at: str = ""
-    last_write: float | None = None  # 日志最后写入时间（时间戳）
     launch_args: dict[str, str] = field(default_factory=dict)
     mods_enabled: set[str] = field(default_factory=set)
     mods_loaded: set[str] = field(default_factory=set)
@@ -194,28 +193,6 @@ def _resolve_display_names(run: ShardRun) -> None:
         proc = SimpleNamespace(ugc_directory=run.launch_args.get("ugc_directory") or None, install_dir=None)
         for mod_id, text in zip(unresolved, mod_display_names(proc, tuple(unresolved))):
             run.mod_display[mod_id] = text
-
-
-def analyze_local_save(cluster) -> list[ShardRun]:
-    """读存档各世界的 server_log.txt 做诊断（主世界在前）；会读盘，须在后台线程调用。"""
-    from dstools.features.local_service.shard_helpers import ordered_shards
-    from dstools.shared.shard_roles import master_shard
-
-    master = master_shard(cluster)
-    runs = []
-    for shard in ordered_shards(cluster):
-        log_path = Path(shard.path) / LOG_NAME
-        try:
-            last_write = log_path.stat().st_mtime
-            text = log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            runs.append(ShardRun(shard.name, log_path))
-            continue
-        run = scan_shard_log(shard.name, log_path, text.splitlines(), is_master=shard is master)
-        run.last_write = last_write
-        _resolve_display_names(run)
-        runs.append(run)
-    return runs
 
 
 # ── 实时监视：游戏客户端正在开的本地存档 ─────────────────────────────

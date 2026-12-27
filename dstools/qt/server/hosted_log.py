@@ -2,6 +2,7 @@
 
 专服是游戏客户端拉起的，DSTCamp 拿不到它的命令输入，所以只能看不能发命令；要完整控制台就改由 DSTCamp 开这个存档。
 页签接口与 ConsolePane 对齐（``proc.status``、``status_changed``、``request_close``），共用 ConsoleTabWidget。
+发现问题时和世界控制台一样在页顶亮横幅（诊断、没加载上的 Mod），点击看详情；自动弹详情由本地服务器页负责。
 """
 
 from __future__ import annotations
@@ -9,25 +10,46 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 from dstools.features.local_service.dedicated_server import ServerStatus
 from dstools.i18n import t
 from dstools.qt import dialogs
-from dstools.qt.server.local_console import _CONSOLE_MAX_LINES, LogSearchMixin
+from dstools.qt.server.local_console import _CONSOLE_MAX_LINES, LogSearchMixin, report_detail_text
 from dstools.qt.theme import theme
 from dstools.shared.clipboard import copy_file_to_clipboard
+
+
+def finding_detail(run) -> tuple[str, str]:
+    """一条发现的详情窗（标题, 正文）：有诊断写诊断详情，没加载上的 Mod 逐个列出错误原文第一行。"""
+    from dstools.features.local_service.server_diagnostics import summarize_mod_error
+
+    if run.report is not None:
+        related = tuple(run.mod_display.get(mod_id, mod_id) for mod_id in run.report.related_mods)
+        title, text = run.report.title, report_detail_text(run.report, related)
+    else:
+        title = t("local.live_diag_mods_failed", count=len(run.failed_mods))
+        lines = [t("local.hosted_failed_mods")]
+        for mod_id in run.failed_mods:
+            name = run.mod_display.get(mod_id, mod_id)
+            error = run.mod_errors.get(mod_id)
+            lines.append(f"  {name}{t('local.hosted_colon')}{summarize_mod_error(error)}" if error else f"  {name}")
+        text = "\n".join(lines)
+    return f"{title} - {run.shard_name}", text
 
 
 class HostedLogPane(LogSearchMixin, QWidget):
     status_changed = Signal(object)
 
-    def __init__(self, cluster_path, shard_name: str, log_path: Path, on_close, parent=None):
+    def __init__(self, cluster_path, shard_name: str, log_path: Path, on_close, on_detail, parent=None):
         super().__init__(parent)
         self.log_path = Path(log_path)
         self._on_close = on_close
+        self._on_detail = on_detail  # 点横幅：(ShardRun) -> 打开详情窗
+        self._report_run = None
+        self._mods_run = None
         # 页签状态圆点读 proc.status（与世界控制台同一套配色：运行中绿、已停止灰）
         self.proc = SimpleNamespace(status=ServerStatus.RUNNING, shard_name=shard_name, cluster_path=cluster_path)
 
@@ -39,6 +61,11 @@ class HostedLogPane(LogSearchMixin, QWidget):
         hint.setFont(theme.font("FONT_SIZE_SM"))
         hint.setProperty("muted", True)
         outer.addWidget(hint)
+        # 与世界控制台同样的两条横幅：没加载上的 Mod、诊断结果
+        self._mod_label = self._banner(lambda: self._mods_run)
+        self._diag_label = self._banner(lambda: self._report_run)
+        outer.addWidget(self._mod_label)
+        outer.addWidget(self._diag_label)
         outer.addWidget(self._build_search_bar())
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
@@ -55,6 +82,43 @@ class HostedLogPane(LogSearchMixin, QWidget):
         row.addWidget(self.copy_log_btn)
         row.addStretch()
         outer.addLayout(row)
+
+    def _banner(self, current_run) -> QLabel:
+        label = QLabel("")
+        label.setFont(theme.font("FONT_SIZE_SM", bold=True))
+        label.setContentsMargins(10, 2, 10, 2)
+        label.setCursor(Qt.CursorShape.PointingHandCursor)
+        label.setVisible(False)
+
+        def clicked(_event) -> None:
+            run = current_run()
+            if run is not None:
+                self._on_detail(run)
+
+        label.mousePressEvent = clicked
+        return label
+
+    def _show_banner(self, label: QLabel, text: str) -> None:
+        label.setText(text)
+        label.setStyleSheet(f"background: {theme.hex('BANNER_BG')}; color: {theme.hex('BANNER_TEXT')};")
+        label.setVisible(True)
+
+    def add_finding(self, run) -> None:
+        if run.report is not None:
+            self._report_run = run
+            self._show_banner(self._diag_label, t("local.console_diag_banner", title=run.report.title))
+        elif run.failed_mods:
+            self._mods_run = run
+            shown = ", ".join(run.mod_display.get(mod_id, mod_id) for mod_id in run.failed_mods[:3])
+            if len(run.failed_mods) > 3:
+                shown += " …"
+            self._show_banner(self._mod_label, t("local.mods_check_failed",
+                                                 failed_count=len(run.failed_mods), ids=shown))
+
+    def clear_findings(self) -> None:
+        self._report_run = self._mods_run = None
+        self._diag_label.setVisible(False)
+        self._mod_label.setVisible(False)
 
     def eventFilter(self, watched, event):
         if self._search_key_filter(watched, event):
@@ -73,6 +137,7 @@ class HostedLogPane(LogSearchMixin, QWidget):
             scrollbar.setValue(scrollbar.maximum())
 
     def mark_restarted(self) -> None:
+        self.clear_findings()  # 新一次运行，上次的问题不再显示
         self.set_running(True)
         self.append_lines([t("local.hosted_log_restarted")])
 
