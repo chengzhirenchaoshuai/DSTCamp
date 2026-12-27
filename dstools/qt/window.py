@@ -236,6 +236,13 @@ class MenuStrip(QWidget):
         self._refresh_action.triggered.connect(self._window.refresh_all)
         if not window.client_mode:
             self._window.addAction(self._refresh_action)  # 让 F5 在整个窗口内生效
+        if not getattr(sys, "frozen", False):
+            # 仅源码运行时登记：改完代码按 Ctrl+Shift+R 走正常重启流程加载新代码，发布版 EXE 没有
+            restart_action = QAction(self)
+            restart_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
+            restart_action.setAutoRepeat(False)
+            restart_action.triggered.connect(lambda: self._window.restart_app())
+            self._window.addAction(restart_action)
         self.retranslate()
 
     def _fit_height(self) -> None:
