@@ -510,16 +510,18 @@ class SaveInfoPage(Page):
         self._rows_layout.insertWidget(self._rows_layout.count() - 1, row)
 
     # ── 动作 ────────────────────────────────────────────────────────────
-    def _cluster_in_use(self, cluster) -> bool:
-        """本程序启动的世界、外部启动的专服进程，或游戏客户端（本地存档）正在用这个存档。"""
+    def _cluster_in_use(self, cluster, strict: bool = False) -> bool:
+        """本程序启动的世界、外部启动的专服进程，或游戏客户端（本地存档）正在用这个存档。
+        查不出来时当成没在用，``strict`` 为真则抛出原始错误。"""
         if self.ctx.running_shard_names(cluster):
             return True
         try:
-            external = detect_external_shard_processes(cluster)
+            external = detect_external_shard_processes(cluster, strict)
             if any(info.get("running") for info in external.values()):
                 return True
         except (OSError, ValueError, KeyError):
-            pass
+            if strict:
+                raise
         return (cluster.source == SaveSource.LOCAL and is_dst_client_running()
                 and running_inside_client(cluster))
 
@@ -925,9 +927,15 @@ class SaveInfoPage(Page):
                 return
             self._confirm_copy_to_local(cluster, account)
 
+        def failed(exc: Exception) -> None:
+            # 确认不了有没有在运行就不复制：边写边复制出来的存档可能是坏的
+            self._copy_to_local.setEnabled(True)
+            dialogs.show_error(self._window(), title,
+                               t("save.copy_to_local_check_failed", name=cluster.name, error=str(exc)), exc=exc)
+
         # 查外部专服进程要跑系统命令，慢的机器要好几秒，放后台
         self._copy_to_local.setEnabled(False)
-        run_async(lambda: self._cluster_in_use(cluster), checked, lambda _exc: checked(False))
+        run_async(lambda: self._cluster_in_use(cluster, strict=True), checked, failed)
 
     def _confirm_copy_to_local(self, cluster, account) -> None:
         def validate(slot: int) -> str | None:

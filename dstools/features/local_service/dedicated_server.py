@@ -709,18 +709,33 @@ def _find_dst_process_pids() -> dict[int, float]:
     return pids
 
 
-def _udp_ports_by_pid() -> dict[int, set[int]]:
-    """返回 {pid: {绑定的本地 UDP 端口}}；netstat -ano 无需管理员权限。"""
+def _snapshot_dst_process_pids() -> dict[int, float]:
+    """同 _find_dst_process_pids，但用进程快照（不受 tasklist 权限影响、不含内存占用）；快照失败抛 OSError。"""
+    from dstools.shared.process_snapshot import snapshot_processes
+
+    processes = snapshot_processes()
+    if processes is None:
+        raise OSError("process snapshot failed")
+    images = {name.lower() for name in _EXE_NAMES.values()}
+    return {pid: 0.0 for pid, _parent, image in processes if image in images}
+
+
+def _udp_ports_by_pid(strict: bool = False) -> dict[int, set[int]]:
+    """返回 {pid: {绑定的本地 UDP 端口}}；netstat -ano 无需管理员权限。命令失败时返回空，``strict`` 为真则抛 OSError。"""
     result: dict[int, set[int]] = {}
     try:
-        out = subprocess.run(
+        netstat = subprocess.run(
             ["netstat", "-ano", "-p", "UDP"], capture_output=True, text=True, timeout=10,
             encoding="mbcs" if IS_WINDOWS else None, errors="replace",  # 同 _find_dst_process_pids
             creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0,
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if strict:
+            raise OSError(f"netstat: {exc}") from exc
         return result
-    for line in (out or "").splitlines():
+    if strict and netstat.returncode:
+        raise OSError(f"netstat: {(netstat.stderr or '').strip() or netstat.returncode}")
+    for line in (netstat.stdout or "").splitlines():
         parts = line.split()
         if len(parts) < 3 or parts[0] != "UDP":
             continue
@@ -733,12 +748,13 @@ def _udp_ports_by_pid() -> dict[int, set[int]]:
     return result
 
 
-def detect_external_shard_processes(cluster) -> dict[str, dict]:
+def detect_external_shard_processes(cluster, strict: bool = False) -> dict[str, dict]:
     """按"进程存在且端口绑定成功"探测存档各世界状态（不依赖本进程是否启动过）。
 
-    返回 {世界名: {"configured_port", "running", "pid", "mem_mb"}}；端口对不上的专服进程不算该世界。"""
-    pid_mem = _find_dst_process_pids()
-    pid_ports = _udp_ports_by_pid()
+    返回 {世界名: {"configured_port", "running", "pid", "mem_mb"}}；端口对不上的专服进程不算该世界。
+    查不出进程或端口时当成没在运行；``strict`` 为真则抛 OSError（此时 mem_mb 恒为 0）。"""
+    pid_mem = _snapshot_dst_process_pids() if strict else _find_dst_process_pids()
+    pid_ports = _udp_ports_by_pid(strict) if pid_mem or not strict else {}
     result: dict[str, dict] = {}
     for shard in cluster.shards:
         config = load_shard_config(shard.path)
