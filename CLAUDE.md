@@ -48,6 +48,7 @@ pip install -e ".[build]"
 python scripts/build_exe.py
 ```
 
+- 本机 Python 用 `D:\mysoftware\Programming\Python 3.13.12\python.exe`（依赖和 PyInstaller 已装好）；经 SSH 从容器调用时写完整路径。
 - 测试不用 pytest/unittest 框架：`run_all.py` 自动发现 `tests/test_*.py` 并在隔离子进程执行，每个文件以 `run(globals())`（`tests/_harness.py`）按定义顺序运行全部 `test_*`。只测 Qt 版与纯逻辑模块；测试越少越好，不测静态数据、简单读写往返和实现细节字符串。
 - 用真实存档核对世界预设：`python -X utf8 -m dstools.features.world.preset_cli check --cluster <存档名>`（只读；另有 `list`/`save`/`apply`，`apply` 先备份、可加 `--dry-run`，均支持 `--json`）。本机已可编辑安装，任意目录可用，`D:\mymod\scripts\world_preset.ps1` 是它的包装。
 - 版本号以 `pyproject.toml` 与 `dstools/__init__.py` 为准，发布时同步两处，文档不写死当前版本。
