@@ -211,6 +211,23 @@ _MAX_READ = 4 * 1024 * 1024  # 单次最多读这么多；世界生成时一次�
 _STALE_SECONDS = 5
 
 
+# 不带洞穴的存档，客户端不起专服，世界直接跑在客户端进程里（开服设置里 Dedicated: false），日志写进 Klei 根目录的
+# client_log.txt，和客户端自己的输出混在一起（2026-12-27 真机核对）。开服从 "About to start a server" 起，
+# 之后几行有 "Dedicated: false"；读档行 "Loading world: session/<会话 ID>/…" 和就绪行
+# "Telling Client our new session identifier: <会话 ID>" 里的 ID 就是存档 <世界>/save/session/ 下的文件夹名；
+# 回主菜单时先 "Removing server from lobby"，再 "cGame::StartPlaying" 重新加载 Lua。开服时也会重新加载一次
+# （紧跟 Dedicated: false 之后就有一行 cGame::StartPlaying），所以它只在世界就绪后、或开服后第二次出现时才算回了
+# 主菜单（后者是没启动成功就退回去的情形）。客户端启动时轮换出新文件。
+CLIENT_LOG_NAME = "client_log.txt"
+_HOST_START_MARKER = "about to start a server with the following settings"
+_HOST_IN_CLIENT_MARKER = "dedicated: false"
+_HOST_END_MARKER = "removing server from lobby"
+_RELOAD_MARKER = "cgame::startplaying"
+_SESSION_RE = re.compile(r"(?:Loading world: session/|new session identifier:\s*)([0-9A-Fa-f]{8,})")
+# 新世界还没存过档、没有会话文件夹时，按刚被游戏改写的 cluster.ini 认存档（「创建游戏」点开始时写）
+_NEW_WORLD_SECONDS = 300
+
+
 def hosting_clients(processes) -> set[int]:
     """进程快照 [(PID, 父 PID, 小写映像名)] 里有专服子进程的游戏客户端 PID。"""
     clients = {pid for pid, _parent, image in processes if image in _CLIENT_IMAGES}
@@ -242,7 +259,8 @@ class LiveEvent:
 
     @property
     def log_key(self) -> str:
-        return str(self.run.log_path)
+        # 不带洞穴的存档共用一份 client_log.txt，同一次游戏里可能先后开不同的存档，所以带上存档路径
+        return f"{self.cluster.path}|{self.run.log_path}"
 
 
 @dataclass
@@ -259,6 +277,21 @@ class _Watched:
     done: bool = False           # 这次运行已结束；文件被截断重写（再次开服）时重新开始
 
 
+@dataclass
+class _ClientLog:
+    """一份 client_log.txt 的读取进度，以及其中正在进行的一次"在客户端里开服"。"""
+
+    path: Path
+    pos: int = 0
+    head: bytes = b""
+    primed: bool = False                 # 读过一遍了；第一遍是 DSTCamp 启动前就有的内容
+    pending: list[str] | None = None     # 刚看到开服设置，等几行看是不是 Dedicated: false
+    run: _Watched | None = None          # cluster 为 None 时还没认出是哪个存档
+    attached: bool = False
+    session: str = ""
+    reloads: int = 0                     # 开服后 cGame::StartPlaying 出现的次数
+
+
 class LocalSaveWatcher:
     """实时诊断游戏客户端正在开的本地存档。``step()`` 会读盘，须在后台线程调用，且不能并发调用。"""
 
@@ -267,10 +300,13 @@ class LocalSaveWatcher:
         self._hosting_since: dict[int, float] = {}
         # 没被监视的日志：路径 -> (修改时间, 大小, 开头记录的客户端 PID)；没变就不再读开头
         self._heads: dict[str, tuple[int, int, int | None]] = {}
+        self._client_logs: dict[str, _ClientLog] = {}
+        # 见过没有游戏客户端在运行：之后启动的客户端，client_log.txt 里全是新内容
+        self._seen_no_client = False
 
     @property
     def watching(self) -> bool:
-        return bool(self._watched)
+        return bool(self._watched) or any(log.run is not None for log in self._client_logs.values())
 
     def step(self, clusters, processes, skip_paths=(), now: float | None = None,
              discover: bool = True) -> list[LiveEvent]:
@@ -281,9 +317,14 @@ class LocalSaveWatcher:
         now = time.time() if now is None else now
         hosting = hosting_clients(processes)
         self._hosting_since = {pid: self._hosting_since.get(pid, now) for pid in hosting}
-        if not hosting and not self._watched:
-            return []
+        clients = {pid for pid, _parent, image in processes if image in _CLIENT_IMAGES}
         events: list[LiveEvent] = []
+        if not clients:
+            self._seen_no_client = True
+        if clients or any(log.run is not None for log in self._client_logs.values()):
+            self._step_client_logs(clusters, bool(clients), now, events)
+        if not hosting and not self._watched:
+            return events
         if hosting and discover:
             self._discover(clusters, hosting, set(map(str, skip_paths)), now, events)
         for key, item in list(self._watched.items()):
@@ -294,6 +335,148 @@ class LocalSaveWatcher:
                 del self._watched[key]
                 events.append(LiveEvent("detached", item.cluster, item.scanner.run))
         return events
+
+    # ── 不带洞穴：世界跑在客户端里，读 client_log.txt ──────────────────
+    def _step_client_logs(self, clusters, client_running: bool, now: float, events) -> None:
+        roots = {Path(cluster.path).parent.parent for cluster in clusters}
+        for root in roots:
+            key = str(root / CLIENT_LOG_NAME)
+            log = self._client_logs.setdefault(key, _ClientLog(root / CLIENT_LOG_NAME))
+            first = not log.primed and not self._seen_no_client
+            while self._read_client_log(log, clusters, now, events, fresh=not first):
+                pass
+            log.primed = True
+            if first and log.run is not None:
+                # DSTCamp 启动前就在开的服：读完旧内容后仍在运行才接上，不发 started、不按旧内容补报
+                self._attach_client_run(log, clusters, now, fresh=False, events=events)
+            if not client_running and log.run is not None:
+                self._end_client_run(log, events)  # 客户端退出了
+
+    def _read_client_log(self, log: _ClientLog, clusters, now: float, events, fresh: bool) -> bool:
+        try:
+            size = log.path.stat().st_size
+            with log.path.open("rb") as stream:
+                head = stream.read(_IDENTITY_BYTES)
+        except OSError:
+            return False
+        if size < log.pos or not head.startswith(log.head):
+            # 客户端重新启动，轮换出了新文件
+            if log.run is not None:
+                self._end_client_run(log, events)
+            log.pos, log.pending = 0, None
+        log.head = head
+        if size == log.pos:
+            return False
+        try:
+            with log.path.open("rb") as stream:
+                stream.seek(log.pos)
+                data = stream.read(min(size - log.pos, _MAX_READ))
+        except OSError:
+            return False
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            return False
+        more = size - log.pos > _MAX_READ
+        log.pos += cut + 1
+        batch: list[str] = []
+        became_ready = False
+
+        def flush() -> None:
+            nonlocal batch, became_ready
+            if log.run is not None and batch:
+                self._client_run_lines(log, clusters, now, batch, became_ready, fresh, events)
+            batch, became_ready = [], False
+
+        for line in data[:cut].decode("utf-8", "replace").splitlines():
+            lower = line.lower()
+            if log.run is not None and _RELOAD_MARKER in lower:
+                log.reloads += 1
+            if log.run is not None and (_HOST_END_MARKER in lower or (_RELOAD_MARKER in lower and (
+                    log.run.scanner.run.world_ready or log.reloads >= 2))):
+                log.run.scanner.feed(line)
+                batch.append(line)
+                flush()
+                self._end_client_run(log, events)
+                continue
+            if _HOST_START_MARKER in lower:
+                flush()
+                if log.run is not None:
+                    self._end_client_run(log, events)
+                log.pending = [line]
+                continue
+            if log.pending is not None:
+                log.pending.append(line)
+                if _HOST_IN_CLIENT_MARKER in lower:
+                    scanner = ShardLogScanner("Master", log.path, is_master=True)
+                    log.run = _Watched(None, log.path, 0, scanner, active=fresh)
+                    log.attached, log.session, log.reloads = False, "", 0
+                    for pending_line in log.pending:
+                        became_ready = scanner.feed(pending_line) or became_ready
+                    batch.extend(log.pending)
+                    log.pending = None
+                elif len(log.pending) > 5:
+                    log.pending = None  # 不是在客户端里开服（比如带洞穴时客户端不会打印这一段）
+                continue
+            if log.run is not None:
+                if not log.session and (m := _SESSION_RE.search(line)):
+                    log.session = m.group(1)
+                became_ready = log.run.scanner.feed(line) or became_ready
+                batch.append(line)
+        flush()
+        return more
+
+    def _client_run_lines(self, log: _ClientLog, clusters, now, lines, became_ready, fresh, events) -> None:
+        if not log.attached:
+            if fresh:
+                self._attach_client_run(log, clusters, now, fresh=True, events=events)
+            return  # 第一遍读旧内容时不接上；认不出存档时日志留在扫描器里，认出来后一起显示
+        item = log.run
+        item.active = True
+        events.append(LiveEvent("lines", item.cluster, item.scanner.run, tuple(lines)))
+        if not item.done:
+            self._check(item, lines, events, became_ready=became_ready)
+
+    def _attach_client_run(self, log: _ClientLog, clusters, now, fresh: bool, events) -> None:
+        item = log.run
+        cluster = self._client_run_cluster(log, clusters, now, fresh)
+        if cluster is None:
+            return
+        from dstools.shared.shard_roles import master_shard
+
+        master = master_shard(cluster)
+        item.cluster = cluster
+        item.scanner.run.shard_name = master.name if master is not None else "Master"
+        log.attached = True
+        events.append(LiveEvent("attached", cluster, item.scanner.run, tuple(item.scanner.recent)))
+        if fresh:
+            events.append(LiveEvent("started", cluster, item.scanner.run))
+            self._check(item, item.scanner.recent, events, became_ready=True, check_all=True)
+
+    @staticmethod
+    def _client_run_cluster(log: _ClientLog, clusters, now: float, fresh: bool):
+        """按会话 ID 找存档（存档里有同名会话文件夹）；新世界没有时按刚改写的 cluster.ini。"""
+        if log.session:
+            for cluster in clusters:
+                if any((Path(shard.path) / "save" / "session" / log.session).is_dir() for shard in cluster.shards):
+                    return cluster
+        if not fresh:
+            return None
+        newest, newest_time = None, now - _NEW_WORLD_SECONDS
+        for cluster in clusters:
+            try:
+                written = (Path(cluster.path) / "cluster.ini").stat().st_mtime
+            except OSError:
+                continue
+            if written > newest_time:
+                newest, newest_time = cluster, written
+        return newest
+
+    def _end_client_run(self, log: _ClientLog, events) -> None:
+        item, log.run = log.run, None
+        if item is None or not log.attached:
+            return
+        self._finish(item, events)
+        events.append(LiveEvent("detached", item.cluster, item.scanner.run))
 
     def _head_client_pid(self, path: Path) -> int | None:
         """日志开头记录的客户端 PID（不是客户端开的服返回 None）；文件没变时用上次的结果。"""
