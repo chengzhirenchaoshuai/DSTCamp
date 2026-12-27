@@ -251,12 +251,21 @@ def _read_head_args(path: Path) -> dict[str, str]:
 
 @dataclass
 class LiveEvent:
-    """``started``：发现某个世界开始运行（界面据此清掉这个存档上次的提醒）；
-    ``finding``：发现问题，``run`` 带诊断结果或没加载上的 Mod。"""
+    """``attached``：开始监视一个世界，``lines`` 是日志最后一段（供只读日志页先显示）；
+    ``lines``：新写入的日志行；
+    ``started``：世界开始运行（界面据此清掉这个世界上次的提醒），``restart`` 表示是监视中重新开服（日志被重写）；
+    ``finding``：发现问题，``run`` 带诊断结果或没加载上的 Mod；
+    ``detached``：世界停止（客户端退出或回到主菜单），不再监视。"""
 
     kind: str
     cluster: object
     run: ShardRun
+    lines: tuple[str, ...] = ()
+    restart: bool = False
+
+    @property
+    def log_key(self) -> str:
+        return str(self.run.log_path)
 
 
 @dataclass
@@ -279,9 +288,17 @@ class LocalSaveWatcher:
     def __init__(self) -> None:
         self._watched: dict[str, _Watched] = {}
         self._hosting_since: dict[int, float] = {}
+        # 没被监视的日志：路径 -> (修改时间, 大小, 开头记录的客户端 PID)；没变就不再读开头
+        self._heads: dict[str, tuple[int, int, int | None]] = {}
 
-    def step(self, clusters, processes, skip_paths=(), now: float | None = None) -> list[LiveEvent]:
-        """``clusters`` 为本地存档，``processes`` 为进程快照，``skip_paths`` 为 DSTCamp 自己正在开的存档路径。"""
+    @property
+    def watching(self) -> bool:
+        return bool(self._watched)
+
+    def step(self, clusters, processes, skip_paths=(), now: float | None = None,
+             discover: bool = True) -> list[LiveEvent]:
+        """``clusters`` 为本地存档，``processes`` 为进程快照，``skip_paths`` 为 DSTCamp 自己正在开的存档路径；
+        ``discover`` 为假时只读已在监视的日志（发现新开的存档不用那么勤）。"""
         import time
 
         now = time.time() if now is None else now
@@ -290,7 +307,7 @@ class LocalSaveWatcher:
         if not hosting and not self._watched:
             return []
         events: list[LiveEvent] = []
-        if hosting:
+        if hosting and discover:
             self._discover(clusters, hosting, set(map(str, skip_paths)), now, events)
         for key, item in list(self._watched.items()):
             self._read(item, events)
@@ -298,7 +315,25 @@ class LocalSaveWatcher:
                 # 客户端退出或已没有专服子进程：这次运行结束，读完剩下的再收尾
                 self._finish(item, events)
                 del self._watched[key]
+                events.append(LiveEvent("detached", item.cluster, item.scanner.run))
         return events
+
+    def _head_client_pid(self, path: Path) -> int | None:
+        """日志开头记录的客户端 PID（不是客户端开的服返回 None）；文件没变时用上次的结果。"""
+        try:
+            st = path.stat()
+        except OSError:
+            self._heads.pop(str(path), None)
+            return None
+        cached = self._heads.get(str(path))
+        if cached is not None and cached[:2] == (st.st_mtime_ns, st.st_size):
+            return cached[2]
+        try:
+            client_pid = int(_read_head_args(path).get("monitor_parent_process", ""))
+        except ValueError:
+            client_pid = None
+        self._heads[str(path)] = (st.st_mtime_ns, st.st_size, client_pid)
+        return client_pid
 
     def _discover(self, clusters, hosting, skip_paths, now, events) -> None:
         from dstools.shared.shard_roles import master_shard
@@ -311,12 +346,10 @@ class LocalSaveWatcher:
                 path = Path(shard.path) / LOG_NAME
                 if str(path) in self._watched:
                     continue
-                try:
-                    client_pid = int(_read_head_args(path).get("monitor_parent_process", ""))
-                except ValueError:
-                    continue
+                client_pid = self._head_client_pid(path)
                 if client_pid not in hosting:
                     continue
+                self._heads.pop(str(path), None)
                 try:
                     stale = path.stat().st_mtime < self._hosting_since[client_pid] - _STALE_SECONDS
                 except OSError:
@@ -326,6 +359,17 @@ class LocalSaveWatcher:
                 self._watched[str(path)] = item
                 while self._read(item, events, announce=False):
                     pass  # 已有内容一次读完，免得下一轮被当成新内容检查
+                if stale and item.scanner.ended_normally:
+                    # 这个客户端之前开过、已经正常关掉的存档：不监视，文件变了（再次开服）时再按新的发现
+                    del self._watched[str(path)]
+                    try:
+                        st = path.stat()
+                        # 记成"不是正在开的服"，否则下一轮又会按同一个 PID 认出来、整份重读
+                        self._heads[str(path)] = (st.st_mtime_ns, st.st_size, None)
+                    except OSError:
+                        pass
+                    continue
+                events.append(LiveEvent("attached", cluster, item.scanner.run, tuple(item.scanner.recent)))
                 if not stale:
                     events.append(LiveEvent("started", cluster, item.scanner.run))
                     self._check(item, item.scanner.recent, events, check_all=True)
@@ -347,7 +391,7 @@ class LocalSaveWatcher:
             item.scanner = ShardLogScanner(shard, item.path, item.scanner.is_master)
             item.pos, item.active, item.reported, item.mods_reported, item.done = 0, True, False, False, False
             if announce:
-                events.append(LiveEvent("started", item.cluster, item.scanner.run))
+                events.append(LiveEvent("started", item.cluster, item.scanner.run, restart=True))
         if size == item.pos:
             return False
         try:
@@ -367,6 +411,8 @@ class LocalSaveWatcher:
             became_ready = item.scanner.feed(line) or became_ready
         if announce:
             item.active = True
+            if lines:
+                events.append(LiveEvent("lines", item.cluster, item.scanner.run, tuple(lines)))
             if not item.done:
                 self._check(item, lines, events, became_ready=became_ready)
         return more

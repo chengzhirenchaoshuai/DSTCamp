@@ -88,26 +88,36 @@ def test_live_watch_client_hosted_save() -> None:
         watcher = LocalSaveWatcher()
 
         def step(processes=(client, server)):
-            return [(e.kind, e.cluster.name, e.run) for e in watcher.step(clusters, list(processes))]
+            return [(e.kind, e.cluster.name, e) for e in watcher.step(clusters, list(processes))]
 
-        assert [(kind, name) for kind, name, _run in step()] == [("started", "Cluster_2")]
+        def kinds(events):
+            return [(kind, name) for kind, name, _e in events]
+
+        events = step()
+        # 旧存档不接上；正在开的先带上已有日志，再报开始运行
+        assert kinds(events) == [("attached", "Cluster_2"), ("started", "Cluster_2")]
+        assert events[0][2].lines[-1] == _HEAD[5]
         write(log, _HEAD[6:], "a")
         events = step()
-        assert [(kind, run.failed_mods, run.report) for kind, _name, run in events] == [
-            ("finding", ("workshop-456",), None)]
+        assert kinds(events) == [("lines", "Cluster_2"), ("finding", "Cluster_2")]
+        assert events[0][2].lines == tuple(_HEAD[6:])
+        assert (events[1][2].run.failed_mods, events[1][2].run.report) == (("workshop-456",), None)
         write(log, error, "a")
         events = step()
-        assert len(events) == 1 and events[0][2].report.category == "mod_conflict"
-        assert events[0][2].mod_display["workshop-123"].endswith(("（Show Me (中文)）", "(Show Me (中文))"))
+        assert kinds(events) == [("lines", "Cluster_2"), ("finding", "Cluster_2")]
+        finding = events[1][2].run
+        assert finding.report.category == "mod_conflict"
+        assert finding.mod_display["workshop-123"].endswith(("（Show Me (中文)）", "(Show Me (中文))"))
         write(log, error, "a")
-        assert step() == []  # 每次运行只报一次
+        assert kinds(step()) == [("lines", "Cluster_2")]  # 每次运行只报一次
+        assert step() == []  # 没有新内容时什么都不发
         # 回主菜单后重开：新日志原地重写
         write(log, ["[00:00:00]: Current time: Fri Dec 04 10:00:00 2026"] + _HEAD[1:4])
-        assert [(kind, name) for kind, name, _run in step()] == [("started", "Cluster_2")]
-        # 专服退出（客户端没有专服子进程了）：没有明确错误时不报
+        events = step()
+        assert kinds(events) == [("started", "Cluster_2"), ("lines", "Cluster_2")] and events[0][2].restart
+        # 专服退出（客户端没有专服子进程了）：不再监视，没有明确错误时不报
+        assert kinds(step((client,))) == [("detached", "Cluster_2")]
         assert step((client,)) == []
-        assert step((client,)) == []
-
 
 if __name__ == "__main__":
     run(globals())

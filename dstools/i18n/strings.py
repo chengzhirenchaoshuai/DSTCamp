@@ -2435,6 +2435,11 @@ STRINGS = {
         "local.live_diag_note": "说明：这些问题是从游戏里正在开（或刚开过）的这个存档的日志里实时发现的，"
                                 "世界重新开始运行时对应的提醒会自动清除。只认 Steam 版游戏。",
         "local.live_diag_clear_btn": "清除提醒",
+        "local.hosted_tab_title": "{shard}（游戏）",
+        "local.hosted_log_hint": "这是在游戏里「创建游戏」开的服，只能看日志，DSTCamp 发不了命令进去。"
+                                 "想在这里发命令、崩溃自动重启，可以退出这个存档后，在本页点「全部启动」用 DSTCamp 开它。",
+        "local.hosted_log_restarted": "──────── 世界重新开始运行 ────────",
+        "local.hosted_log_stopped": "──────── 世界已停止 ────────",
         "local.logs_bundle_title": "日志文件",
         "local.logs_bundle_copied": "日志文件已复制到剪贴板",
         "local.logs_bundle_path_copied": "日志位置：\n{path}\n文件路径已复制到剪贴板，请手动粘贴。",
@@ -5326,6 +5331,12 @@ STRINGS = {
         "local.live_diag_note": "Note: these problems were found live in the log of this save while it was hosted in the game "
                                 "(or just after). They clear automatically when the world starts again. Steam version only.",
         "local.live_diag_clear_btn": "Clear",
+        "local.hosted_tab_title": "{shard} (game)",
+        "local.hosted_log_hint": "This server was started with Host Game in the game. Its log is read-only; DSTCamp cannot "
+                                 "send commands to it. For commands and crash auto-restart, leave this save and start it "
+                                 "here with Start All.",
+        "local.hosted_log_restarted": "──────── World started again ────────",
+        "local.hosted_log_stopped": "──────── World stopped ────────",
         "local.logs_bundle_title": "Server logs",
         "local.logs_bundle_copied": "The log files were copied to the clipboard",
         "local.logs_bundle_path_copied": "Log location:\n{path}\nThe file path was copied to the clipboard; paste it manually.",

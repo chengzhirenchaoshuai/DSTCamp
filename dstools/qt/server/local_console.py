@@ -431,81 +431,15 @@ class ConsoleTabWidget(QTabWidget):
         return self._dot_icons[key]
 
 
-class ConsolePane(QWidget):
-    # 世界运行状态变化时发出（只在变化时发，定时 pump 不会重复触发），供页签状态圆点刷新。
-    status_changed = Signal(object)
+class LogSearchMixin:
+    """日志框上方的搜索栏（实时高亮、上下跳转、留存历史搜索词、Ctrl+F/Esc），世界控制台与只读日志页共用。
 
-    def __init__(self, proc, on_close, on_rollback, on_failure=None, on_registered=None, on_export_mods=None,
-                 token_conflict_actions=None, cluster_procs=None, unregistered_mods=None,
-                 on_fix_unregistered=None, on_sounds_read=None, on_lines=None, parent=None):
-        super().__init__(parent)
-        # 每批新到的输出行 (proc, lines)，在显示之前回调：无人值守的在线人数查询、心跳探测要读自己的结果行
-        self._on_lines = on_lines
-        self._on_export_mods = on_export_mods
-        # 加载失败列表里"Steam 清单没登记"的 Mod：(proc, ids) -> 其中未登记的 ID；修复回调收纯数字 ID
-        self._unregistered_mods = unregistered_mods
-        self._on_fix_unregistered = on_fix_unregistered
-        # 同一存档各世界当前的进程（按世界顺序），"在线玩家"要查所有世界；未提供时只查本世界
-        self._cluster_procs = cluster_procs or (lambda: [self.proc])
-        # 手动暂停状态，按日志里的 "Server Paused/Unpaused" 跟踪（只有主世界控制台有暂停按钮）
-        self._server_paused = False
-        self._pause_expected: bool | None = None  # 刚点了暂停/继续、还在等日志确认的目标状态
-        # 子对象定时器：页签关闭时随之销毁，不会在已删除的控件上弹窗
-        self._pause_confirm_timer = QTimer(self, singleShot=True, interval=_PAUSE_CONFIRM_MS)
-        self._pause_confirm_timer.timeout.connect(self._check_pause_applied)
-        # 游戏只在有管理员在线时接受暂停：主世界就绪后、玩家进出时查一次（合并 1.5 秒内的多次进出），
-        # 没有管理员就把暂停按钮置灰。None 表示还不知道（不置灰，靠上面的超时提示兜底）
-        self._admin_online: bool | None = None
-        self._admin_query_nonce = ""
-        self._admin_query_timer = QTimer(self, singleShot=True, interval=_ADMIN_QUERY_DELAY_MS)
-        self._admin_query_timer.timeout.connect(self._query_admins)
-        # 「保存」：发 c_save() 前记下最新快照编号，之后等新编号（带 .meta）出现，告诉用户存到了第几天
-        self._save_base_slot = 0
-        self._save_waited_ms = 0
-        self._save_timer = QTimer(self, interval=_SAVE_POLL_MS)
-        self._save_timer.timeout.connect(self._poll_saved)
-        # 令牌冲突诊断弹窗里的处理按钮：proc -> [(文字, 回调)]，每次弹出时按当时的令牌池现算
-        self._token_conflict_actions = token_conflict_actions
-        # Mod 横幅点击时的去向：全部成功→导出图片；有失败→失败列表
-        self._mod_failed_ids: tuple[str, ...] = ()
-        self._diagnostic_category = ""
-        self._last_status = None
-        self.proc = proc
-        self._on_close = on_close
-        self._on_rollback = on_rollback
-        self._on_failure = on_failure
-        self._on_registered = on_registered
+    用法：先 ``outer.addWidget(self._build_search_bar())``，建好 ``self.text``（QPlainTextEdit）后调
+    ``self._install_search_shortcuts()``；子类的 eventFilter 先交给 ``_search_key_filter``。"""
 
-        # 主世界就绪后读一次各 Mod 登记的音效：读完回调 (proc, 清单)
-        self._on_sounds_read = on_sounds_read
-        self._sound_reader: sound_registry.RegistryReader | None = None
-        self._mod_check_reported = False
-        self._mod_check_real_start_seen = False
-        self._mod_check_ready_seen = False
-        self._diagnostic_reported = False
-        self._registration_reported = False
-        self._luajit_restarts = 0  # 本次进程累计的 LuaJIT 重置次数（一轮重载几千行，只能边读边数）
-        self._klei_auth_lines: list[str] = []  # 本次进程里进服验证失败相关的行，横幅按累计次数显示
-        self._diagnostic_detail = ""
-        self._diagnostic_detail_title = ""
-        self._detail_dialog: DiagnosticDetailDialog | None = None
-        self._command_history: list[str] = []
-        self._command_history_index = 0
-        self._command_draft = ""
+    def _build_search_bar(self) -> QWidget:
         self._search_matches: list[tuple[int, int]] = []
         self._search_index = -1
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(4, 4, 4, 4)
-        outer.setSpacing(4)
-
-        self._mod_status_label = self._banner_label(clickable=True)
-        self._mod_status_label.mousePressEvent = self._on_mod_status_clicked
-        self._diagnostic_label = self._banner_label(clickable=True)
-        self._diagnostic_label.mousePressEvent = self._show_diagnostic_detail
-        outer.addWidget(self._mod_status_label)
-        outer.addWidget(self._diagnostic_label)
-
         self._search_bar = QWidget()
         search_row = QHBoxLayout(self._search_bar)
         search_row.setContentsMargins(0, 0, 0, 4)
@@ -543,16 +477,9 @@ class ConsolePane(QWidget):
         # 内部输入框，不经过输入框上的过滤器，所以下拉框也要装（只装输入框时 Shift+Enter 仍是下一个）
         self._search_edit.installEventFilter(self)
         self._search_line.installEventFilter(self)
-        outer.addWidget(self._search_bar)
+        return self._search_bar
 
-        self.text = QPlainTextEdit()
-        self.text.setReadOnly(True)
-        # 真实专服日志实测：每 2 万行约 27 MB、5000 行约 8 MB，五分片长时间运行差出上百 MB；
-        # 完整日志在各世界的 server_log.txt，这里只留最近的供查看和 Ctrl+F 搜索
-        self.text.setMaximumBlockCount(_CONSOLE_MAX_LINES)
-        self.text.setFont(theme.font("FONT_SIZE_SM"))
-        outer.addWidget(self.text, 1)
-
+    def _install_search_shortcuts(self) -> None:
         for shortcut_target in (self, self.text):
             shortcut = QShortcut(QKeySequence("Ctrl+F"), shortcut_target)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -561,79 +488,15 @@ class ConsolePane(QWidget):
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         escape.activated.connect(self._close_search)
 
-        bottom = QHBoxLayout()
-        self.status_label = QLabel()
-        self.status_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
-        self.cmd_edit = QLineEdit()
-        self.cmd_edit.setToolTip(t("local.console_placeholder"))
-        self.cmd_edit.returnPressed.connect(self._send)
-        self.cmd_edit.installEventFilter(self)
-        self.send_btn = QPushButton(t("local.console_send_btn"))
-        self.send_btn.setFont(theme.font("FONT_SIZE_SM"))
-        self.send_btn.clicked.connect(self._send)
-        bottom.addWidget(self.status_label)
-        # 状态已在页签圆点和左栏世界行显示，这里不再重复（控件保留，其它代码照常更新它）
-        self.status_label.hide()
-        bottom.addWidget(self.cmd_edit, 1)
-        bottom.addWidget(self.send_btn)
-        outer.addLayout(bottom)
+    def _search_key_filter(self, watched, event) -> bool:
+        """搜索框里 Shift+Enter 跳到上一个；处理了返回 True。"""
+        if (watched in (self._search_edit, self._search_line) and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            self._search_step(-1)
+            return True
+        return False
 
-        quick = QHBoxLayout()
-        self.announce_btn = QPushButton(t("local.console_announce_btn"))
-        self.announce_btn.clicked.connect(self._announce)
-        self.players_btn = QPushButton(t("local.console_players_btn"))
-        self.players_btn.clicked.connect(self._open_players)
-        quick.addWidget(self.announce_btn)
-        quick.addWidget(self.players_btn)
-        self.pause_btn = None
-        self.rollback_btn = None
-        self.reset_world_btn = None
-        self.save_btn = None
-        if getattr(proc, "is_master", True):
-            # 暂停会同步到所有世界（真机日志核对），只在主世界控制台放按钮
-            self.pause_btn = QPushButton(t("local.console_pause_btn"))
-            self.pause_btn.clicked.connect(self._toggle_pause)
-            quick.addWidget(self.pause_btn)
-            self.rollback_btn = QPushButton(t("local.rollback_btn"))
-            self.rollback_btn.clicked.connect(self._on_rollback)
-            quick.addWidget(self.rollback_btn)
-            self.reset_world_btn = QPushButton(t("local.console_reset_world_btn"))
-            self.reset_world_btn.clicked.connect(self._reset_world)
-            quick.addWidget(self.reset_world_btn)
-            self.save_btn = QPushButton(t("local.console_save_btn"))
-            self.save_btn.clicked.connect(self._save_now)
-            quick.addWidget(self.save_btn)
-        else:
-            # 从世界（如洞穴）用官方 c_regenerateshard() 只重新生成这一个世界，主世界不受影响（已实测）
-            self.reset_world_btn = QPushButton(t("local.console_reset_shard_btn"))
-            self.reset_world_btn.clicked.connect(self._reset_shard)
-            quick.addWidget(self.reset_world_btn)
-        self.copy_log_btn = QPushButton(t("local.console_copy_log_btn", shard=self.proc.shard_name))
-        self.copy_log_btn.clicked.connect(self._copy_world_log)
-        quick.addWidget(self.copy_log_btn)
-        quick.addStretch()
-        outer.addLayout(quick)
-        quick.setSpacing(6)
-        # 「发送」是这一块的主按钮；其余都是次要样式，回档、重置世界悬停时显出红色提醒有后果
-        for button in (self.announce_btn, self.players_btn, self.pause_btn, self.rollback_btn, self.reset_world_btn,
-                      self.save_btn, self.copy_log_btn):
-            if button is not None:
-                button.setFont(theme.font("FONT_SIZE_SM"))
-                dialogs.style_button(button, "secondary",
-                                     risky=button in (self.rollback_btn, self.reset_world_btn))
-
-        self.pump()
-
-    def _banner_label(self, clickable: bool = False) -> QLabel:
-        label = QLabel("")
-        label.setFont(theme.font("FONT_SIZE_SM", bold=True))
-        label.setContentsMargins(10, 2, 10, 2)
-        label.setVisible(False)
-        if clickable:
-            label.setCursor(Qt.CursorShape.PointingHandCursor)
-        return label
-
-    # ── 搜索 ────────────────────────────────────────────────────────────
     def _open_search(self) -> None:
         self._search_bar.setVisible(True)
         self._search_line.setFocus()
@@ -723,12 +586,167 @@ class ConsolePane(QWidget):
         self._search_count.setText(
             t("local.console_search_count", current=self._search_index + 1, total=len(self._search_matches)))
 
+
+class ConsolePane(LogSearchMixin, QWidget):
+    # 世界运行状态变化时发出（只在变化时发，定时 pump 不会重复触发），供页签状态圆点刷新。
+    status_changed = Signal(object)
+
+    def __init__(self, proc, on_close, on_rollback, on_failure=None, on_registered=None, on_export_mods=None,
+                 token_conflict_actions=None, cluster_procs=None, unregistered_mods=None,
+                 on_fix_unregistered=None, on_sounds_read=None, on_lines=None, parent=None):
+        super().__init__(parent)
+        # 每批新到的输出行 (proc, lines)，在显示之前回调：无人值守的在线人数查询、心跳探测要读自己的结果行
+        self._on_lines = on_lines
+        self._on_export_mods = on_export_mods
+        # 加载失败列表里"Steam 清单没登记"的 Mod：(proc, ids) -> 其中未登记的 ID；修复回调收纯数字 ID
+        self._unregistered_mods = unregistered_mods
+        self._on_fix_unregistered = on_fix_unregistered
+        # 同一存档各世界当前的进程（按世界顺序），"在线玩家"要查所有世界；未提供时只查本世界
+        self._cluster_procs = cluster_procs or (lambda: [self.proc])
+        # 手动暂停状态，按日志里的 "Server Paused/Unpaused" 跟踪（只有主世界控制台有暂停按钮）
+        self._server_paused = False
+        self._pause_expected: bool | None = None  # 刚点了暂停/继续、还在等日志确认的目标状态
+        # 子对象定时器：页签关闭时随之销毁，不会在已删除的控件上弹窗
+        self._pause_confirm_timer = QTimer(self, singleShot=True, interval=_PAUSE_CONFIRM_MS)
+        self._pause_confirm_timer.timeout.connect(self._check_pause_applied)
+        # 游戏只在有管理员在线时接受暂停：主世界就绪后、玩家进出时查一次（合并 1.5 秒内的多次进出），
+        # 没有管理员就把暂停按钮置灰。None 表示还不知道（不置灰，靠上面的超时提示兜底）
+        self._admin_online: bool | None = None
+        self._admin_query_nonce = ""
+        self._admin_query_timer = QTimer(self, singleShot=True, interval=_ADMIN_QUERY_DELAY_MS)
+        self._admin_query_timer.timeout.connect(self._query_admins)
+        # 「保存」：发 c_save() 前记下最新快照编号，之后等新编号（带 .meta）出现，告诉用户存到了第几天
+        self._save_base_slot = 0
+        self._save_waited_ms = 0
+        self._save_timer = QTimer(self, interval=_SAVE_POLL_MS)
+        self._save_timer.timeout.connect(self._poll_saved)
+        # 令牌冲突诊断弹窗里的处理按钮：proc -> [(文字, 回调)]，每次弹出时按当时的令牌池现算
+        self._token_conflict_actions = token_conflict_actions
+        # Mod 横幅点击时的去向：全部成功→导出图片；有失败→失败列表
+        self._mod_failed_ids: tuple[str, ...] = ()
+        self._diagnostic_category = ""
+        self._last_status = None
+        self.proc = proc
+        self._on_close = on_close
+        self._on_rollback = on_rollback
+        self._on_failure = on_failure
+        self._on_registered = on_registered
+
+        # 主世界就绪后读一次各 Mod 登记的音效：读完回调 (proc, 清单)
+        self._on_sounds_read = on_sounds_read
+        self._sound_reader: sound_registry.RegistryReader | None = None
+        self._mod_check_reported = False
+        self._mod_check_real_start_seen = False
+        self._mod_check_ready_seen = False
+        self._diagnostic_reported = False
+        self._registration_reported = False
+        self._luajit_restarts = 0  # 本次进程累计的 LuaJIT 重置次数（一轮重载几千行，只能边读边数）
+        self._klei_auth_lines: list[str] = []  # 本次进程里进服验证失败相关的行，横幅按累计次数显示
+        self._diagnostic_detail = ""
+        self._diagnostic_detail_title = ""
+        self._detail_dialog: DiagnosticDetailDialog | None = None
+        self._command_history: list[str] = []
+        self._command_history_index = 0
+        self._command_draft = ""
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 4, 4, 4)
+        outer.setSpacing(4)
+
+        self._mod_status_label = self._banner_label(clickable=True)
+        self._mod_status_label.mousePressEvent = self._on_mod_status_clicked
+        self._diagnostic_label = self._banner_label(clickable=True)
+        self._diagnostic_label.mousePressEvent = self._show_diagnostic_detail
+        outer.addWidget(self._mod_status_label)
+        outer.addWidget(self._diagnostic_label)
+
+        outer.addWidget(self._build_search_bar())
+
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        # 真实专服日志实测：每 2 万行约 27 MB、5000 行约 8 MB，五分片长时间运行差出上百 MB；
+        # 完整日志在各世界的 server_log.txt，这里只留最近的供查看和 Ctrl+F 搜索
+        self.text.setMaximumBlockCount(_CONSOLE_MAX_LINES)
+        self.text.setFont(theme.font("FONT_SIZE_SM"))
+        outer.addWidget(self.text, 1)
+
+        self._install_search_shortcuts()
+
+        bottom = QHBoxLayout()
+        self.status_label = QLabel()
+        self.status_label.setFont(theme.font("FONT_SIZE_SM", bold=True))
+        self.cmd_edit = QLineEdit()
+        self.cmd_edit.setToolTip(t("local.console_placeholder"))
+        self.cmd_edit.returnPressed.connect(self._send)
+        self.cmd_edit.installEventFilter(self)
+        self.send_btn = QPushButton(t("local.console_send_btn"))
+        self.send_btn.setFont(theme.font("FONT_SIZE_SM"))
+        self.send_btn.clicked.connect(self._send)
+        bottom.addWidget(self.status_label)
+        # 状态已在页签圆点和左栏世界行显示，这里不再重复（控件保留，其它代码照常更新它）
+        self.status_label.hide()
+        bottom.addWidget(self.cmd_edit, 1)
+        bottom.addWidget(self.send_btn)
+        outer.addLayout(bottom)
+
+        quick = QHBoxLayout()
+        self.announce_btn = QPushButton(t("local.console_announce_btn"))
+        self.announce_btn.clicked.connect(self._announce)
+        self.players_btn = QPushButton(t("local.console_players_btn"))
+        self.players_btn.clicked.connect(self._open_players)
+        quick.addWidget(self.announce_btn)
+        quick.addWidget(self.players_btn)
+        self.pause_btn = None
+        self.rollback_btn = None
+        self.reset_world_btn = None
+        self.save_btn = None
+        if getattr(proc, "is_master", True):
+            # 暂停会同步到所有世界（真机日志核对），只在主世界控制台放按钮
+            self.pause_btn = QPushButton(t("local.console_pause_btn"))
+            self.pause_btn.clicked.connect(self._toggle_pause)
+            quick.addWidget(self.pause_btn)
+            self.rollback_btn = QPushButton(t("local.rollback_btn"))
+            self.rollback_btn.clicked.connect(self._on_rollback)
+            quick.addWidget(self.rollback_btn)
+            self.reset_world_btn = QPushButton(t("local.console_reset_world_btn"))
+            self.reset_world_btn.clicked.connect(self._reset_world)
+            quick.addWidget(self.reset_world_btn)
+            self.save_btn = QPushButton(t("local.console_save_btn"))
+            self.save_btn.clicked.connect(self._save_now)
+            quick.addWidget(self.save_btn)
+        else:
+            # 从世界（如洞穴）用官方 c_regenerateshard() 只重新生成这一个世界，主世界不受影响（已实测）
+            self.reset_world_btn = QPushButton(t("local.console_reset_shard_btn"))
+            self.reset_world_btn.clicked.connect(self._reset_shard)
+            quick.addWidget(self.reset_world_btn)
+        self.copy_log_btn = QPushButton(t("local.console_copy_log_btn", shard=self.proc.shard_name))
+        self.copy_log_btn.clicked.connect(self._copy_world_log)
+        quick.addWidget(self.copy_log_btn)
+        quick.addStretch()
+        outer.addLayout(quick)
+        quick.setSpacing(6)
+        # 「发送」是这一块的主按钮；其余都是次要样式，回档、重置世界悬停时显出红色提醒有后果
+        for button in (self.announce_btn, self.players_btn, self.pause_btn, self.rollback_btn, self.reset_world_btn,
+                      self.save_btn, self.copy_log_btn):
+            if button is not None:
+                button.setFont(theme.font("FONT_SIZE_SM"))
+                dialogs.style_button(button, "secondary",
+                                     risky=button in (self.rollback_btn, self.reset_world_btn))
+
+        self.pump()
+
+    def _banner_label(self, clickable: bool = False) -> QLabel:
+        label = QLabel("")
+        label.setFont(theme.font("FONT_SIZE_SM", bold=True))
+        label.setContentsMargins(10, 2, 10, 2)
+        label.setVisible(False)
+        if clickable:
+            label.setCursor(Qt.CursorShape.PointingHandCursor)
+        return label
+
     # ── 命令输入 ────────────────────────────────────────────────────────
     def eventFilter(self, watched, event):
-        if (watched in (self._search_edit, self._search_line) and event.type() == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-                and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
-            self._search_step(-1)
+        if self._search_key_filter(watched, event):
             return True
         # 搜索框的过滤器在构造早期就装上了，那时命令输入框还没建
         if watched is getattr(self, "cmd_edit", None) and event.type() == QEvent.Type.KeyPress:

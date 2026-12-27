@@ -81,6 +81,7 @@ from dstools.qt.theme import theme
 from dstools.qt.threads import post_to_ui, run_async, run_async_with_log
 from dstools.qt.server.auto_restart import AutoRestartController
 from dstools.qt.server.hang_monitor import HangMonitor
+from dstools.qt.server.hosted_log import HostedLogPane
 from dstools.qt.server.local_save_watch import LocalSaveWatch
 from dstools.qt.server.update_watch import ModOutdatedWatcher
 from dstools.qt.widgets import Banner, Card, ElidedLabel, StableWidthLabel, VScrollArea, text_width
@@ -878,7 +879,9 @@ class LocalServicePage(Page):
         self._auto_restart = AutoRestartController(self)
         self._update_watch = ModOutdatedWatcher(self, self._auto_restart)
         self._hang_monitor = HangMonitor(self, self._auto_restart)
-        self._local_save_watch = LocalSaveWatch(self, self._refresh_live_diag_banner)
+        self._local_save_watch = LocalSaveWatch(self, self._refresh_live_diag_banner, self._on_hosted_log)
+        # 游戏里开的世界的只读日志页：日志路径 -> 页（用户关掉的下次开服再出现）
+        self._hosted_panes: dict[str, HostedLogPane] = {}
         # 开服程序只从 server_runtime.resolve_runtime() 取；_install_dir 保留给自动重启等旧调用方。
         self._runtime_resolution = None
         self._runtime = None
@@ -1399,6 +1402,9 @@ class LocalServicePage(Page):
         for (cluster_path, shard_name), pane in self._console_panes.items():
             if cluster_path == current_path:
                 self._add_console_tab(pane, shard_name)
+        for pane in self._hosted_panes.values():
+            if str(pane.proc.cluster_path) == current_path:
+                self._add_hosted_tab(pane)
         self._update_console_panel_visibility()
 
     def _add_console_tab(self, pane: ConsolePane, shard_name: str) -> None:
@@ -4593,6 +4599,47 @@ class LocalServicePage(Page):
         run_async(lambda: analyze_local_save(cluster), done, error)
 
     # ── 本地存档：游戏里开的存档实时诊断 ────────────────────────────────
+    def _add_hosted_tab(self, pane: HostedLogPane) -> None:
+        self._console_tabs.add_console_tab(pane, t("local.hosted_tab_title", shard=pane.proc.shard_name))
+
+    def _on_hosted_log(self, event) -> None:
+        """实时监视读到的日志事件：建/更新游戏里开的世界的只读日志页。"""
+        key = event.log_key
+        pane = self._hosted_panes.get(key)
+        if event.kind == "attached":
+            if pane is None:
+                pane = HostedLogPane(event.cluster.path, event.run.shard_name, event.run.log_path,
+                                     lambda k=key: self._close_hosted_pane(k))
+                self._hosted_panes[key] = pane
+                pane.append_lines(event.lines)
+                current = self.get_cluster()
+                if current is not None and str(current.path) == str(event.cluster.path):
+                    self._add_hosted_tab(pane)
+                    self._update_console_panel_visibility()
+            else:
+                # 停止后又开了这个存档：接着显示新一次运行
+                pane.mark_restarted()
+                pane.append_lines(event.lines)
+        elif pane is None:
+            return  # 用户关掉了这个页
+        elif event.kind == "lines":
+            pane.append_lines(event.lines)
+        elif event.kind == "started" and event.restart:
+            pane.mark_restarted()
+        elif event.kind == "detached":
+            pane.set_running(False)
+
+    def _close_hosted_pane(self, key: str) -> None:
+        pane = self._hosted_panes.pop(key, None)
+        if pane is None:
+            return
+        index = self._console_tabs.indexOf(pane)
+        if index >= 0:
+            self._console_tabs.removeTab(index)
+        pane.setParent(None)
+        pane.deleteLater()
+        self._update_console_panel_visibility()
+
     def _refresh_live_diag_banner(self) -> None:
         self._live_diag_banner.set_text(self._local_save_watch.banner_text())
 
